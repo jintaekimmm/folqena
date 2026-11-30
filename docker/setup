@@ -49,6 +49,8 @@ setup_started=$(date +%s)
 mkdir -p .runtime
 # 로그만 소유자 전용으로 만든다. umask를 전체에 걸면 모델 디렉터리까지 0700이 되어 컨테이너가 읽지 못한다.
 (umask 077 && : > "$LOG")
+# 진행 줄에서 터미널 제어 코드를 지울 때 쓰는 ESC 문자.
+ESCAPE=$(printf '\033')
 if [ -t 1 ]; then
   interactive=1
 else
@@ -89,7 +91,10 @@ run_task() {
     sleep 2
     elapsed=$(($(date +%s) - task_started))
     if [ "$interactive" = 1 ]; then
-      latest=$(tail -n 1 "$LOG" 2>/dev/null | tr -d '\r' | cut -c1-70)
+      # 도구가 로그에 남긴 색상·커서 제어 코드(ESC[…m 등)와 제어 문자를 지운 뒤 자른다. 그대로 자르면
+      # 색상 해제 코드가 잘려 setup이 끝난 뒤에도 터미널 글자색이 바뀐 채로 남는다.
+      latest=$(tail -n 1 "$LOG" 2>/dev/null | sed "s/${ESCAPE}\[[0-9;?]*[A-Za-z]//g" \
+        | tr -d '\000-\037\177' | cut -c1-70)
       printf '\r\033[K    ... %s (%s)  %s' "$label" "$(duration "$elapsed")" "$latest"
     elif [ $((elapsed - last_report)) -ge 60 ]; then
       printf '    ... %s (%s)\n' "$label" "$(duration "$elapsed")"

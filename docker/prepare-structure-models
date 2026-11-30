@@ -4,8 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 image=${STRUCTURE_IMAGE:-folqena-structure:candidate}
 mkdir -p .runtime/docling-structure/models
+# hf CLI는 출력이 터미널이 아니어도 회색 안내 문구(새 버전·skill 설치 권유)를 색상 코드와 함께 찍는다.
+# 버전 확인 요청과 안내를 끄고(HF_HUB_DISABLE_UPDATE_CHECK) 색상 코드도 끈다(NO_COLOR).
 docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
  -e HF_HUB_OFFLINE=0 -e HF_HOME=/tmp/hf -e HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+ -e HF_HUB_DISABLE_UPDATE_CHECK=1 -e NO_COLOR=1 \
  -v "$PWD/.runtime/docling-structure/models:/models" --entrypoint hf "$image" \
  download docling-project/docling-layout-heron --revision 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 \
  --include config.json --include preprocessor_config.json --include model.safetensors --include README.md \
@@ -13,6 +16,7 @@ docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
 
 docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
  -e HF_HUB_OFFLINE=0 -e HF_HOME=/tmp/hf -e HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+ -e HF_HUB_DISABLE_UPDATE_CHECK=1 -e NO_COLOR=1 \
  -v "$PWD/.runtime/docling-structure/models:/models" --entrypoint hf "$image" \
  download docling-project/docling-models --revision fc0f2d45e2218ea24bce5045f58a389aed16dc23 \
  --include 'model_artifacts/tableformer/accurate/*' --include README.md \
