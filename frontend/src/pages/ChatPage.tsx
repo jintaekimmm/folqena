@@ -1,0 +1,597 @@
+// 채팅 화면: 왼쪽은 내 대화 목록, 오른쪽은 질문·답변과 인용 출처. 이어서 물으면 서버가 이전 대화를
+// 참고해 검색용 질문을 만든다. 답변·문서 이름은 텍스트로만 표시한다(HTML로 해석하지 않음).
+// 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
+import {type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState} from 'react';
+import {Link, useLocation, useNavigate, useParams} from 'react-router';
+
+import {useAuth} from '../auth';
+
+import {ApiError, explain, getJson, postEventStream, sendJson} from '../api';
+import {pageNumbersLabel} from '../sourceLabels';
+import {useToast} from '../components/toast';
+import DocumentDrawer from '../components/DocumentDrawer';
+import {ChatIcon, ChevronRightIcon, CloseIcon, FileIcon, MenuIcon, PlusIcon, SendIcon} from '../components/icons';
+import {useOpenAppMenu} from '../components/Layout';
+import {ConfirmDialog} from '../components/overlay';
+import {MODE_LABELS, Notice, Tag, formatTime, linkButtonClass} from '../components/ui';
+import type {AnswerStatusView, Conversation, ConversationDetail, Message, Page, SourceView} from '../types';
+import {projectApi, useProject} from './ProjectLayout';
+
+const EXAMPLE_QUESTIONS = ['이 문서들의 핵심 내용을 요약해 줘', '주요 일정과 기한을 알려 줘', '예산이나 금액이 나오는 부분을 찾아 줘'];
+const CONVERSATION_PAGE = 30;
+
+// 답변 모델 안내를 숨긴 기록의 저장 키. "다시 보지 않기"는 사용자별로 이 브라우저에 계속 남고(localStorage),
+// "닫기"는 이 탭을 닫을 때까지만 남는다(sessionStorage). 이유(꺼짐·모델 없음)가 바뀌면 다시 보인다.
+function noticeKey(userId: string, reason: string): string {
+    return `folqena.answer-model-notice.${userId}.${reason}`;
+}
+
+// 저장소에서 숨김 기록을 읽는다. 사생활 보호 모드 등으로 저장소를 쓸 수 없으면 숨기지 않은 것으로 본다.
+function noticeHidden(storage: () => Storage, key: string): boolean {
+    try {
+        return storage().getItem(key) === 'hidden';
+    } catch {
+        return false;
+    }
+}
+
+// 숨김 기록을 저장한다. 저장하지 못하면 이번 화면에서만 숨긴다.
+function hideNotice(storage: () => Storage, key: string): void {
+    try {
+        storage().setItem(key, 'hidden');
+    } catch {
+        // 저장소를 쓸 수 없는 브라우저: 화면 상태로만 숨긴다.
+    }
+}
+
+// 답변 모델이 없어 문서 문단만 보여 준다는 안내. 시스템 관리자에게는 답변 모델 화면으로 가는 링크를 준다.
+function AnswerModelNotice({status, userId, isSystemAdmin}: {status: AnswerStatusView; userId: string; isSystemAdmin: boolean}) {
+    const reason = status.reason ?? 'ready';
+    const key = noticeKey(userId, reason);
+    const [hidden, setHidden] = useState(
+        () => noticeHidden(() => window.localStorage, key) || noticeHidden(() => window.sessionStorage, key),
+    );
+
+    if (status.model_ready || hidden) {
+        return null;
+    }
+
+    // 이 탭에서만 숨긴다.
+    function close() {
+        hideNotice(() => window.sessionStorage, key);
+        setHidden(true);
+    }
+
+    // 이 브라우저에서 이 사용자에게 다시 보이지 않게 한다.
+    function never() {
+        hideNotice(() => window.localStorage, key);
+        setHidden(true);
+    }
+
+    const disabled = status.reason === 'answers_disabled';
+    return (
+        <div role="note" aria-label="답변 모델 안내" className="relative rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3.5 pr-11 text-[13.5px] text-amber-900">
+            <p className="font-semibold">{disabled ? '이 서버는 답변 기능이 꺼져 있습니다' : '답변 모델이 아직 연결되지 않았습니다'}</p>
+            <p className="mt-1 leading-relaxed text-amber-800">
+                지금은 질문과 관련된 문서 문단을 찾아 그대로 보여 줍니다. 내용을 문장으로 정리한 답변을 받으려면{' '}
+                {disabled
+                    ? '서버 설정에서 답변 기능을 켜야 합니다.'
+                    : '답변 모델(Ollama·OpenAI 호환 서버·OpenAI API·Claude API)을 등록해야 합니다.'}
+                {' '}
+                {isSystemAdmin && !disabled ? '' : '시스템 관리자에게 요청하세요.'}
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {isSystemAdmin && !disabled && (
+                    <Link to="/admin/models" className={linkButtonClass('secondary', 'sm')}>답변 모델 등록하기</Link>
+                )}
+                <button type="button" onClick={never} className="cursor-pointer py-1 text-[12.5px] text-amber-800 underline underline-offset-2 hover:text-amber-950">
+                    다시 보지 않기
+                </button>
+            </div>
+            <button type="button" aria-label="안내 닫기" onClick={close} className="absolute top-2.5 right-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-amber-700 transition hover:bg-amber-100">
+                <CloseIcon size={15} />
+            </button>
+        </div>
+    );
+}
+
+// 인용 출처 한 개를 파일·쪽·제목 경로로 보여 주고, 누르면 오른쪽 서랍에 분석 결과를 연다.
+function Citation({source, onOpen}: {source: SourceView; onOpen: (source: SourceView) => void}) {
+    const pages = pageNumbersLabel(source.filename, source.page_nos);
+    const heading = source.heading_path.join(' › ');
+    return (
+        <li>
+            <button
+                type="button"
+                onClick={() => onOpen(source)}
+                className="group flex w-full cursor-pointer items-start gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-left text-xs transition hover:border-slate-300 hover:bg-slate-50"
+            >
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">{source.source_id}</span>
+                <span className="min-w-0">
+                    <span className="flex items-center gap-1 font-medium text-slate-800 group-hover:text-slate-950">
+                        <FileIcon size={12} />
+                        <span className="truncate">{source.filename}</span>
+                    </span>
+                    {(pages || heading) && (
+                        <span className="mt-0.5 block truncate text-slate-500">{[pages, heading].filter(Boolean).join(' · ')}</span>
+                    )}
+                    {source.excerpt && <span className="mt-1 block leading-relaxed whitespace-pre-wrap text-slate-700">{source.excerpt}</span>}
+                </span>
+            </button>
+        </li>
+    );
+}
+
+// 질문 말풍선: 대화 기둥의 오른쪽에 붙고 기둥 폭의 3/4까지 넓어진다(ChatGPT·Claude와 같은 배치).
+function Question({text, pending = false}: {text: string; pending?: boolean}) {
+    return (
+        <div className="flex justify-end">
+            <p className={`max-w-[75%] rounded-3xl px-5 py-2.5 text-[15px] leading-7 whitespace-pre-wrap text-slate-900 ${pending ? 'bg-slate-100/70 text-slate-600' : 'bg-slate-100'}`}>
+                {text}
+            </p>
+        </div>
+    );
+}
+
+
+// 답변 아래 요약 줄: 인용 수와 모델에 준 검색 결과 수, 근거 문단 수, 대화 응답, 또는 근거 부족.
+function turnSummary(message: Message): string {
+    if (message.status === 'answered') {
+        return `인용 ${message.citations.length}개 · 검색 결과 ${message.source_count}개`;
+    }
+    if (message.status === 'sources_only') {
+        return `답변 모델 없음 · 관련 문단 ${message.citations.length}개`;
+    }
+    if (message.status === 'conversation') {
+        return '대화 응답 · 인용 없음';
+    }
+    return '근거 부족';
+}
+
+// 답변 본문 글자색: 답변은 기본, 근거 문단만 보여 줄 때는 회색 안내, 근거 부족은 주황.
+const ANSWER_TONES: Record<Message['status'], string> = {
+    answered: 'text-slate-900',
+    sources_only: 'text-slate-600',
+    insufficient_evidence: 'text-amber-800',
+    conversation: 'text-slate-900',
+};
+
+// 질문과 답변 한 쌍을 보여 준다. 모델 없이 근거 문단만 있으면 출처를 한 줄에 하나씩 발췌와 함께 보여 준다.
+function Turn({message, onOpen}: {message: Message; onOpen: (source: SourceView) => void}) {
+    const sourcesOnly = message.status === 'sources_only';
+    // 답변 방식(RAG·Agentic) 표시는 문서를 근거로 답한 경우에만 붙인다.
+    const showMode = !sourcesOnly && message.status !== 'conversation';
+    return (
+        <div className="space-y-6">
+            <Question text={message.question} />
+            {/* 답변은 아이콘 없이 기둥 왼쪽 끝(입력창 왼쪽 끝)에서 시작한다. */}
+            <div>
+                <div className="min-w-0 space-y-3">
+                    <p className={`text-[15px] leading-7 whitespace-pre-wrap ${ANSWER_TONES[message.status]}`}>{message.answer}</p>
+                    {message.citations.length > 0 && (
+                        <ul className={sourcesOnly ? 'grid gap-1.5' : 'grid gap-1.5 sm:grid-cols-2'}>
+                            {message.citations.map((source) => (
+                                <Citation key={`${message.id}-${source.source_id}`} source={source} onOpen={onOpen} />
+                            ))}
+                        </ul>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 text-xs text-slate-500">
+                        {showMode && <Tag tone={message.mode === 'agentic' ? 'violet' : 'slate'}>{MODE_LABELS[message.mode]}</Tag>}
+                        <span>{turnSummary(message)}</span>
+                        {message.search_question && <span title="이전 대화를 참고해 다시 쓴 검색어">· 검색어: {message.search_question}</span>}
+                        {message.searches.length > 0 && <span>· 추가 검색: {message.searches.join(' / ')}</span>}
+                        {message.expanded_terms?.length > 0 && <span title="동의어 사전·검색어 확장으로 함께 찾은 말">· 함께 찾은 말: {message.expanded_terms.join(', ')}</span>}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// 질문을 스트림 API로 보내고 미리 보기 글자를 onPreview로 넘긴 뒤, 저장된 최종 메시지를 돌려준다.
+// 미리 보기는 인용 확인 전 글자라서 화면은 최종 메시지로 바꿔 보여 준다.
+async function streamAnswer(path: string, question: string, onPreview: (text: string) => void): Promise<Message> {
+    let finalMessage: Message | null = null;
+    let failure: ApiError | null = null;
+    await postEventStream(path, {question}, (event) => {
+        if (event.name === 'delta') {
+            onPreview((event.data as {text: string}).text);
+        } else if (event.name === 'done') {
+            finalMessage = event.data as Message;
+        } else if (event.name === 'error') {
+            const detail = event.data as {code: string | null; status: number};
+            failure = new ApiError(detail.code ?? `HTTP_${detail.status}`, detail.status);
+        }
+    });
+    if (failure) {
+        throw failure;
+    }
+    if (!finalMessage) {
+        throw new ApiError('STREAM_INCOMPLETE', 0);
+    }
+    return finalMessage;
+}
+
+// 답이 오는 동안 받은 미리 보기 글자를 보여 준다(인용 확인 전).
+function StreamingAnswer({text}: {text: string}) {
+    return (
+        <div>
+            <div className="min-w-0">
+                <p className="text-[15px] leading-7 whitespace-pre-wrap text-slate-900">{text}</p>
+                <p className="mt-1.5 text-xs text-slate-500">답변을 받는 중입니다. 끝나면 인용을 확인해 다시 표시합니다.</p>
+            </div>
+        </div>
+    );
+}
+
+// 답을 기다리는 동안 보이는 점 세 개.
+function Typing() {
+    return (
+        <div>
+            <div className="py-2.5">
+                <div className="flex items-center gap-1 text-slate-400">
+                    <span className="typing-dot h-2 w-2 rounded-full bg-current" />
+                    <span className="typing-dot h-2 w-2 rounded-full bg-current" />
+                    <span className="typing-dot h-2 w-2 rounded-full bg-current" />
+                </div>
+                <p className="mt-1.5 text-xs text-slate-500">문서에서 근거를 찾아 답하는 중입니다. 수십 초 걸릴 수 있습니다.</p>
+            </div>
+        </div>
+    );
+}
+
+// 대화 목록·선택한 대화·질문 입력을 보여 준다.
+export default function ChatPage() {
+    const project = useProject();
+    const base = `${projectApi(project)}/conversations`;
+    const {conversationId} = useParams();
+    const navigate = useNavigate();
+
+    const [conversations, setConversations] = useState<Conversation[]>([]);
+    const [conversationTotal, setConversationTotal] = useState(0);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [messages, setMessages] = useState<Message[]>([]);
+    const [question, setQuestion] = useState('');
+    const [pending, setPending] = useState<string | null>(null);
+    const [preview, setPreview] = useState('');
+    const [error, setError] = useState('');
+    const [opened, setOpened] = useState<SourceView | null>(null);
+    const [removing, setRemoving] = useState<Conversation | null>(null);
+    // 좁은 화면에서 대화 목록 덮개를 열었는지.
+    const [listOpen, setListOpen] = useState(false);
+    const openAppMenu = useOpenAppMenu();
+    const toast = useToast();
+    const bottomRef = useRef<HTMLDivElement>(null);
+    const closeDrawer = useCallback(() => setOpened(null), []);
+    const location = useLocation();
+    const handedOver = useRef(false);
+    const {user} = useAuth();
+    const [answerStatus, setAnswerStatus] = useState<AnswerStatusView | null>(null);
+    const statusUrl = `${projectApi(project)}/answer-status`;
+
+    // 이 프로젝트의 채팅이 답변 모델로 답하는지 읽는다. 읽지 못하면 안내를 띄우지 않는다(채팅은 그대로 쓸 수 있다).
+    useEffect(() => {
+        let current = true;
+        getJson<AnswerStatusView>(statusUrl)
+            .then((status) => {
+                if (current) {
+                    setAnswerStatus(status);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            current = false;
+        };
+    }, [statusUrl]);
+
+    // 대화 목록을 다시 읽는다.
+    const loadList = useCallback(async () => {
+        try {
+            const page = await getJson<Page<Conversation>>(`${base}?limit=${CONVERSATION_PAGE}`);
+            setConversations(page.items);
+            setConversationTotal(page.total);
+        } catch (failure) {
+            setError(explain(failure));
+        }
+    }, [base]);
+
+    // 이미 보인 대화 다음부터 한 쪽을 더 읽어 목록 뒤에 붙인다.
+    async function loadMore() {
+        setLoadingMore(true);
+        try {
+            const page = await getJson<Page<Conversation>>(`${base}?offset=${conversations.length}&limit=${CONVERSATION_PAGE}`);
+            setConversations((current) => [...current, ...page.items.filter((item) => !current.some((known) => known.id === item.id))]);
+            setConversationTotal(page.total);
+        } catch (failure) {
+            setError(explain(failure));
+        } finally {
+            setLoadingMore(false);
+        }
+    }
+
+    useEffect(() => {
+        loadList();
+    }, [loadList]);
+
+    useEffect(() => {
+        let current = true;
+        setMessages([]);
+        setError('');
+        if (!conversationId) {
+            return;
+        }
+
+        // 선택한 대화의 메시지를 읽는다. 다른 대화로 바뀐 뒤 온 응답은 버린다.
+        async function loadConversation() {
+            try {
+                const detail = await getJson<ConversationDetail>(`${base}/${conversationId}`);
+                if (current) {
+                    setMessages(detail.messages);
+                }
+            } catch (failure) {
+                if (current) {
+                    setError(explain(failure));
+                }
+            }
+        }
+
+        loadConversation();
+        return () => {
+            current = false;
+        };
+    }, [base, conversationId]);
+
+    useEffect(() => {
+        bottomRef.current?.scrollIntoView({block: 'end'});
+    }, [messages, pending, preview]);
+
+    // 질문을 보낸다. 대화가 없으면 먼저 만들고 그 대화로 이동한다.
+    async function ask(text: string) {
+        const trimmed = text.trim();
+        if (!trimmed || pending) {
+            return;
+        }
+        setError('');
+        setPending(trimmed);
+        setPreview('');
+        setQuestion('');
+        try {
+            let targetId = conversationId;
+            if (!targetId) {
+                const created = await sendJson<Conversation>('POST', base);
+                targetId = created.id;
+            }
+            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text));
+            if (targetId === conversationId) {
+                // 목록 새로 읽기를 기다리지 않는다. 기다리면 그동안 저장된 메시지와 받는 중 표시가
+                // 함께 보여 같은 질문·답이 두 번 보인다. 붙이기와 표시 지우기(finally)는 한 번에 그려진다.
+                setMessages((previous) => [...previous, message]);
+                void loadList();
+            } else {
+                navigate(`/projects/${project.id}/chat/${targetId}`);
+                await loadList();
+            }
+        } catch (failure) {
+            setError(explain(failure));
+            setQuestion(trimmed);
+        } finally {
+            setPending(null);
+            setPreview('');
+        }
+    }
+
+    // 개요 화면에서 넘겨준 질문(location.state.ask)이 있으면 새 대화로 한 번만 보낸다.
+    // 뒤로 가기로 다시 보내지 않도록 state를 먼저 지운다.
+    useEffect(() => {
+        const state = location.state as {ask?: string} | null;
+        if (handedOver.current || !state?.ask || conversationId) {
+            return;
+        }
+        handedOver.current = true;
+        navigate('.', {replace: true, state: null});
+        ask(state.ask);
+        // 화면이 처음 열릴 때 한 번만 본다(이후 state·대화 변화에는 다시 보내지 않는다).
+    }, []);
+
+    // 폼 제출을 질문 보내기로 처리한다.
+    function submit(event: FormEvent) {
+        event.preventDefault();
+        ask(question);
+    }
+
+    // Enter로 보내고 Shift+Enter로 줄을 바꾼다(한글 조합 중에는 보내지 않는다).
+    function handleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            ask(question);
+        }
+    }
+
+    // 확인 대화상자에서 고른 대화를 지우고, 보고 있던 대화면 새 대화 화면으로 돌아간다.
+    async function remove() {
+        const target = removing;
+        if (!target) {
+            return;
+        }
+        setRemoving(null);
+        try {
+            await sendJson('DELETE', `${base}/${target.id}`);
+            if (target.id === conversationId) {
+                navigate(`/projects/${project.id}/chat`);
+            }
+            await loadList();
+            toast('success', '대화를 삭제했습니다.');
+        } catch (failure) {
+            setError(explain(failure));
+        }
+    }
+
+    const currentTitle = conversations.find((item) => item.id === conversationId)?.title ?? '새 대화';
+
+    // 대화 목록(넓은 화면은 왼쪽 패널, 좁은 화면은 위 막대 버튼으로 여는 덮개).
+    const conversationList = (
+        <div className="flex h-full flex-col">
+            <div className="flex items-center gap-2 p-3">
+                {/* 넓은 화면에서는 앱 메뉴를 접어 두고 이 버튼으로 연다(좁은 화면은 위 막대의 메뉴 버튼). */}
+                <button
+                    type="button"
+                    aria-label="앱 메뉴 열기"
+                    title="앱 메뉴"
+                    onClick={openAppMenu}
+                    className="hidden h-8.5 w-8.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-white hover:text-slate-900 lg:inline-flex"
+                >
+                    <MenuIcon size={18} />
+                </button>
+                <Link to={`/projects/${project.id}/chat`} onClick={() => setListOpen(false)} className={`${linkButtonClass('primary')} min-w-0 flex-1`}>
+                    <PlusIcon size={16} />
+                    새 대화
+                </Link>
+            </div>
+            <p className="px-5 pt-1 pb-2 text-[12px] font-medium text-slate-400">내 대화</p>
+            <ul className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3" aria-label="내 대화">
+                {conversations.map((item) => (
+                    <li key={item.id} className="group flex items-center gap-1">
+                        <Link
+                            to={`/projects/${project.id}/chat/${item.id}`}
+                            onClick={() => setListOpen(false)}
+                            className={`min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-2 text-[13.5px] transition-colors ${item.id === conversationId ? 'bg-slate-900/[.06] font-medium text-slate-950' : 'text-slate-700 hover:bg-slate-900/[.04]'}`}
+                        >
+                            <span className="block truncate">{item.title}</span>
+                            <span className="block text-[11.5px] text-slate-400">{formatTime(item.updated_at)}</span>
+                        </Link>
+                        <button
+                            type="button"
+                            aria-label={`${item.title} 대화 삭제`}
+                            onClick={() => setRemoving(item)}
+                            className="cursor-pointer rounded-md p-1.5 text-slate-300 opacity-0 transition group-hover:opacity-100 hover:bg-red-50 hover:text-red-500 focus:opacity-100"
+                        >
+                            <CloseIcon size={14} />
+                        </button>
+                    </li>
+                ))}
+                {conversations.length === 0 && <li className="px-2.5 py-1 text-[12.5px] text-slate-400">아직 대화가 없습니다.</li>}
+                {conversations.length < conversationTotal && (
+                    <li>
+                        <button
+                            type="button"
+                            onClick={loadMore}
+                            disabled={loadingMore}
+                            className="w-full rounded-md px-2.5 py-2 text-[12.5px] font-medium text-slate-500 hover:bg-slate-900/[.04] hover:text-slate-800 disabled:text-slate-300"
+                        >
+                            {loadingMore ? '불러오는 중…' : `이전 대화 더 보기 (${(conversationTotal - conversations.length).toLocaleString('ko-KR')}개 남음)`}
+                        </button>
+                    </li>
+                )}
+            </ul>
+        </div>
+    );
+
+    return (
+        <div className="flex h-full">
+            <ConfirmDialog
+                open={removing !== null}
+                title="대화를 삭제할까요?"
+                description={`'${removing?.title ?? ''}' 대화의 질문과 답변이 모두 삭제됩니다. 되돌릴 수 없습니다.`}
+                confirmLabel="삭제"
+                danger
+                onConfirm={remove}
+                onClose={() => setRemoving(null)}
+            />
+            <DocumentDrawer projectId={project.id} target={opened} onClose={closeDrawer} />
+            <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-slate-50/60 md:block">{conversationList}</aside>
+            {/* 좁은 화면의 대화 목록 덮개도 앱 메뉴처럼 배경은 서서히, 패널은 왼쪽에서 미끄러져 열고 닫는다. */}
+            <div className={`fixed inset-0 z-40 md:hidden ${listOpen ? '' : 'pointer-events-none'}`} inert={!listOpen}>
+                <button
+                    type="button"
+                    aria-label="대화 목록 닫기"
+                    tabIndex={-1}
+                    className={`absolute inset-0 cursor-default bg-slate-900/30 transition-opacity duration-[350ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${listOpen ? 'opacity-100' : 'opacity-0'}`}
+                    onClick={() => setListOpen(false)}
+                />
+                <aside
+                    className={`absolute inset-y-0 left-0 w-72 bg-white transition-[translate,box-shadow] duration-[350ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${listOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full shadow-none'}`}
+                >
+                    {conversationList}
+                </aside>
+            </div>
+            <section className="flex min-w-0 flex-1 flex-col">
+                <header className="flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 px-4 text-[13px]">
+                    <button type="button" onClick={() => setListOpen(true)} className="rounded-md px-2 py-1 font-medium text-slate-600 hover:bg-slate-100 md:hidden">
+                        대화 목록
+                    </button>
+                    <nav aria-label="경로" className="flex min-w-0 items-center gap-1 text-slate-500">
+                        <Link to={`/projects/${project.id}`} className="max-w-[12rem] truncate hover:text-slate-900">{project.name}</Link>
+                        <ChevronRightIcon size={13} className="shrink-0 text-slate-300" />
+                        <span className="truncate font-medium text-slate-800">{currentTitle}</span>
+                    </nav>
+                </header>
+                <div className="flex-1 overflow-y-auto" aria-live="polite">
+                    <div className="mx-auto max-w-[49rem] space-y-10 px-4 py-8 sm:px-6">
+                        {answerStatus && user && (
+                            <AnswerModelNotice key={answerStatus.reason ?? 'ready'} status={answerStatus} userId={user.id} isSystemAdmin={user.is_system_admin} />
+                        )}
+                        {messages.length === 0 && !pending && (
+                            <div className="flex flex-col items-center pt-[12vh] text-center">
+                                <span className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700">
+                                    <ChatIcon size={22} />
+                                </span>
+                                <p className="mt-4 text-[22px] font-semibold tracking-tight text-slate-900">무엇이든 물어보세요</p>
+                                <p className="mt-1.5 max-w-lg text-[14px] text-slate-500">
+                                    {project.name}의 문서를 근거로 답하고 출처를 함께 보여 줍니다. 이어서 물으면 앞 대화를 참고합니다.
+                                </p>
+                                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                                    {EXAMPLE_QUESTIONS.map((example) => (
+                                        <button
+                                            key={example}
+                                            type="button"
+                                            onClick={() => ask(example)}
+                                            className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                                        >
+                                            {example}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                        {messages.map((message) => (
+                            <Turn key={message.id} message={message} onOpen={setOpened} />
+                        ))}
+                        {pending && (
+                            <div className="space-y-6">
+                                <Question text={pending} pending />
+                                {preview ? <StreamingAnswer text={preview} /> : <Typing />}
+                            </div>
+                        )}
+                        <div ref={bottomRef} />
+                    </div>
+                </div>
+                <form onSubmit={submit} className="mx-auto w-full max-w-[49rem] space-y-2 px-4 pb-5 sm:px-6">
+                    <Notice kind="error">{error}</Notice>
+                    <div className="flex items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-3 shadow-[0_2px_8px_-2px_rgb(9_9_11/.08)] focus-within:border-slate-400 focus-within:shadow-[0_0_0_3px_rgb(9_9_11/.06)]">
+                        <textarea
+                            id="question"
+                            aria-label="질문"
+                            rows={1}
+                            maxLength={1000}
+                            value={question}
+                            onChange={(event) => setQuestion(event.target.value)}
+                            onKeyDown={handleKey}
+                            disabled={project.archived_at !== null}
+                            placeholder={project.archived_at !== null ? '보관한 프로젝트에서는 질문할 수 없습니다' : '질문을 입력하세요'}
+                            className="max-h-48 min-h-[2.75rem] flex-1 resize-none border-0 bg-transparent px-2.5 py-2.5 text-[15px] focus:outline-none"
+                        />
+                        <button
+                            type="submit"
+                            aria-label="보내기"
+                            disabled={!question.trim() || pending !== null || project.archived_at !== null}
+                            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                        >
+                            <SendIcon size={17} />
+                        </button>
+                    </div>
+                    <p className="text-center text-[11.5px] text-slate-400">Enter 보내기 · Shift+Enter 줄바꿈 · 답변은 문서 근거로 만들며 출처를 눌러 확인할 수 있습니다.</p>
+                </form>
+            </section>
+        </div>
+    );
+}

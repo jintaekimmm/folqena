@@ -1,0 +1,37 @@
+# 답변 모델
+
+Folqena는 함께 설치되는 LiteLLM Gateway를 거쳐 답변 모델을 부른다. 설치 직후에는 답변 모델이 없다. 이때도 검색과 문서 관리는 동작하고, 채팅은 생성 답변 대신 질문과 관련된 문단을 보여 준다. 채팅 화면 위쪽에는 이 상태를 알리는 안내가 뜬다. 시스템 관리자에게는 **답변 모델** 화면으로 가는 링크가 함께 보인다. 안내는 닫으면 그 탭에서만, **다시 보지 않기**를 누르면 그 브라우저에서 그 사용자에게 다시 보이지 않는다.
+
+## 모델 등록
+
+시스템 관리자가 **답변 모델** 화면에서 시스템 기본 모델을 등록한다.
+
+| 종류 | 입력 |
+| --- | --- |
+| Ollama | 호스트, 포트, 모델 이름 |
+| OpenAI 호환 서버(vLLM 등) | 주소(`https://<장비>/v1`), API 키(선택), 모델 이름 |
+| OpenAI API | API 키, 모델 이름 |
+| Claude API | API 키, 모델 이름 |
+
+저장하기 전에 짧은 시험 호출을 하고, 실패하면 등록하지 않고 원인을 보여 준다.
+
+프로젝트마다 다른 모델을 쓰게 하려면 같은 화면의 **프로젝트에서 쓸 모델**에 모델을 추가한다. 추가한 모델은 각 프로젝트의 **설정 > 답변 설정 > 답변 모델**에 선택지로 나타나고, 프로젝트 관리자가 그중 하나와 답변 방식([검색과 답변](search.md#답변-방식))을 고른다. 고르지 않은 프로젝트는 시스템 기본 모델을 쓴다.
+
+OpenAI API·Claude API 같은 외부 제공자를 등록하지 못하게 하려면 `FOLQENA_ALLOW_EXTERNAL_MODELS=false docker/setup LOCAL`로 설치(또는 다시 실행)한다.
+
+## 모델 실행 위치
+
+CPU만 있는 서버에서는 8B 모델로도 답변이 제한 시간(180초) 안에 끝나지 않는다. GPU 장비에서 Ollama나 vLLM 같은 OpenAI 호환 서버를 실행해 그 주소로 등록하거나, 외부 제공자를 쓴다.
+
+Folqena 서버에 GPU가 있으면 선택 서비스 `model-server`(Ollama)를 함께 실행할 수 있다.
+
+```sh
+GPU_ENABLED=true docker/compose LOCAL --profile models up -d --wait model-server
+docker/compose LOCAL exec model-server ollama pull qwen3:8b
+```
+
+답변 모델 화면에서 종류 Ollama, 호스트는 `.env.local`의 `MODEL_HOST` 값(기본 `folqena-local-model`), 포트 11434로 등록한다. 메모리 상한은 기본 6GB이며, qwen3:8b는 `.env.local`에 `MODEL_MEM_LIMIT=9g`가 필요하다.
+
+## 호출 제한
+
+답변 모델에는 동시 1개, 분당 30개 요청까지만 보낸다. 넘으면 답변이 `ANSWER_RATE_LIMITED`로 실패한다. 호출 수·토큰·지연은 [사용량](usage.md)에 기록된다.

@@ -1,0 +1,4 @@
+# 별도 nodes_dn 항목은 생성하지 않는다.
+_meta:
+  type: nodesdn
+  config_version: 2

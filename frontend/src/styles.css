@@ -1,0 +1,150 @@
+/* 화면 공통 스타일: Tailwind 유틸리티를 쓴다. 분석 결과 보기(analysis/viewer.css)만 별도 규칙이다.
+   모양 원칙: 밝은 무채색 바탕, 얇은 선 경계, 색은 상태와 강조 하나에만, 본문 글자 13–14px. */
+@import "tailwindcss";
+/* 한글 글꼴 Pretendard(OFL-1.1). 쓰는 글자 묶음만 같은 출처에서 내려받는다. */
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+
+@theme {
+    --font-sans: "Pretendard Variable", Pretendard, system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    /*
+     * 중립색: 화면 전체가 쓰는 slate 클래스를 zinc 값(푸른 기가 거의 없는 회색)으로 바꾼다.
+     * 화면은 거의 무채색이고, 색은 상태(초록·주황·빨강)와 강조 하나(brand)에만 쓴다.
+     */
+    --color-slate-50: #fafafa;
+    --color-slate-100: #f4f4f5;
+    --color-slate-200: #e4e4e7;
+    --color-slate-300: #d4d4d8;
+    --color-slate-400: #a1a1aa;
+    --color-slate-500: #71717a;
+    --color-slate-600: #52525b;
+    --color-slate-700: #3f3f46;
+    --color-slate-800: #27272a;
+    --color-slate-900: #18181b;
+    --color-slate-950: #09090b;
+    /* 강조색(링크·선택 표시·초점·인용 번호). 채운 버튼에는 쓰지 않는다(기본 버튼은 거의 검정). */
+    --color-brand-50: #f3f4fd;
+    --color-brand-100: #e7e9fb;
+    --color-brand-200: #d0d4f6;
+    --color-brand-300: #aeb4ee;
+    --color-brand-400: #8790e3;
+    --color-brand-500: #6c76d9;
+    --color-brand-600: #5e6ad2;
+    --color-brand-700: #4f59b8;
+    --color-brand-800: #414a96;
+    --color-brand-900: #363d78;
+    /* 사이드바 바탕. 본문은 흰색이고 둘 사이는 얇은 선으로만 나눈다. */
+    --color-canvas: #fafafa;
+    /* 카드·판은 그림자 대신 머리카락 굵기 선으로 경계를 그린다. 떠 있는 메뉴만 그림자를 쓴다. */
+    --shadow-card: 0 0 0 1px rgb(9 9 11 / .08);
+    --shadow-panel: none;
+    --shadow-pop: 0 0 0 1px rgb(9 9 11 / .08), 0 10px 30px -8px rgb(9 9 11 / .18), 0 2px 6px rgb(9 9 11 / .05);
+    --shadow-lift: 0 0 0 1px rgb(9 9 11 / .12), 0 4px 12px -4px rgb(9 9 11 / .10);
+    --color-ink-950: #09090b;
+}
+
+@layer base {
+    html {
+        @apply antialiased;
+    }
+
+    /* 본문은 흰 바탕, 사이드바만 옅은 회색(canvas)이다. */
+    body {
+        @apply bg-white text-slate-900;
+        font-feature-settings: "ss06", "tnum" 0;
+        letter-spacing: -0.01em;
+    }
+
+    [hidden] {
+        display: none !important;
+    }
+
+    /* 누를 수 있는 요소는 모두 손가락 커서다. 비활성은 금지 커서다. */
+    button,
+    [role="button"],
+    a[href],
+    select,
+    summary,
+    label:has(> input[type="checkbox"]),
+    label:has(> input[type="radio"]),
+    input[type="checkbox"],
+    input[type="radio"],
+    input[type="file"],
+    input[type="file"]::file-selector-button {
+        cursor: pointer;
+    }
+
+    button:disabled,
+    select:disabled,
+    input:disabled {
+        cursor: not-allowed;
+    }
+
+    :focus-visible {
+        @apply outline-2 outline-offset-2 outline-brand-500/70;
+    }
+}
+
+@keyframes folqena-pulse {
+    0%, 80%, 100% {
+        opacity: .25;
+        transform: translateY(0);
+    }
+
+    40% {
+        opacity: 1;
+        transform: translateY(-2px);
+    }
+}
+
+/* 답변 기다리는 중 점 세 개. */
+.typing-dot {
+    animation: folqena-pulse 1.2s infinite ease-in-out;
+}
+
+.typing-dot:nth-child(2) {
+    animation-delay: .15s;
+}
+
+.typing-dot:nth-child(3) {
+    animation-delay: .3s;
+}
+
+/* 서랍·대화상자 등장 움직임. */
+@keyframes folqena-slide-in {
+    from {
+        transform: translateX(24px);
+        opacity: 0;
+    }
+
+    to {
+        transform: translateX(0);
+        opacity: 1;
+    }
+}
+
+@keyframes folqena-pop-in {
+    from {
+        transform: translateY(6px) scale(.98);
+        opacity: 0;
+    }
+
+    to {
+        transform: none;
+        opacity: 1;
+    }
+}
+
+.animate-slide-in {
+    animation: folqena-slide-in .18s ease-out;
+}
+
+.animate-pop-in {
+    animation: folqena-pop-in .15s ease-out;
+}
+
+/* 빈 화면 아이콘 뒤 동심원 무늬. */
+.empty-rings {
+    background:
+        radial-gradient(circle, transparent 27px, rgb(9 9 11 / .05) 28px, transparent 29px),
+        radial-gradient(circle, transparent 43px, rgb(9 9 11 / .035) 44px, transparent 45px);
+}

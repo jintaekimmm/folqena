@@ -1,0 +1,32 @@
+# 앱 소스·화면 소스·검사·Docker 설정만 빌드에 포함하고 실제 env·키·인증서와
+# 로컬 node_modules·화면 빌드 결과는 제외한다(화면은 이미지 안에서 lock으로 다시 빌드한다).
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.md
+!licenses/
+!licenses/**
+!src/
+!src/**
+!tests/
+!tests/**
+!frontend/
+!frontend/**
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/*.pyc
+!docker/
+!docker/**
+# 비밀 값이 없는 예시 env(검사 이미지의 create-env 단위 검사용). 실제 .env·.env.local은 계속 제외된다.
+!.env.example
+!.env.local.example
+docker/**/*.pem
+docker/**/*.key
+docker/**/*.crt
+docker/**/.env*
+**/__pycache__
+**/*.pyc

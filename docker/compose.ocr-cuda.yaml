@@ -1,0 +1,17 @@
+# 지원하는 Linux NVIDIA 환경에서만 CUDA wheel과 GPU 예약을 명시적으로 선택한다.
+services:
+  worker:
+    platform: linux/amd64
+    image: folqena-ocr-worker:3.10.0-cuda
+    build:
+      args:
+        OCR_EXTRA: ocr-cuda
+    environment:
+      OCR_DEVICE: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

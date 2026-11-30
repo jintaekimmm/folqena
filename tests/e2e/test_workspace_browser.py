@@ -1,0 +1,501 @@
+"""
+별도 DB/버킷의 실제 HTTPS·Chromium으로 Office 출처 표시, 프로젝트 API 키 카드,
+채팅 답변 상태별 화면을 검사한다.
+
+- Office 출처: 실제 worker가 처리한 합성 PPTX·XLSX의 분석 화면에서 페이지 선택지가
+  슬라이드·시트 이름으로 보이는지 본다.
+- API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
+- 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
+  로그인·보안(실패 잠금 횟수)을 구역별로 저장하면 저장 응답과 화면 값이 바뀌는지 본다
+  (검사 뒤 기본값으로 되돌림).
+- 답변 모델 안내: 답변 기능이 꺼진 스택의 채팅 화면 안내와 닫기(이 탭)·다시 보지 않기(이 브라우저).
+- 채팅: 이 검사 환경에는 검색·답변 모델이 없으므로 대화 API(`…/conversations…`)만 브라우저
+  안에서 고정 응답으로 바꾼다(SSE 형식 포함). 서버의 판정·스트리밍 규칙은 단위 검사가 맡고,
+  여기서는 상태별 화면 표시만 확인한다.
+"""
+
+import json
+import os
+import re
+import ssl
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import httpx
+import pytest
+from playwright.async_api import Page, Request, Route, async_playwright, expect
+
+from domain.common.system_settings import DEFAULT_SYSTEM_SETTINGS
+from tests.e2e.test_documents_browser import (
+    WEB,
+    browser_login,
+    isolated_browser_target,
+    open_project,
+    upload_in_browser,
+)
+from tests.fixtures.accounts import ADMIN_LOGIN, admin_client, ensure_admin
+from tests.fixtures.office import make_pptx, make_xlsx
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.environ.get("TEST_BROWSER") != "1", reason="isolated Docker browser required"
+    ),
+]
+
+# 다른 모듈의 autouse fixture를 이 모듈에도 적용한다(별도 DB/버킷이 아니면 검사 거부).
+__all__ = ["isolated_browser_target"]
+
+# 채팅 고정 응답에 쓰는 질문.
+ANSWERED_QUESTION = "분기 계획 제출 기한과 예산을 알려 줘"
+GREETING_QUESTION = "안녕하세요"
+SOURCES_ONLY_QUESTION = "장비 예산은?"
+FAILING_QUESTION = "모델이 꺼졌을 때 질문"
+# 답변 본문에 넣은 HTML이 태그로 해석되지 않고 글자로 보이는지 확인한다.
+INJECTED_HTML = "<img src=x onerror=alert(1)>"
+
+
+def api_client() -> httpx.AsyncClient:
+    """
+    시험 CA를 믿는 쿠키 없는 HTTP 클라이언트를 만든다.
+
+    닫기는 호출자가 async with로 책임진다.
+
+    :return: 새 비동기 HTTP 클라이언트.
+    """
+
+    return httpx.AsyncClient(
+        verify=ssl.create_default_context(cafile="/run/test-ca.crt"), trust_env=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_browser_office_sources_show_slides_and_sheets() -> None:
+    """
+    실제 worker로 처리한 PPTX·XLSX 분석 화면에서 페이지 선택지가 "슬라이드 n"·"시트 n · 이름"으로
+    보이고 해당 슬라이드·시트의 글이 보이는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await open_project(page)
+
+        await upload_in_browser(page, f"{uuid4()}.pptx", make_pptx())
+        await expect(page.locator("#page-select option")).to_have_text(["슬라이드 1", "슬라이드 2"])
+        await expect(page.locator("#extracted-items")).to_contain_text("Quarterly plan")
+        await page.locator("#page-select").select_option("2")
+        await expect(page.locator("#extracted-items")).to_contain_text("인건비")
+
+        await upload_in_browser(page, f"{uuid4()}.xlsx", make_xlsx())
+        await expect(page.locator("#page-select option")).to_have_text(
+            ["시트 1 · 예산", "시트 2 · Notes"]
+        )
+        await expect(page.locator("#extracted-items")).to_contain_text("인건비")
+        await page.locator("#page-select").select_option("2")
+        await expect(page.locator("#extracted-items")).to_contain_text(
+            "Quarterly budget review in March"
+        )
+        await page.screenshot(path="/artifacts/office-sheet-source.png", full_page=True)
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_api_key_card_create_use_and_revoke() -> None:
+    """
+    프로젝트 설정의 API 키 카드에서 조회 권한 키를 만들고, 원문이 한 번만 보이며 실제 문서 API에
+    쓰이고, 대화 API에는 쓸 수 없고, 폐기하면 401 `API_KEY_INVALID`가 되는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.goto(f"{WEB}/projects/{project_id}/settings")
+
+        card = page.locator("section").filter(has=page.get_by_role("heading", name="API 키"))
+        await expect(card.get_by_text("만든 키가 없습니다.")).to_be_visible()
+        await card.get_by_label("이름").fill("브라우저 시험 키")
+        await card.get_by_label("만료").select_option("30")
+        async with page.expect_response(f"**/projects/{project_id}/api-keys") as creating:
+            await card.get_by_role("button", name="키 만들기").click()
+
+        assert (await creating.value).status == 201
+        raw_key = (await card.locator("code").filter(has_text="fq_").first.text_content()) or ""
+        assert raw_key.startswith("fq_")
+        listed = card.locator("li").filter(has_text="브라우저 시험 키")
+        await expect(listed).to_contain_text("사용 중")
+        await expect(listed).not_to_contain_text(raw_key)
+
+        documents_url = f"{WEB}/api/projects/{project_id}/documents"
+        bearer = {"Authorization": f"Bearer {raw_key}"}
+        async with api_client() as api:
+            assert (await api.get(documents_url, headers=bearer)).status_code == 200
+            conversations = await api.get(
+                f"{WEB}/api/projects/{project_id}/conversations", headers=bearer
+            )
+            assert conversations.status_code == 401
+
+        await card.get_by_role("button", name="닫기").click()
+        await expect(page.locator("code").filter(has_text=raw_key)).to_have_count(0)
+        await page.reload()
+        await expect(page.get_by_text(raw_key)).to_have_count(0)
+        await expect(listed).to_contain_text("마지막 사용")
+
+        async with page.expect_response("**/api-keys/*") as revoking:
+            await listed.get_by_role("button", name="폐기").click()
+
+        assert (await revoking.value).status == 204
+        await expect(listed).to_contain_text("폐기됨")
+        async with api_client() as api:
+            revoked = await api.get(documents_url, headers=bearer)
+
+        assert revoked.status_code == 401
+        assert revoked.json()["detail"]["code"] == "API_KEY_INVALID"
+        assert not await page.page_errors()
+        await browser.close()
+
+
+def source(filename: str, page_no: int, excerpt: str | None = None) -> dict[str, object]:
+    """
+    채팅 고정 응답에 넣을 출처 한 개를 만든다.
+
+    :param filename: 출처 파일 이름(확장자로 쪽·슬라이드·시트 표시가 정해진다).
+    :param page_no: 쪽(슬라이드·시트) 번호.
+    :param excerpt: 근거 문단 모드의 발췌. 모델 답변 인용이면 None.
+    :return: 화면의 SourceView 형식 사전.
+    """
+
+    return {
+        "source_id": "S1",
+        "document_id": str(uuid4()),
+        "filename": filename,
+        "document_status": "succeeded",
+        "chunk_index": 0,
+        "neighbor_chunk_indexes": [],
+        "heading_path": ["예산 요약"],
+        "page_nos": [page_no],
+        "excerpt": excerpt,
+    }
+
+
+def stub_message(question: str, position: int) -> dict[str, object] | None:
+    """
+    질문에 맞는 고정 최종 메시지를 만든다. 오류를 돌려줄 질문이면 None.
+
+    :param question: 화면에서 보낸 질문.
+    :param position: 대화 안의 순번.
+    :return: 화면의 Message 형식 사전 또는 None.
+    """
+
+    now = datetime.now(UTC).isoformat()
+    message: dict[str, object] = {
+        "id": str(uuid4()),
+        "position": position,
+        "question": question,
+        "search_question": None,
+        "mode": "rag",
+        "source_count": 5,
+        "searches": [],
+        "expanded_terms": [],
+        "created_at": now,
+    }
+
+    if question == ANSWERED_QUESTION:
+        second = source("budget.xlsx", 1) | {"source_id": "S2"}
+        message |= {
+            "status": "answered",
+            "answer": f"제출 기한은 다음 달 말입니다 [S1]. 인건비는 1200입니다 [S2]. "
+            f"{INJECTED_HTML}",
+            "citations": [source("plan.pptx", 2), second],
+        }
+    elif question == GREETING_QUESTION:
+        message |= {
+            "status": "conversation",
+            "answer": "안녕하세요. 문서에 대해 궁금한 점을 물어보세요.",
+            "citations": [],
+            "source_count": 0,
+        }
+    elif question == SOURCES_ONLY_QUESTION:
+        message |= {
+            "status": "sources_only",
+            "answer": "답변 모델이 설정되지 않아 질문과 관련된 문서 문단만 보여 드립니다.",
+            "citations": [source("budget.xlsx", 1, "장비 0")],
+        }
+    else:
+        return None
+
+    return message
+
+
+def sse(events: list[tuple[str, object]]) -> str:
+    """
+    이벤트 목록을 SSE 본문으로 만든다.
+
+    :param events: (이벤트 이름, JSON으로 보낼 값) 목록.
+    :return: `event:`·`data:` 줄과 빈 줄로 나눈 본문.
+    """
+
+    blocks = [
+        f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n" for name, data in events
+    ]
+    return "".join(blocks)
+
+
+def conversation_stub(
+    project_id: str,
+) -> Callable[[Route, Request], Awaitable[None]]:
+    """
+    한 프로젝트의 대화 API(목록·만들기·조회·스트림 질문)를 메모리 안의 고정 응답으로 바꾸는
+    route 처리기를 만든다.
+
+    :param project_id: 대화 API 경로의 프로젝트 ID.
+    :return: page.route에 넘길 비동기 처리기.
+    """
+
+    base = f"/api/projects/{project_id}/conversations"
+    conversations: dict[str, dict[str, object]] = {}
+    messages: dict[str, list[dict[str, object]]] = {}
+
+    async def handle(route: Route, request: Request) -> None:
+        """
+        요청 방법·경로에 맞는 고정 응답을 돌려준다. 모르는 요청은 404로 끝낸다.
+
+        :param route: 가로챈 요청의 route.
+        :param request: 가로챈 요청.
+        :return: 없음.
+        """
+
+        path = httpx.URL(request.url).path
+        now = datetime.now(UTC).isoformat()
+
+        if path == base and request.method == "GET":
+            items = list(conversations.values())
+            page = {"items": items, "total": len(items), "offset": 0, "limit": 30}
+            await route.fulfill(json=page)
+        elif path == base and request.method == "POST":
+            conversation_id = str(uuid4())
+            conversations[conversation_id] = {
+                "id": conversation_id,
+                "title": "새 대화",
+                "created_at": now,
+                "updated_at": now,
+            }
+            messages[conversation_id] = []
+            await route.fulfill(status=201, json=conversations[conversation_id])
+        elif path.endswith("/messages/stream") and request.method == "POST":
+            conversation_id = path.removeprefix(f"{base}/").removesuffix("/messages/stream")
+            question = json.loads(request.post_data or "{}")["question"]
+            message = stub_message(question, len(messages[conversation_id]) + 1)
+            if message is None:
+                error = {"code": "ANSWER_MODEL_UNAVAILABLE", "status": 502}
+                body = sse([("error", error)])
+            else:
+                messages[conversation_id].append(message)
+                answer = str(message["answer"])
+                deltas = [("delta", {"text": answer[:5]}), ("delta", {"text": answer[5:]})]
+                body = sse([*deltas, ("done", message)])
+
+            await route.fulfill(
+                status=200, headers={"Content-Type": "text/event-stream"}, body=body
+            )
+        elif path.startswith(f"{base}/") and request.method == "GET":
+            conversation_id = path.removeprefix(f"{base}/")
+            detail = {
+                "conversation": conversations[conversation_id],
+                "messages": messages[conversation_id],
+            }
+            await route.fulfill(json=detail)
+        else:
+            await route.fulfill(status=404, json={"detail": {"code": "NOT_FOUND"}})
+
+    return handle
+
+
+async def ask(page: Page, question: str) -> None:
+    """
+    채팅 입력창에 질문을 쓰고 보낸다.
+
+    :param page: 채팅 화면을 연 페이지.
+    :param question: 보낼 질문.
+    :return: 없음.
+    """
+
+    await page.get_by_label("질문", exact=True).fill(question)
+    await page.get_by_role("button", name="보내기").click()
+
+
+@pytest.mark.asyncio
+async def test_browser_chat_shows_each_answer_status() -> None:
+    """
+    대화 API를 고정 응답으로 바꾼 채팅 화면에서 상태별 표시를 확인한다: 인용 답변(슬라이드·시트
+    출처, HTML은 글자로), 대화(출처 없음·"대화 응답 · 인용 없음"), 근거 문단 모드(발췌·모델 없음
+    안내), 스트림 오류(안내 문구와 질문 되살리기).
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+
+        await ask(page, ANSWERED_QUESTION)
+        await expect(page).to_have_url(re.compile(rf"/projects/{project_id}/chat/[0-9a-f-]{{36}}$"))
+        answered = page.locator("div.space-y-6").filter(has_text=ANSWERED_QUESTION)
+        await expect(answered).to_contain_text("제출 기한은 다음 달 말입니다")
+        await expect(answered).to_contain_text(INJECTED_HTML)
+        assert await page.locator("img[src=x]").count() == 0
+        await expect(answered).to_contain_text("plan.pptx")
+        await expect(answered).to_contain_text("슬라이드 2")
+        await expect(answered).to_contain_text("시트 1")
+        await expect(answered).to_contain_text("인용 2개 · 검색 결과 5개")
+
+        await ask(page, GREETING_QUESTION)
+        greeting = page.locator("div.space-y-6").filter(has_text=GREETING_QUESTION)
+        await expect(greeting).to_contain_text("문서에 대해 궁금한 점을 물어보세요")
+        await expect(greeting).to_contain_text("대화 응답 · 인용 없음")
+        await expect(greeting.get_by_role("button")).to_have_count(0)
+
+        await ask(page, SOURCES_ONLY_QUESTION)
+        sources_only = page.locator("div.space-y-6").filter(has_text=SOURCES_ONLY_QUESTION)
+        await expect(sources_only).to_contain_text("답변 모델 없음 · 관련 문단 1개")
+        await expect(sources_only).to_contain_text("장비 0")
+
+        await ask(page, FAILING_QUESTION)
+        await expect(page.get_by_text("답변 모델에 연결하지 못했습니다")).to_be_visible()
+        await expect(page.get_by_label("질문", exact=True)).to_have_value(FAILING_QUESTION)
+        await page.screenshot(path="/artifacts/chat-statuses.png", full_page=True)
+
+        # 새로 고쳐도 저장된(고정 응답) 메시지 세 개가 같은 상태로 다시 보인다.
+        await page.reload()
+        await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
+        await expect(page.get_by_text("인용 2개 · 검색 결과 5개")).to_be_visible()
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_system_settings_change_document_policy() -> None:
+    """
+    시스템 관리자가 사이드바의 시스템 설정 화면에서 자동 재시도가 꺼진 기본 상태를 보고,
+    분석 제한 시간 10분·자동 재시도 사용으로 저장하면 서버가 600초·true로 저장하고 화면 값이
+    바뀌는지 확인한다. 끝나면 기본값으로 되돌린다.
+
+    :return: 없음.
+    """
+
+    try:
+        async with async_playwright() as browser_tool:
+            browser = await browser_tool.chromium.launch()
+            context = await browser.new_context(ignore_https_errors=True)
+            page = await context.new_page()
+            await page.goto(f"{WEB}/")
+            await browser_login(page, ADMIN_LOGIN, await ensure_admin())
+            await page.get_by_role("link", name="시스템 설정").click()
+
+            card = page.locator("section").filter(has=page.get_by_role("heading", name="문서 분석"))
+            await expect(card).to_be_visible()
+            await page.set_viewport_size({"width": 1440, "height": 900})
+            await page.screenshot(path="/artifacts/system-settings-desktop.png", full_page=True)
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await page.screenshot(path="/artifacts/system-settings-mobile.png", full_page=True)
+            await page.set_viewport_size({"width": 1280, "height": 720})
+            retry_box = card.get_by_role("checkbox", name=re.compile("실패한 문서 자동 재시도"))
+            await expect(retry_box).not_to_be_checked()
+            await card.get_by_label("분석 제한 시간(분)").fill("10")
+            await retry_box.check()
+            async with page.expect_response("**/api/admin/system-settings/documents") as saving:
+                await card.get_by_role("button", name="저장").click()
+
+            reply = await saving.value
+            assert reply.request.method == "PUT" and reply.status == 200
+            saved = (await reply.json())["current"]["documents"]
+            assert saved["parse_timeout_seconds"] == 600
+            assert saved["auto_retry"] is True
+            assert saved["pdf_max_pages"] == DEFAULT_SYSTEM_SETTINGS.documents.pdf_max_pages
+            await expect(card.get_by_label("분석 제한 시간(분)")).to_have_value("10")
+            await expect(retry_box).to_be_checked()
+            await expect(card.get_by_role("button", name="저장")).to_be_disabled()
+
+            # 로그인·보안 구역은 따로 저장한다(문서 분석 값은 그대로).
+            security = page.locator("section").filter(
+                has=page.get_by_role("heading", name="로그인·보안")
+            )
+            await security.get_by_label("잠금까지 실패 횟수(번)").fill("4")
+            async with page.expect_response("**/api/admin/system-settings/security") as saving:
+                await security.get_by_role("button", name="저장").click()
+
+            reply = await saving.value
+            assert reply.status == 200
+            body = await reply.json()
+            assert body["current"]["security"]["login_max_failures"] == 4
+            assert body["current"]["documents"]["parse_timeout_seconds"] == 600
+            await expect(security.get_by_label("잠금까지 실패 횟수(번)")).to_have_value("4")
+            await expect(security.get_by_role("button", name="저장")).to_be_disabled()
+            await browser.close()
+    finally:
+        async with admin_client() as admin:
+            for section, values in (
+                ("documents", DEFAULT_SYSTEM_SETTINGS.documents.model_dump()),
+                ("security", DEFAULT_SYSTEM_SETTINGS.security.model_dump()),
+            ):
+                restored = await admin.put(f"/api/admin/system-settings/{section}", json=values)
+                assert restored.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_browser_chat_answer_model_notice_close_and_never_show() -> None:
+    """
+    답변 기능이 꺼진 검사 스택의 채팅 화면에 "근거 문단만 보여 준다" 안내가 보이고,
+    닫기는 이 탭에서만(새 탭에서는 다시 보임), 다시 보지 않기는 같은 브라우저의 새 탭에서도
+    숨는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page, role="member")
+        chat_url = f"{WEB}/projects/{project_id}/chat"
+        await page.goto(chat_url)
+
+        notice = page.get_by_role("note", name="답변 모델 안내")
+        await expect(notice).to_contain_text("이 서버는 답변 기능이 꺼져 있습니다")
+        await expect(notice).to_contain_text("문서 문단을 찾아 그대로 보여 줍니다")
+        await expect(notice).to_contain_text("시스템 관리자에게 요청하세요")
+        await page.screenshot(path="/artifacts/chat-answer-model-notice.png")
+
+        await notice.get_by_role("button", name="안내 닫기").click()
+        await expect(notice).to_have_count(0)
+        await page.reload()
+        await expect(page.get_by_role("textbox", name="질문")).to_be_visible()
+        await expect(notice).to_have_count(0)
+
+        second = await context.new_page()
+        await second.goto(chat_url)
+        second_notice = second.get_by_role("note", name="답변 모델 안내")
+        await expect(second_notice).to_be_visible()
+        await second_notice.get_by_role("button", name="다시 보지 않기").click()
+        await expect(second_notice).to_have_count(0)
+
+        third = await context.new_page()
+        await third.goto(chat_url)
+        await expect(third.get_by_role("textbox", name="질문")).to_be_visible()
+        await expect(third.get_by_role("note", name="답변 모델 안내")).to_have_count(0)
+        await browser.close()

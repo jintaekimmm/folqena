@@ -1,0 +1,40 @@
+# 기본 CI: Docker 안에서 Ruff·포맷·mypy·단위 검사를 돌리고, 배포 이미지(API·화면 빌드 포함)가
+# 빌드되는지 확인한다. 외부 API·GPU·실제 모델·실제 업무 문서 없이 실행한다.
+# 통합·브라우저·실제 OCR 모델 검사는 준비 자원이 커서 이 workflow에 넣지 않는다(docs/development.md의 검사 명령으로 수동 실행).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools image
+        run: docker build -f docker/Dockerfile --target checks -t folqena-tools:0.1.0 .
+
+      - name: Ruff
+        run: |
+          docker/tools ruff check src tests
+          docker/tools ruff format --check src tests
+
+      - name: mypy
+        run: docker/tools mypy src tests/unit tests/integration tests/e2e
+
+      - name: Unit tests
+        run: docker/tools pytest tests/unit
+
+      - name: Build runtime image (API and web UI)
+        run: docker build -f docker/Dockerfile --target runtime -t folqena:ci .

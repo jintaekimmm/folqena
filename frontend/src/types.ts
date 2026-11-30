@@ -1,0 +1,391 @@
+// API 응답 형식(서버 Pydantic 모델과 같은 이름·필드).
+
+export type ProjectRole = 'admin' | 'member' | 'viewer';
+export type AnswerMode = 'rag' | 'agentic';
+// sources_only: 답변 모델이 꺼져 모델 없이 근거 문단만 돌려준 응답.
+// conversation: 정보를 묻지 않는 대화(인사·감사 등)에 출처 없이 짧게 답한 응답.
+export type AnswerStatus = 'answered' | 'insufficient_evidence' | 'sources_only' | 'conversation';
+
+// 채팅이 답변 모델로 답하는지. answers_disabled: 서버의 답변 기능 꺼짐, no_model: 답변 모델 없음.
+export interface AnswerStatusView {
+    model_ready: boolean;
+    reason: 'answers_disabled' | 'no_model' | null;
+}
+export type DocumentState =
+    | 'uploading'
+    | 'queued'
+    | 'running'
+    | 'succeeded'
+    | 'needs_review'
+    | 'failed'
+    | 'cancelled';
+
+export interface CurrentUser {
+    id: string;
+    login: string;
+    display_name: string;
+    is_system_admin: boolean;
+}
+
+export interface SessionView {
+    user: CurrentUser;
+    csrf_token: string;
+}
+
+export type ProjectIconName =
+    | 'folder'
+    | 'book'
+    | 'briefcase'
+    | 'building'
+    | 'scale'
+    | 'chart'
+    | 'shield'
+    | 'flask'
+    | 'cube'
+    | 'people'
+    | 'globe'
+    | 'megaphone';
+export type ProjectColor = 'slate' | 'blue' | 'indigo' | 'violet' | 'rose' | 'orange' | 'emerald' | 'teal';
+
+export interface Project {
+    id: string;
+    name: string;
+    description: string;
+    icon: ProjectIconName;
+    color: ProjectColor;
+    role: ProjectRole;
+    pinned: boolean;
+    document_count: number;
+    member_count: number;
+    created_at: string;
+    updated_at: string;
+    // 보관 시각. 보관한 프로젝트는 열람만 된다.
+    archived_at: string | null;
+}
+
+export interface Member {
+    user_id: string;
+    login: string;
+    display_name: string;
+    is_active: boolean;
+    role: ProjectRole;
+}
+
+export interface DocumentStatus {
+    id: string;
+    job_id: string;
+    filename: string;
+    checksum: string;
+    size_bytes: number;
+    status: DocumentState;
+    attempts: number;
+    error_code: string | null;
+    created_at: string;
+    deleted_at: string | null;
+    search_data_removed: boolean | null;
+}
+
+export interface Page<Item> {
+    items: Item[];
+    total: number;
+    offset: number;
+    limit: number;
+}
+
+export interface StateCounts {
+    total: number;
+    done: number;
+    processing: number;
+    problem: number;
+}
+
+export interface DocumentPage extends Page<DocumentStatus> {
+    counts: StateCounts;
+    // 이 서버의 업로드 최대 크기(바이트)와 PDF 최대 쪽수(관리 화면의 시스템 설정).
+    max_upload_bytes: number;
+    max_pdf_pages: number;
+}
+
+export interface UploadAccepted extends DocumentStatus {
+    same_file_document_ids: string[];
+}
+
+export interface SourceView {
+    source_id: string;
+    document_id: string;
+    filename: string;
+    document_status: 'succeeded' | 'needs_review';
+    chunk_index: number;
+    neighbor_chunk_indexes: number[];
+    heading_path: string[];
+    page_nos: number[];
+    // 모델 없이 근거 문단만 보여 줄 때의 본문 발췌(모델 답변 인용에는 없음).
+    excerpt?: string | null;
+}
+
+export interface Conversation {
+    id: string;
+    title: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface Message {
+    id: string;
+    position: number;
+    question: string;
+    search_question: string | null;
+    answer: string;
+    status: AnswerStatus;
+    mode: AnswerMode;
+    citations: SourceView[];
+    source_count: number;
+    searches: string[];
+    expanded_terms: string[];
+    created_at: string;
+}
+
+export interface ConversationDetail {
+    conversation: Conversation;
+    messages: Message[];
+}
+
+export interface ModelOption {
+    id: string;
+    display_name: string;
+    scope: 'internal' | 'external';
+}
+
+export interface ProjectSettings {
+    model_id: string | null;
+    answer_mode: AnswerMode | null;
+    /** 답변 모델이 아직 없으면 null(채팅은 근거 문단만 보여 준다). */
+    effective_model: string | null;
+    effective_answer_mode: AnswerMode;
+    system_model: string | null;
+    system_answer_mode: AnswerMode;
+    options: ModelOption[];
+    can_edit: boolean;
+    query_expansion: boolean;
+}
+
+export interface Evidence {
+    document_id: string;
+    filename: string;
+    chunk_index: number;
+    page_nos: number[];
+}
+
+export interface DocumentTerm {
+    term: string;
+    origin: 'document';
+    basis: 'distinctive' | 'frequent';
+    score: number;
+    chunk_count: number;
+    evidence: Evidence[];
+}
+
+export interface KeywordResponse {
+    source_chunks: number;
+    terms: DocumentTerm[];
+}
+
+export interface Suggestion {
+    term: string;
+    origin: 'llm';
+    counterpart: string | null;
+    reason: string;
+    in_documents: boolean;
+    evidence: Evidence[];
+}
+
+export interface SuggestionResponse {
+    source_chunks: number;
+    suggestions: Suggestion[];
+}
+
+export interface RunKindUsage {
+    kind: string;
+    runs: number;
+    failed: number;
+    p50_ms: number;
+    p95_ms: number;
+}
+
+export interface ModelUsage {
+    model: string;
+    calls: number;
+    failed: number;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    unknown_token_calls: number;
+    estimated_cost_usd: string | null;
+    unknown_cost_calls: number;
+    p50_ms: number;
+}
+
+export interface DailyUsage {
+    day: string;
+    runs: number;
+    failed: number;
+    model_calls: number;
+    tokens: number | null;
+}
+
+export interface DailyKindUsage {
+    day: string;
+    kind: string;
+    runs: number;
+    failed: number;
+    p50_ms: number;
+    p95_ms: number;
+}
+
+export interface UserUsage {
+    user_id: string | null;
+    display_name: string | null;
+    login: string | null;
+    runs: number;
+    failed: number;
+    model_calls: number;
+    tokens: number | null;
+    last_at: string;
+}
+
+export interface PeriodTotals {
+    start: string;
+    end: string;
+    runs: number;
+    failed: number;
+    model_calls: number;
+    tokens: number | null;
+    unknown_token_calls: number;
+}
+
+export interface RecentRun {
+    id: string;
+    kind: string;
+    status: string;
+    error_code: string | null;
+    elapsed_ms: number;
+    started_at: string;
+    user_display_name: string | null;
+    model_calls: number;
+    tokens: number | null;
+}
+
+export interface UsageResponse {
+    days: number;
+    since: string;
+    totals: PeriodTotals;
+    previous: PeriodTotals;
+    runs: RunKindUsage[];
+    models: ModelUsage[];
+    daily: DailyUsage[];
+    daily_kinds: DailyKindUsage[];
+    users: UserUsage[];
+    recent: RecentRun[];
+}
+
+export interface AdminUser {
+    id: string;
+    login: string;
+    display_name: string;
+    is_active: boolean;
+    is_system_admin: boolean;
+    locked: boolean;
+    created_at: string;
+}
+
+export interface AuditEvent {
+    action: string;
+    actor_login: string | null;
+    target_login: string | null;
+    project_name: string | null;
+    detail: Record<string, unknown>;
+    created_at: string;
+}
+
+export interface CatalogModel {
+    id: string;
+    display_name: string;
+    kind: string;
+    scope: string;
+    endpoint: string;
+    model: string;
+    has_api_key: boolean;
+    created_at: string;
+}
+
+export interface SystemModel {
+    source: 'default' | 'custom';
+    gateway_model: string | null;
+    default_gateway_model: string | null;
+    kind: string | null;
+    scope: string | null;
+    endpoint: string | null;
+    model: string | null;
+    has_api_key: boolean;
+    external_allowed: boolean;
+    answer_mode: AnswerMode;
+    answer_mode_is_default: boolean;
+    default_answer_mode: AnswerMode;
+}
+
+export interface ModelConfig {
+    kind: 'ollama' | 'openai_compatible' | 'anthropic';
+    scope: 'internal' | 'external';
+    model: string;
+    host?: string;
+    port?: number;
+    tls?: boolean;
+    base_url?: string;
+    api_key?: string;
+}
+
+// 시스템 설정의 문서 분석 구역(서버 단위: 초·바이트).
+export interface DocumentSettings {
+    parse_timeout_seconds: number;
+    auto_retry: boolean;
+    max_upload_bytes: number;
+    pdf_max_pages: number;
+    pptx_max_slides: number;
+    office_max_images: number;
+}
+
+// 시스템 설정의 사용량 기록 구역.
+export interface UsageSettings {
+    retention_days: number;
+}
+
+// 시스템 설정의 로그인·보안 구역.
+export interface SecuritySettings {
+    login_max_failures: number;
+    login_lock_minutes: number;
+    session_idle_hours: number;
+    session_max_days: number;
+}
+
+export interface SystemSettingsValues {
+    documents: DocumentSettings;
+    usage: UsageSettings;
+    security: SecuritySettings;
+}
+
+export interface SettingRange {
+    minimum: number;
+    maximum: number;
+}
+
+// 시스템 설정(시스템 관리자). ranges는 구역 → 항목 → 허용 범위(서버 단위).
+export interface SystemSettings {
+    current: SystemSettingsValues;
+    defaults: SystemSettingsValues;
+    ranges: {
+        documents: Record<'parse_timeout_seconds' | 'max_upload_bytes' | 'pdf_max_pages' | 'pptx_max_slides' | 'office_max_images', SettingRange>;
+        usage: Record<'retention_days', SettingRange>;
+        security: Record<'login_max_failures' | 'login_lock_minutes' | 'session_idle_hours' | 'session_max_days', SettingRange>;
+    };
+    document_max_attempts: number;
+    updated_at: string | null;
+}

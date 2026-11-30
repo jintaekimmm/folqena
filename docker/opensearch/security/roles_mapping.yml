@@ -1,0 +1,10 @@
+# 인증서 CN을 역할에 연결한다. 관리자 인증서는 opensearch.yml의 admin_dn에서 지정한다.
+_meta:
+  type: rolesmapping
+  config_version: 2
+folqena_index:
+  users:
+    - folqena-search-client
+folqena_monitor:
+  users:
+    - folqena-search-node

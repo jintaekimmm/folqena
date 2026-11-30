@@ -1,0 +1,256 @@
+# 외부 네트워크와 공개 포트 없이 테스트 전용 DB·검색·API·워커·HTTPS 프록시를 실행한다.
+services:
+  postgres-test:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: folqena_test
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d folqena_test']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [test]
+
+  opensearch-test:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    environment:
+      DISABLE_INSTALL_DEMO_CONFIG: 'true'
+      OPENSEARCH_PORT: '9200'
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch_test_data:/usr/share/opensearch/data
+      - ./docker/opensearch/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - ./.runtime/integration/opensearch/node:/usr/share/opensearch/config/certs:ro
+    networks: [test]
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 65536, hard: 65536}
+    mem_limit: 2g
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --silent --fail --cacert config/certs/ca.pem
+          --cert config/certs/node.pem --key config/certs/node-key.pem
+          "https://localhost:$${OPENSEARCH_PORT}/_cluster/health?wait_for_status=yellow&timeout=3s"
+          > /dev/null
+      interval: 5s
+      timeout: 6s
+      retries: 30
+      start_period: 30s
+
+  opensearch-test-init:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    entrypoint: [bash, /bootstrap.sh]
+    environment:
+      OPENSEARCH_HOST: opensearch-test
+      OPENSEARCH_PORT: '9200'
+    volumes:
+      - ./docker/opensearch/bootstrap.sh:/bootstrap.sh:ro
+      - ./docker/opensearch/security:/security-config:ro
+      - ./.runtime/integration/opensearch/admin:/run/search-admin:ro
+    networks: [test]
+    depends_on:
+      opensearch-test: {condition: service_started}
+    read_only: true
+    # securityadmin이 BouncyCastle FIPS 네이티브 라이브러리를 /tmp에 풀어 불러온다(x86_64). 실행 허용이 필요하다.
+    tmpfs: ["/tmp:exec,size=64m"]
+
+  # 유지된 테스트 볼륨에도 저장소의 최신 역할 정의를 적용한다.
+  opensearch-test-roles-update:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    entrypoint: [bash, /update-roles.sh]
+    environment:
+      OPENSEARCH_HOST: opensearch-test
+      OPENSEARCH_PORT: '9200'
+    volumes:
+      - ./docker/opensearch/update-roles.sh:/update-roles.sh:ro
+      - ./docker/opensearch/security:/security-config:ro
+      - ./.runtime/integration/opensearch/admin:/run/search-admin:ro
+    networks: [test]
+    depends_on:
+      opensearch-test: {condition: service_healthy}
+      opensearch-test-init: {condition: service_completed_successfully}
+    read_only: true
+    # securityadmin이 BouncyCastle FIPS 네이티브 라이브러리를 /tmp에 풀어 불러온다(x86_64). 실행 허용이 필요하다.
+    tmpfs: ["/tmp:exec,size=64m"]
+
+  garage-test:
+    image: folqena-garage:2.5.0
+    build: {context: docker/garage, dockerfile: Dockerfile}
+    restart: unless-stopped
+    environment: &garage-environment
+      GARAGE_HOST: ${TEST_GARAGE_HOST:?Set GARAGE_HOST}
+      GARAGE_S3_PORT: ${TEST_GARAGE_S3_PORT:?Set GARAGE_S3_PORT}
+      GARAGE_RPC_PORT: ${TEST_GARAGE_RPC_PORT:?Set GARAGE_RPC_PORT}
+      GARAGE_ADMIN_PORT: ${TEST_GARAGE_ADMIN_PORT:?Set GARAGE_ADMIN_PORT}
+      GARAGE_RPC_SECRET: ${TEST_GARAGE_RPC_SECRET:?Set GARAGE_RPC_SECRET}
+      GARAGE_ADMIN_TOKEN: ${TEST_GARAGE_ADMIN_TOKEN:?Set GARAGE_ADMIN_TOKEN}
+      GARAGE_METRICS_TOKEN: ${TEST_GARAGE_METRICS_TOKEN:?Set GARAGE_METRICS_TOKEN}
+      S3_REGION: ${TEST_S3_REGION:?Set S3_REGION}
+    volumes:
+      - garage_test_meta:/var/lib/garage/meta
+      - garage_test_data:/var/lib/garage/data
+    networks: [test]
+    read_only: true
+    tmpfs: ['/tmp:size=32m,mode=1777']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 60s
+    healthcheck:
+      test: [CMD, garage, -c, /tmp/garage.toml, health]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  garage-test-init:
+    image: folqena-garage:2.5.0
+    build: {context: docker/garage, dockerfile: Dockerfile}
+    entrypoint: [python, /opt/garage/provision.py]
+    environment:
+      <<: *garage-environment
+      GARAGE_CAPACITY_BYTES: ${TEST_GARAGE_CAPACITY_BYTES:?Set GARAGE_CAPACITY_BYTES}
+      S3_BUCKET: ${TEST_S3_BUCKET:?Set S3_BUCKET}
+      S3_ACCESS_KEY_ID: ${TEST_S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${TEST_S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+    depends_on:
+      garage-test: {condition: service_started}
+    networks: [test]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+
+  api-test:
+    image: folqena-test-runtime:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG}
+    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+    environment: &test-app-environment
+      APP_ENV: LOCAL
+      DB_HOST: postgres-test
+      DB_PORT: '5432'
+      DB_NAME: folqena_test
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      ALLOWED_HOSTS: '["api-test","proxy-test","localhost","127.0.0.1"]'
+    networks: [test]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      postgres-test: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, api]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  worker-test:
+    image: folqena-test-runtime:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG}
+    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+    command: [python, -m, worker.main]
+    hostname: folqena-test-worker
+    environment: *test-app-environment
+    networks: [test]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      postgres-test: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, worker]
+      interval: 3s
+      timeout: 8s
+      retries: 20
+      start_period: 10s
+
+  proxy-test:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    environment:
+      API_UPSTREAM: api-test:8000
+      NGINX_ENVSUBST_FILTER: '^API_UPSTREAM$$'
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./.runtime/integration/tls.crt:/etc/nginx/tls/server.crt:ro
+      - ./.runtime/integration/tls.key:/etc/nginx/tls/server.key:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /etc/nginx/conf.d:size=1m,uid=101,gid=101,mode=0750
+    networks: [test]
+    read_only: true
+    user: '101:101'
+    depends_on:
+      api-test: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'wget --quiet --no-check-certificate --spider https://127.0.0.1:8443/proxy-health']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  integration:
+    build: {context: ., dockerfile: docker/Dockerfile, target: checks}
+    environment:
+      APP_ENV: LOCAL
+      DB_HOST: postgres-test
+      DB_PORT: '5432'
+      DB_NAME: folqena_test
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      ALLOWED_HOSTS: '["testserver","127.0.0.1"]'
+      TEST_GARAGE_HOST: garage-test
+      TEST_GARAGE_S3_PORT: '3900'
+      TEST_S3_REGION: ${TEST_S3_REGION:?Set TEST_S3_REGION}
+      TEST_S3_BUCKET: ${TEST_S3_BUCKET:?Set TEST_S3_BUCKET}
+      TEST_S3_ACCESS_KEY_ID: ${TEST_S3_ACCESS_KEY_ID:?Set TEST_S3_ACCESS_KEY_ID}
+      TEST_S3_SECRET_ACCESS_KEY: ${TEST_S3_SECRET_ACCESS_KEY:?Set TEST_S3_SECRET_ACCESS_KEY}
+      TEST_PROXY_CA_FILE: /run/test-tls.crt
+      TEST_OPENSEARCH_HOST: opensearch-test
+      TEST_OPENSEARCH_PORT: '9200'
+      TEST_OPENSEARCH_CERTS_DIR: /run/search-client
+      PYTEST_ADDOPTS: -p no:cacheprovider
+      RUFF_NO_CACHE: 'true'
+      MYPY_CACHE_DIR: /tmp/mypy-cache
+    command: [/app/.venv/bin/pytest, tests/integration]
+    depends_on:
+      garage-test: {condition: service_healthy}
+      garage-test-init: {condition: service_completed_successfully}
+      postgres-test: {condition: service_healthy}
+      opensearch-test: {condition: service_healthy}
+      opensearch-test-init: {condition: service_completed_successfully}
+    networks: [test]
+    volumes:
+      - ./.runtime/integration/opensearch/client:/run/search-client:ro
+      - ./.runtime/integration/tls-ca.crt:/run/test-tls.crt:ro
+    read_only: true
+    tmpfs: ['/tmp:exec,size=128m']
+
+volumes:
+  garage_test_meta: {}
+  garage_test_data: {}
+  opensearch_test_data: {}
+  postgres_test_data: {}
+
+networks:
+  test: {internal: true}

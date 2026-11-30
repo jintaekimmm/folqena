@@ -1,0 +1,363 @@
+"""
+격리된 자식 프로세스에서 DOCX/PPTX/XLSX/PDF/PNG/JPEG를 Docling 스키마로 변환한다.
+구조화 JSON은 출력 크기 제한 안에서만 저장한다.
+
+OCR_ENABLED=true일 때만 준비한 로컬 모델로 이미지 OCR을 수행한다.
+stdout의 검증된 진행 이벤트만 부모 worker가 기록하며 stderr 원문은 버린다.
+실패하면 오류 코드(.error 파일)와 함께 예외 종류·호출 경로를 PARSER_FAILED 진행 이벤트로 알린다.
+네이티브 라이브러리가 비정상 종료하면 faulthandler가 Python 호출 위치를 .fault 파일에 남긴다.
+"""
+
+import faulthandler
+import hashlib
+import importlib.metadata
+import json
+import os
+import re
+import resource
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from docling.datamodel.base_models import ConversionStatus, InputFormat
+from docling.document_converter import DocumentConverter
+
+from domain.common.logging import exception_fields
+from domain.common.ooxml import validate_docx
+from domain.common.reading import build_reading_result
+from domain.common.recognition import RecognitionResult
+from worker.ocr import PDFOCR
+from worker.office_images import (
+    OfficeImageText,
+    add_chart_tables,
+    add_picture_text,
+    image_text_issues,
+    summary_payload,
+)
+from worker.parse_image import parse_image
+from worker.parse_limits import DEFAULT_PARSE_LIMITS, ParseLimits, read_parse_limits
+from worker.parse_office import OfficeResult, feature_issues, parse_office, quality_of
+from worker.parse_pdf import parse_pdf
+from worker.progress import ParserProgress, report_progress
+
+MAX_RESULT_BYTES = 8 * 1024 * 1024
+# OCR을 쓰지 않는 Office 형식(이미지는 읽지 않고 품질 검토 사유로 남긴다).
+OFFICE_SUFFIXES = (".pptx", ".xlsx")
+
+
+def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PARSE_LIMITS) -> None:
+    """
+    원본을 다시 검증하고 텍스트/표가 있는 결과와 품질 진단을 JSON으로 기록한다.
+
+    :param input_path: worker가 만든 전용 임시 디렉터리의 원본 경로.
+    :param output_path: 같은 임시 디렉터리에 쓸 구조화 결과 경로.
+    :param limits: 관리 화면의 문서 분석 설정에서 온 쪽수·슬라이드·그림 상한과 분석 제한 시간.
+    :return: 없음.
+    :raises ValueError: 부분 성공·빈 결과·출력 상한 초과인 경우.
+    """
+
+    started = time.monotonic()
+    report_progress(ParserProgress(event="PARSER_STARTED"))
+    content = input_path.read_bytes()
+    suffix = input_path.suffix.lower()
+    ocr = None
+
+    # OCR이 켜져 있으면 PDF·이미지뿐 아니라 DOCX·PPTX·XLSX 안의 그림도 OCR로 읽는다.
+    if os.environ.get("OCR_ENABLED") == "true":
+        ocr = PDFOCR()
+
+    office: OfficeResult | None = None
+    docx_issues: list[dict[str, Any]] = []
+    office_code: str | None = None
+
+    if input_path.suffix.lower() == ".pdf":
+        if not content.startswith(b"%PDF-"):
+            raise ValueError("PDF_INVALID_STRUCTURE")
+
+        pdf_parser = os.environ.get("PDF_PARSER", "pdfium")
+        if pdf_parser == "docling":
+            if ocr is None:
+                raise ValueError("STRUCTURE_OCR_REQUIRED")
+
+            from worker.structure import convert_structure_pdf
+            from worker.structure_result import build_structure_payload
+
+            evidence = output_path.parent / "structure-evidence"
+            document = convert_structure_pdf(
+                input_path,
+                Path(os.environ.get("STRUCTURE_MODELS_PATH", "/structure-models")),
+                evidence,
+                limits.pdf_max_pages,
+                limits.parse_timeout_seconds,
+            )
+            payload = build_structure_payload(document, content, evidence)
+            encoded = json.dumps(payload, ensure_ascii=False).encode()
+            if len(encoded) > MAX_RESULT_BYTES:
+                raise ValueError("PARSED_RESULT_SIZE_LIMIT")
+
+            output_path.write_bytes(encoded)
+            report_progress(
+                ParserProgress(event="PARSER_FINISHED", total_pages=len(document.pages))
+            )
+            return
+
+        if pdf_parser != "pdfium":
+            raise ValueError("PDF_PARSER_INVALID")
+
+        document = parse_pdf(content, ocr, limits.pdf_max_pages)
+        parser = {"name": "pypdfium2", "version": importlib.metadata.version("pypdfium2")}
+    elif input_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+        document = parse_image(content, ocr)
+        parser = {"name": "rapidocr", "version": importlib.metadata.version("rapidocr")}
+    elif suffix in OFFICE_SUFFIXES:
+        office = parse_office(input_path, content, limits.pptx_max_slides)
+        document = office.document
+        parser = office.parser
+        office_code = suffix.lstrip(".").upper()
+    else:
+        features = validate_docx(content)
+        try:
+            result = DocumentConverter(allowed_formats=[InputFormat.DOCX]).convert(input_path)
+        except RuntimeError:
+            # Docling이 파일을 끝까지 읽지 못하면 파이프라인 RuntimeError를 낸다. 스택 트레이스 대신
+            # 고정 오류 코드로 실패를 남긴다.
+            raise ValueError("DOCUMENT_CONVERSION_FAILED") from None
+
+        if result.status != ConversionStatus.SUCCESS:
+            raise ValueError("DOCX_PARTIAL_RESULT")
+
+        document = result.document
+        parser = {"name": "docling-slim", "version": importlib.metadata.version("docling-slim")}
+        # 포함 개체는 읽지 않고 외부 연결은 갱신하지 않으므로, 있으면 검토 사유로 남긴다.
+        docx_issues = feature_issues(features, "DOCX")
+        office_code = "DOCX"
+
+    image_text: OfficeImageText | None = None
+    chart_tables: list[str] = []
+
+    if office_code is not None:
+        # 기본 차트의 데이터를 표로 넣는다(원본 값이라 OCR 설정과 상관없다).
+        chart_tables = add_chart_tables(document)
+
+    if office_code is not None and ocr is not None:
+        # Office 안 그림의 글자를 읽어 그림 바로 뒤에 넣는다. 그림을 읽었으므로 "이미지 읽지 않음"
+        # 사유는 그림 OCR 사유(읽은 그림·낮은 신뢰도·읽지 못한 그림 수)로 바꾼다.
+        image_text = add_picture_text(document, ocr, limits.office_max_images)
+        image_text.chart_tables = chart_tables
+
+    if not document.texts and not document.tables:
+        raise ValueError("OCR_NO_TEXT" if ocr is not None and ocr.regions else "EMPTY_DOCUMENT")
+
+    payload = {
+        "schema_version": 2,
+        "checksum": hashlib.sha256(content).hexdigest(),
+        "parser": parser,
+        "quality": {"status": "passed", "issues": [], "low_confidence_lines": 0, "pages": []},
+        "document": document.export_to_dict(),
+    }
+    if office_code is not None:
+        # Office 품질은 읽지 않은 부분·수식 캐시 누락·그림 OCR 검토 사유로 정한다.
+        issues = list(office.quality["issues"]) if office is not None else docx_issues
+        if image_text is not None:
+            not_read = f"{office_code}_IMAGES_NOT_READ"
+            issues = [issue for issue in issues if issue["code"] != not_read]
+            issues.extend(image_text_issues(image_text, office_code))
+            payload["office_image_ocr"] = summary_payload(image_text)
+
+        payload["quality"] = quality_of(issues)
+        if chart_tables and image_text is None:
+            payload["office_image_ocr"] = {
+                "pictures": [],
+                "skipped": 0,
+                "chart_tables": chart_tables,
+            }
+
+        if office is not None:
+            payload["office"] = office.summary
+
+    if ocr is not None and office_code is None:
+        payload["ocr"] = ocr.metadata()
+        payload["quality"] = ocr.quality()
+        if input_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+            from worker.recognition_result import image_recognition_result
+
+            payload["schema_version"] = 3
+            payload["recognition"] = image_recognition_result(document, ocr).model_dump(mode="json")
+
+    recognition = (
+        RecognitionResult.model_validate(payload["recognition"])
+        if "recognition" in payload
+        else None
+    )
+    payload["reading"] = build_reading_result(document, recognition).model_dump(mode="json")
+    encoded = json.dumps(payload, ensure_ascii=False).encode()
+
+    if len(encoded) > MAX_RESULT_BYTES:
+        raise ValueError("PARSED_RESULT_SIZE_LIMIT")
+
+    output_path.write_bytes(encoded)
+    report_progress(
+        ParserProgress(
+            event="PARSER_FINISHED",
+            total_pages=len(document.pages),
+            characters=sum(len(item.text) for item in document.texts),
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+        )
+    )
+
+
+def main() -> None:
+    """
+    Linux 자원 상한을 설정하고 고정 인자(원본·결과·limits.json 경로)만 변환한다.
+
+    실패하면 오류 코드를 .error 파일에 쓰고, 예외 종류·호출 경로를 PARSER_FAILED 이벤트로 알린다.
+    걸리는 시간은 부모 worker의 분석 제한 시간(관리 화면의 시스템 설정, 기본 300초)이 제한한다.
+    CPU 시간 제한은 두지 않는다(OCR이 여러 스레드를 쓰면 벽시계보다 빨리 쌓여 정상 문서도 끊긴다).
+
+    :return: 없음.
+    :raises SystemExit: 변환 실패 또는 잘못된 인자이면 종료 코드 1.
+    """
+
+    if len(sys.argv) != 4:
+        raise SystemExit(1)
+
+    input_path, output_path, limits_path = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    fault_file = output_path.with_suffix(".fault").open("w", encoding="utf-8")
+    faulthandler.enable(file=fault_file, all_threads=False)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_RESULT_BYTES))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+
+    if sys.platform == "linux":
+        address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3
+        resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
+
+    try:
+        parse(input_path, output_path, read_parse_limits(limits_path))
+    except ValueError as error:
+        known = {
+            "PDF_PARSER_INVALID",
+            "STRUCTURE_OCR_REQUIRED",
+            "STRUCTURE_CELL_OCR_LIMIT",
+            "STRUCTURE_PAGE_REQUIRED",
+            "STRUCTURE_VERSION_MISMATCH",
+            "STRUCTURE_MODELS_REQUIRED",
+            "STRUCTURE_MODEL_CHECKSUM_MISMATCH",
+            "DOCUMENT_STRUCTURE_INCOMPLETE",
+            "DOCUMENT_STRUCTURE_CELL_LIMIT",
+            "EMPTY_DOCUMENT",
+            "DOCX_PARTIAL_RESULT",
+            "DOCUMENT_CONVERSION_FAILED",
+            "INVALID_DOCX_STRUCTURE",
+            "INVALID_DOCX_PATH",
+            "DOCX_ARCHIVE_LIMIT",
+            "DOCX_FEATURE_NOT_SUPPORTED",
+            "OFFICE_PARTIAL_RESULT",
+            "PPTX_SLIDE_LIMIT",
+            "XLSX_SHEET_LIMIT",
+            "XLSX_CELL_LIMIT",
+            "UNSUPPORTED_FILE_TYPE",
+            "INVALID_PPTX_STRUCTURE",
+            "INVALID_PPTX_PATH",
+            "PPTX_ARCHIVE_LIMIT",
+            "PPTX_FEATURE_NOT_SUPPORTED",
+            "INVALID_XLSX_STRUCTURE",
+            "INVALID_XLSX_PATH",
+            "XLSX_ARCHIVE_LIMIT",
+            "XLSX_FEATURE_NOT_SUPPORTED",
+            "PARSED_RESULT_SIZE_LIMIT",
+            "PDF_PAGE_LIMIT",
+            "PDF_OBJECT_LIMIT",
+            "PDF_TEXT_LIMIT",
+            "PDF_OCR_REQUIRED",
+            "PDF_TEXT_GEOMETRY_MISSING",
+            "PDF_FEATURE_NOT_SUPPORTED",
+            "PDF_ENCRYPTED",
+            "PDF_INVALID_STRUCTURE",
+        }
+        known.update(
+            {
+                "PDF_OCR_RESOURCE_LIMIT",
+                "PDF_FORM_DEPTH_LIMIT",
+                "IMAGE_OCR_REQUIRED",
+                "IMAGE_SIZE_LIMIT",
+                "IMAGE_MULTIFRAME_NOT_SUPPORTED",
+                "INVALID_IMAGE",
+                "PDF_OCR_ROTATION_NOT_SUPPORTED",
+                "PDF_INVALID_IMAGE_REGION",
+                "OCR_PROVIDER_UNAVAILABLE",
+                "OCR_PROVIDER_FALLBACK",
+                "OCR_BUSY",
+                "OCR_RUNTIME_VERSION_MISMATCH",
+                "OCR_INFERENCE_FAILED",
+                "OCR_MODEL_REVISION_MISMATCH",
+                "OCR_MODEL_DICTIONARY_MISMATCH",
+                "OCR_MODEL_CHECKSUM_MISMATCH",
+                "OCR_MODELS_NOT_PROVISIONED",
+                "OCR_INVALID_RESULT",
+                "OCR_CONFIG_INVALID",
+                "OCR_INPUT_PIXEL_LIMIT",
+                "OCR_LOW_CONFIDENCE",
+                "OCR_NO_TEXT",
+            }
+        )
+        code = str(error) if str(error) in known else "DOCUMENT_PARSE_FAILED"
+        report_failure(output_path, code, error)
+        raise SystemExit(1) from None
+    except MemoryError as error:
+        report_failure(output_path, "PARSE_MEMORY_LIMIT", error)
+        raise SystemExit(1) from None
+    except Exception as error:
+        # 정해 둔 코드가 없는 라이브러리 예외(KeyError·RuntimeError 등)도 종류와 위치를 남긴다.
+        report_failure(output_path, "DOCUMENT_PARSE_FAILED", error)
+        raise SystemExit(1) from None
+
+
+def safe_text(value: object, pattern: str, limit: int) -> str | None:
+    """
+    진행 이벤트 스키마에 맞게 허용 문자 밖의 글자를 _로 바꾸고 길이를 자른다.
+
+    :param value: 원래 값(None이면 그대로 None).
+    :param pattern: 허용 문자 정규식의 부정 문자 집합(예: r"[^A-Za-z0-9_.]").
+    :param limit: 최대 길이.
+    :return: 정리한 문자열. 비었으면 None.
+    """
+
+    if value is None:
+        return None
+
+    cleaned = re.sub(pattern, "_", str(value))[:limit]
+    return cleaned or None
+
+
+def report_failure(output_path: Path, code: str, error: BaseException) -> None:
+    """
+    오류 코드를 .error 파일에 쓰고 예외 종류·위치·호출 경로를 PARSER_FAILED 이벤트로 알린다.
+
+    정해 둔 코드의 예외(ValueError)는 원인 예외(__cause__)가 있으면 그 종류도 함께 알린다.
+
+    :param output_path: 결과 JSON 경로(.error 파일 위치 기준).
+    :param code: 고정 오류 코드.
+    :param error: 실패를 일으킨 예외.
+    :return: 없음.
+    """
+
+    output_path.with_suffix(".error").write_text(code)
+    fields = exception_fields(error)
+    report_progress(
+        ParserProgress(
+            event="PARSER_FAILED",
+            error_code=code,
+            exception_type=safe_text(fields.get("exception_type"), r"[^A-Za-z0-9_.]", 200),
+            exception_location=safe_text(
+                fields.get("exception_location"), r"[^A-Za-z0-9_.:<> -]", 300
+            ),
+            traceback=safe_text(fields.get("traceback"), r"[^A-Za-z0-9_.:<> -]", 3000),
+            cause_type=safe_text(fields.get("cause_type"), r"[^A-Za-z0-9_.]", 200),
+            exception_message=safe_text(fields.get("exception_message"), r"[\r\n]", 500),
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

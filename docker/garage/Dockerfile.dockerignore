@@ -1,0 +1,5 @@
+# Garage 바이너리 실행과 초기화 도구만 포함한다.
+*
+!Dockerfile
+!start.py
+!provision.py

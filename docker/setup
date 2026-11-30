@@ -1,0 +1,471 @@
+#!/bin/sh
+# LOCAL 환경을 한 명령으로 준비·시작한다. 다시 실행해도 이미 끝난 단계는 건너뛰거나 기존 값을 보존한다.
+#
+# 먼저 docker/create-env LOCAL로 .env.local(비밀 값)을 만들어 두어야 한다. setup은 .env.local을 새로 만들지 않는다.
+#
+# 순서: 사전 점검(Docker·디스크·소스 읽기 권한) → 공용 네트워크 → 도구 이미지 → 인증서·저장소 설정(.env.local 보완,
+# .runtime/local) → OCR·레이아웃 기능 켜기 → 이미지 빌드 → 모델 준비(고정 SHA-256) → PostgreSQL·API·
+# migration → Garage → OpenSearch·검색 인덱스·임베딩 모델 등록 → 답변 모델 Gateway → 색인·검색·답변 켜기 →
+# worker·API 재시작 →
+# 첫 시스템 관리자(없을 때만. FOLQENA_ADMIN_PASSWORD_FILE의 첫 줄, 없으면 무작위 비밀번호를 만들어 끝에 보여 줌)
+# → docker/doctor 점검.
+#
+# 답변 모델 Gateway(LiteLLM)는 설치·실행하지만 답변 모델은 고르지 않는다. 시스템 관리자가 웹의 "답변 모델"
+# 화면에서 Ollama·OpenAI 호환·Claude 중 하나를 등록할 때까지 채팅은 근거 문단만 보여 준다.
+# 외부 제공자(OpenAI·Claude) 등록은 기본으로 허용한다(GATEWAY_ALLOW_EXTERNAL_UPSTREAM=true).
+# 막으려면 FOLQENA_ALLOW_EXTERNAL_MODELS=false로 실행한다. 지정하지 않으면 기존 값을 유지한다.
+# HTTPS 인증서: .env.local의 TLS_CERT_FILE이 기본 경로면 자체 서명 인증서를 만들고 FOLQENA_HOSTS 주소를 넣는다.
+# 다른 경로(사용자 인증서)면 파일이 있는지만 확인하고 바꾸지 않는다.
+# 볼륨·DB·기존 비밀 값을 지우거나 덮어쓰지 않는다. 어느 단계든 실패하면 그 단계 이름과 로그 마지막
+# 부분을 출력하고 종료 코드 1로 끝난다(set -e). 모델 다운로드에 수 GB·네트워크가 필요하다.
+#
+# 진행 표시: 단계마다 `[n/전체] 단계 (전체 경과)`를 출력하고, 오래 걸리는 작업은 run_task로 실행해
+# 터미널이면 2초마다 한 줄(작업·경과·마지막 로그 줄)을 갱신하고, 터미널이 아니면 1분마다 진행 줄을 찍는다.
+# 작업의 상세 출력은 .runtime/setup.log에 남긴다(실행마다 새로 쓴다, 비밀 값은 기록하지 않는다).
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "${1:-}" != LOCAL ]; then
+  echo 'Usage: docker/setup LOCAL' >&2
+  echo 'PRODUCTION: create .env with docker/create-env PRODUCTION and follow docs/operations.md.' >&2
+  exit 2
+fi
+
+if [ ! -f .env.local ]; then
+  echo '.env.local is missing. Create it first (random secrets are generated for you):' >&2
+  echo '  docker/create-env LOCAL' >&2
+  exit 1
+fi
+
+admin_login=${FOLQENA_ADMIN_LOGIN:-admin}
+current_step=start
+step_number=0
+TOTAL_STEPS=14
+BUILD_STAMP=.runtime/build-inputs.sha256
+INITIAL_PASSWORD_FILE=.runtime/local/initial-admin-password
+initial_password_created=false
+LOG=.runtime/setup.log
+setup_started=$(date +%s)
+mkdir -p .runtime
+# 로그만 소유자 전용으로 만든다. umask를 전체에 걸면 모델 디렉터리까지 0700이 되어 컨테이너가 읽지 못한다.
+(umask 077 && : > "$LOG")
+if [ -t 1 ]; then
+  interactive=1
+else
+  interactive=0
+fi
+
+# 초를 "1m05s"·"42s" 형식으로 바꾼다. 인자: 초.
+duration() {
+  if [ "$1" -ge 60 ]; then
+    printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+  else
+    printf '%ds' "$1"
+  fi
+}
+
+# 단계 번호를 올리고 `[n/전체] 단계 (전체 경과)`를 출력한다. 로그에도 단계 경계를 남긴다. 인자: 단계 설명.
+step() {
+  step_number=$((step_number + 1))
+  current_step=$1
+  printf '\n[%d/%d] %s (total %s)\n' "$step_number" "$TOTAL_STEPS" "$1" \
+    "$(duration $(($(date +%s) - setup_started)))"
+  printf '\n===== [%d/%d] %s =====\n' "$step_number" "$TOTAL_STEPS" "$1" >> "$LOG"
+}
+
+# 명령 하나를 백그라운드로 실행하며 진행 상황을 보여 준다. 출력은 $LOG에만 남긴다.
+# 터미널이면 2초마다 작업·경과 시간·로그 마지막 줄을 한 줄로 갱신하고, 아니면 1분마다 진행 줄을 찍는다.
+# 끝나면 `done 작업 (시간)`을 출력한다. 실패하면 로그 마지막 30줄을 보여 주고 명령의 종료 코드를 돌려준다.
+# 인자: 작업 설명, 실행할 명령과 인자.
+run_task() {
+  label=$1
+  shift
+  task_started=$(date +%s)
+  printf '\n--- %s ---\n' "$label" >> "$LOG"
+  "$@" >> "$LOG" 2>&1 &
+  task_pid=$!
+  last_report=0
+  while kill -0 "$task_pid" 2>/dev/null; do
+    sleep 2
+    elapsed=$(($(date +%s) - task_started))
+    if [ "$interactive" = 1 ]; then
+      latest=$(tail -n 1 "$LOG" 2>/dev/null | tr -d '\r' | cut -c1-70)
+      printf '\r\033[K    ... %s (%s)  %s' "$label" "$(duration "$elapsed")" "$latest"
+    elif [ $((elapsed - last_report)) -ge 60 ]; then
+      printf '    ... %s (%s)\n' "$label" "$(duration "$elapsed")"
+      last_report=$elapsed
+    fi
+  done
+  if wait "$task_pid"; then
+    task_status=0
+  else
+    task_status=$?
+  fi
+  [ "$interactive" = 1 ] && printf '\r\033[K'
+  elapsed=$(duration $(($(date +%s) - task_started)))
+  if [ "$task_status" -eq 0 ]; then
+    printf '    done  %s (%s)\n' "$label" "$elapsed"
+    return 0
+  fi
+  printf '    FAILED %s (%s). Last lines of %s:\n' "$label" "$elapsed" "$LOG" >&2
+  tail -n 30 "$LOG" >&2
+  return "$task_status"
+}
+
+# 실패로 끝나면 마지막 단계 이름과 로그 위치를 알려 준다. 정상 종료에서는 아무것도 출력하지 않는다.
+on_exit() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "setup failed during: $current_step (exit $status). Details: $LOG. Fix the cause and run docker/setup LOCAL again." >&2
+  fi
+}
+trap on_exit EXIT
+
+# OpenSearch 호스트 플랫폼 이름(linux-aarch64|linux-x86_64)을 Docker 서버 아키텍처에서 고른다.
+search_platform() {
+  case "$(docker info --format '{{.Architecture}}')" in
+    aarch64|arm64) echo linux-aarch64 ;;
+    x86_64|amd64) echo linux-x86_64 ;;
+    *)
+      echo "unsupported Docker architecture" >&2
+      return 1
+      ;;
+  esac
+}
+
+# 이미지 빌드에 들어가는 파일(docker/Dockerfile.dockerignore가 포함하는 파일과 docker/ 아래 빌드 문맥)의
+# 내용 해시를 출력한다. 비밀·인증서·env·node_modules·화면 빌드 결과·캐시는 넣지 않는다. 파일 이름에 공백이
+# 없다는 저장소 규칙을 전제로 한다.
+build_inputs_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash_command='sha256sum'
+  else
+    hash_command='shasum -a 256'
+  fi
+  # shellcheck disable=SC2086
+  find pyproject.toml uv.lock README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md licenses src tests frontend docker \
+    -type f ! -path 'frontend/node_modules/*' ! -path 'frontend/dist/*' ! -path '*/__pycache__/*' \
+    ! -name '*.pyc' ! -name '*.pem' ! -name '*.key' ! -name '*.crt' ! -name '.env*' \
+    -exec $hash_command {} + | LC_ALL=C sort -k 2 | $hash_command | cut -d ' ' -f 1
+}
+
+# 이미지에 복사하거나 컨테이너에 bind mount하는 저장소 파일(공개 소스·설정) 중 다른 사용자가 읽을 수 없는
+# 파일·디렉터리 경로를 출력한다. umask 027·077인 서버에서 git clone·압축 해제하면 파일이 640·600이 되어
+# 이미지 안 소스(/app)와 설정을 컨테이너 사용자(UID 10001·nginx 101 등)가 읽지 못한다.
+# 비밀이 있을 수 있는 .env*·.runtime·backups와 인증서·키 파일, 그 밖의 저장소 밖 자료는 보지 않는다.
+unreadable_sources() {
+  find pyproject.toml uv.lock README.md README.ko.md LICENSE NOTICE THIRD_PARTY_NOTICES.md SECURITY.md \
+    .python-version licenses src tests frontend docker \
+    \( -path frontend/node_modules -o -name '*.pem' -o -name '*.key' -o -name '*.crt' -o -name '.env*' \) -prune \
+    -o \( -type f ! -perm -o=r -print \) -o \( -type d ! -perm -o=rx -print \) 2>/dev/null
+}
+
+# unreadable_sources가 찾은 경로에 a+rX(읽기, 디렉터리는 들어가기)를 주고 바꾼 개수를 알린다.
+# 바꿨으면 이전 빌드가 읽을 수 없는 소스를 이미지에 넣었을 수 있으므로 이번 실행에서 이미지를 다시 만든다.
+make_sources_readable() {
+  changed=$(unreadable_sources | wc -l | tr -d ' ')
+  if [ "$changed" -eq 0 ]; then
+    return 0
+  fi
+  unreadable_sources | while IFS= read -r source_path; do
+    chmod a+rX "$source_path"
+  done
+  echo "    made $changed source files and directories readable by container users (a+rX; umask $(umask) on this host)"
+  FOLQENA_REBUILD=true
+}
+
+# 지난 빌드와 입력이 같고 이미지가 모두 있으면 0을 돌려준다. FOLQENA_REBUILD=true면 항상 다시 빌드한다.
+# 빌드 캐시를 지운 뒤 다시 빌드하면 실행 중인 이미지와 새 이미지가 함께 디스크를 차지하므로(약 15GB),
+# 코드가 바뀌지 않았으면 빌드하지 않는다. 인자: 확인할 이미지 이름들.
+images_up_to_date() {
+  [ "${FOLQENA_REBUILD:-false}" != true ] || return 1
+  [ -f "$BUILD_STAMP" ] && [ "$(cat "$BUILD_STAMP")" = "$current_build_inputs" ] || return 1
+  docker image inspect "$@" >/dev/null 2>&1
+}
+
+# 활성 시스템 관리자 수를 출력한다. DB에 닿지 못하면 실패한다.
+admin_count() {
+  docker/compose LOCAL exec -T postgres \
+    sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM users WHERE is_system_admin AND is_active"'
+}
+
+# 첫 관리자를 비밀번호 파일로 만든다(FOLQENA_ADMIN_PASSWORD_FILE 또는 setup이 만든 초기 비밀번호 파일). 비밀번호 파일은 소유자만 읽을 수 있어야(0600·0400) 하고,
+# 첫 줄을 비밀번호로 쓴다. 파일 내용은 출력하지 않는다. 인자: 비밀번호 파일 경로.
+create_admin_from_file() {
+  if [ ! -f "$1" ]; then
+    echo "Administrator password file $1 does not exist." >&2
+    return 1
+  fi
+  case "$(ls -l "$1" | cut -c1-10)" in
+    -rw-------|-r--------) ;;
+    *)
+      echo "Administrator password file $1 must be readable only by its owner (chmod 600)." >&2
+      return 1
+      ;;
+  esac
+  run_task "Creating administrator '$admin_login'" \
+    sh -c 'head -n 1 "$0" | docker/compose LOCAL --profile tools run --rm -T manage create-admin \
+      --login "$1" --display-name Admin' "$1" "$admin_login"
+}
+
+# Docker 저장 공간(이미지·볼륨이 있는 디스크)의 사용률(%)과 여유(GB)를 출력한다. 도구 이미지 컨테이너의
+# 루트 파일 시스템이 그 디스크 위에 있으므로 Linux·macOS(Docker VM) 모두 OpenSearch가 보는 값과 같다.
+docker_disk() {
+  docker run --rm --entrypoint df folqena-tools:0.1.0 -Pk / \
+    | awk 'NR == 2 {sub("%", "", $5); print $5, int($4 / 1024 / 1024)}'
+}
+
+# 쓰이지 않는 Docker 빌드 캐시를 지운다. 실행 중인 서비스·이미지·볼륨에는 영향이 없고 다음 빌드만
+# 처음 한 번 느려진다. 이 호스트의 다른 프로젝트 빌드 캐시도 함께 지워진다. 인자: 이유.
+prune_build_cache() {
+  run_task "Removing unused Docker build cache ($1)" docker builder prune -f
+}
+
+# Docker 디스크가 정리 기준(기본 80%) 이상이면 빌드 캐시(10GB 넘게 쌓일 수 있음)를 지운다. OpenSearch는
+# 85%부터 새 샤드 배치를, 90%(high watermark)부터 인덱스·모델 생성을 막기 때문이다. 지워도 중단 기준
+# (기본 90%) 이상이면 멈춘다. 인자: 검사 시점 설명, 정리 기준(%), 중단 기준(%).
+keep_docker_disk_below_limit() {
+  prune_at=${2:-80}
+  fail_at=${3:-90}
+  set -- "$1" $(docker_disk)
+  if [ "$2" -ge "$prune_at" ]; then
+    prune_build_cache "Docker disk $2% used $1"
+    set -- "$1" $(docker_disk)
+  fi
+  if [ "$2" -ge "$fail_at" ]; then
+    echo "Docker disk is $2% used ($3GB free) $1; at least $((100 - fail_at))% must stay free here (OpenSearch blocks index creation at 90%). Free space and run again." >&2
+    exit 1
+  fi
+  echo "    Docker disk $2% used, $3GB free ($1)"
+}
+
+step "Checking Docker and disk space"
+# Docker를 이 사용자로 쓸 수 있어야 한다(Linux는 docker 그룹). 안 되면 고치는 방법을 알려 주고 멈춘다.
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker is not reachable as user $(id -un). Start Docker; on Linux add the user to the docker group:" >&2
+  echo "  sudo usermod -aG docker $(id -un)   # then sign out and in again, and run docker/setup LOCAL" >&2
+  exit 1
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose v2 (docker compose) is required." >&2
+  exit 1
+fi
+# OpenSearch는 Linux 호스트의 vm.max_map_count가 262144 이상이어야 시작한다(macOS Docker Desktop은 해당 없음).
+if [ -r /proc/sys/vm/max_map_count ] && [ "$(cat /proc/sys/vm/max_map_count)" -lt 262144 ]; then
+  echo "vm.max_map_count is $(cat /proc/sys/vm/max_map_count); OpenSearch needs at least 262144. Set it with:" >&2
+  echo "  echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/90-folqena.conf && sudo sysctl --system" >&2
+  exit 1
+fi
+make_sources_readable
+available_gb=$(($(df -Pk . | awk 'NR == 2 {print $4}') / 1024 / 1024))
+app_tag=$(sed -n 's/^APP_IMAGE_TAG=//p' .env.local 2>/dev/null | tail -n 1)
+current_build_inputs=$(build_inputs_hash)
+if images_up_to_date "folqena:${app_tag:-0.1.0}" folqena-structure:3.10.0 folqena-opensearch:3.9.0 \
+  folqena-garage:2.5.0 folqena-gateway:1.109.1 folqena-tools:0.1.0; then
+  images_current=true
+else
+  images_current=false
+fi
+# 남은 단계에 필요한 만큼만 요구한다: 아무것도 없으면 이미지(Gateway 3GB 포함)·모델 몫까지 33GB, 이미지는 있고
+# 모델이 없으면 모델(약 8GB)·색인 몫 15GB. 모델까지 있을 때, 빌드 입력이 그대로면 임베딩 모델 등록 여유 5GB,
+# 바뀌었으면(업그레이드) 실행 중인 이미지를 둔 채 새 이미지를 만들 16GB(빌드 중에도 90% 아래 유지).
+if [ -f .runtime/search-models/manifest.json ] && [ "$images_current" = true ]; then
+  required_gb=5
+elif [ -f .runtime/search-models/manifest.json ]; then
+  required_gb=16
+elif docker image inspect folqena:0.1.0 folqena-structure:3.10.0 folqena-gateway:1.109.1 >/dev/null 2>&1; then
+  required_gb=15
+else
+  required_gb=33
+fi
+if [ "$available_gb" -lt "$required_gb" ]; then
+  prune_build_cache "only ${available_gb}GB free, ${required_gb}GB needed"
+  available_gb=$(($(df -Pk . | awk 'NR == 2 {print $4}') / 1024 / 1024))
+fi
+if [ "$available_gb" -lt "$required_gb" ]; then
+  if [ "$required_gb" = 16 ]; then
+    echo "Only ${available_gb}GB free. The build inputs changed (or FOLQENA_REBUILD=true), and rebuilding the images next to the running ones needs at least ${required_gb}GB. Running services were not changed. Free space or enlarge the disk (60GB or more recommended) and run again." >&2
+  else
+    echo "Only ${available_gb}GB free; this step needs at least ${required_gb}GB." >&2
+  fi
+  exit 1
+fi
+echo "    disk free ${available_gb}GB"
+# 설치(약 32GB)와 업그레이드 빌드(약 16GB), 문서 데이터를 함께 두려면 디스크 전체가 60GB 이상이어야 한다.
+disk_total_gb=$(($(df -Pk . | awk 'NR == 2 {print $2}') / 1024 / 1024))
+if [ "$disk_total_gb" -lt 60 ]; then
+  echo "    WARNING: the disk is ${disk_total_gb}GB; at least 60GB is required (installation about 32GB, upgrade builds about 16GB, plus documents)."
+fi
+
+step "Creating Docker network folqena-net"
+if docker network inspect folqena-net >/dev/null 2>&1; then
+  echo "    already exists"
+else
+  docker network create folqena-net >/dev/null
+  echo "    created"
+fi
+
+step "Building tools image"
+if [ "$images_current" = true ]; then
+  echo "    up to date (build inputs unchanged; FOLQENA_REBUILD=true forces a rebuild)"
+else
+  run_task "docker build folqena-tools" \
+    docker build --progress=plain -f docker/Dockerfile --target checks -t folqena-tools:0.1.0 .
+fi
+
+step "Preparing certificates and storage settings"
+# 사용자 인증서(TLS_CERT_FILE이 기본 경로가 아님)는 저장소 밖에 있을 수 있어 호스트에서 파일을 확인한다.
+tls_cert=$(sed -n 's/^TLS_CERT_FILE=//p' .env.local | tail -n 1 | tr -d "\"'")
+tls_key=$(sed -n 's/^TLS_KEY_FILE=//p' .env.local | tail -n 1 | tr -d "\"'")
+if [ "$tls_cert" != ./.runtime/local/tls.crt ]; then
+  for tls_file in "$tls_cert" "$tls_key"; do
+    if [ ! -f "$tls_file" ]; then
+      echo "Certificate file not found: $tls_file (TLS_CERT_FILE/TLS_KEY_FILE in .env.local)" >&2
+      exit 1
+    fi
+  done
+fi
+# 자체 서명 인증서에 넣을 접속 주소(FOLQENA_HOSTS, 쉼표 구분). 사용자 인증서면 쓰지 않는다.
+# 지정하지 않으면 기존 주소를 유지하고 인증서 만료(7일 이하)만 확인한다.
+# 출력을 변수로 받아, 잘못된 주소(종료 코드 2)면 set -e로 바로 멈춘다(파이프는 실패를 가린다).
+# shellcheck disable=SC2086
+hosts_report=$(docker/tools python docker/set-local-hosts.py ${FOLQENA_HOSTS:-})
+printf '%s\n' "$hosts_report" | sed 's/^/    /'
+run_task "OpenSearch certificates" docker/tools python docker/prepare-search.py LOCAL
+run_task "Garage settings" docker/tools python docker/prepare-garage.py LOCAL
+run_task "Document settings" docker/tools python docker/prepare-documents.py LOCAL
+run_task "Gateway keys" docker/tools python docker/prepare-gateway.py LOCAL
+run_task "Feature flags (OCR, layout)" docker/tools python docker/set-feature-flags.py \
+  DOCUMENTS_ENABLED=true OCR_ENABLED=true PDF_PARSER=docling
+if [ -n "${FOLQENA_ALLOW_EXTERNAL_MODELS:-}" ]; then
+  run_task "External model providers (OpenAI, Claude) allowed: $FOLQENA_ALLOW_EXTERNAL_MODELS" \
+    docker/tools python docker/set-feature-flags.py \
+    "GATEWAY_ALLOW_EXTERNAL_UPSTREAM=$FOLQENA_ALLOW_EXTERNAL_MODELS"
+fi
+
+step "Building application images"
+if [ "$images_current" = true ]; then
+  echo "    up to date (build inputs unchanged; FOLQENA_REBUILD=true forces a rebuild)"
+else
+  # 빌드 입력이 바뀌었으면 실행 중인 이미지를 둔 채 새 이미지를 만든다. 캐시가 없으면 약 15GB가 더 필요하다.
+  rm -f "$BUILD_STAMP"
+  run_task "docker compose build (API, worker, OpenSearch, Garage)" \
+    docker/compose LOCAL build api worker migrate manage opensearch garage garage-init
+  run_task "docker compose build (search tools)" \
+    docker/compose LOCAL --profile tools build search-index-init search-model-init
+  run_task "docker compose build (model gateway)" docker/compose LOCAL --profile gateway build gateway
+  printf '%s\n' "$current_build_inputs" > "$BUILD_STAMP"
+fi
+keep_docker_disk_below_limit "after building images"
+
+step "Preparing OCR, layout, and embedding models"
+run_task "OCR models (RapidOCR)" docker/tools python docker/prepare-ocr-models.py
+if [ -f .runtime/docling-structure/models/manifest.json ]; then
+  echo "    layout models already prepared"
+else
+  run_task "Layout and table models (Docling)" \
+    env STRUCTURE_IMAGE=folqena-structure:3.10.0 docker/prepare-structure-models
+fi
+if [ -f .runtime/search-models/manifest.json ]; then
+  echo "    embedding model already prepared"
+else
+  platform=$(search_platform)
+  run_task "Embedding model (KURE-v1, download and ONNX export)" docker/prepare-search-models "$platform"
+fi
+
+step "Starting PostgreSQL and API, applying migrations"
+run_task "Starting PostgreSQL, API, proxy" docker/compose LOCAL up -d --wait postgres api proxy
+run_task "Database migrations" docker/compose LOCAL run --rm migrate
+
+step "Starting Garage object storage"
+run_task "Starting Garage" docker/compose LOCAL up -d garage
+run_task "Garage layout, bucket, keys" docker/compose LOCAL run --rm garage-init
+run_task "Waiting for Garage" docker/compose LOCAL up -d --wait garage
+
+step "Starting OpenSearch and registering the search index and embedding model"
+run_task "Starting OpenSearch" docker/compose LOCAL up -d opensearch
+# 보안 초기화는 run으로 끝까지 기다리고 종료 코드를 받는다. up -d 뒤 compose wait는 초기화가 아주 빨리
+# 끝나(이미 초기화한 클러스터) 컨테이너가 종료된 다음이면 "no containers"로 실패한다.
+run_task "OpenSearch security setup" docker/compose LOCAL run --rm opensearch-init
+run_task "Waiting for OpenSearch" docker/compose LOCAL up -d --wait opensearch
+run_task "Search index" docker/compose LOCAL --profile tools run --rm search-index-init
+# 임베딩 모델 등록은 OpenSearch 데이터에 모델(약 2.3GB)과 배포용 사본을 더 쓴다. 등록 중 90%를 넘으면
+# OpenSearch가 인덱스 생성을 막으므로(403), 시작 전에 70% 이상이면 빌드 캐시를 지우고 85% 이상이면 멈춘다.
+keep_docker_disk_below_limit "before registering the embedding model" 70 85
+run_task "Embedding model upload and deployment" \
+  docker/compose LOCAL --profile tools run --rm search-model-init
+# 등록이 끝나면 다시 등록할 때도 zip과 manifest만 쓴다. 변환 전 원본 가중치(source/)와 ONNX 중간
+# 파일(onnx/), 약 4.4GB는 지운다. 다시 필요하면 docker/prepare-search-models가 고정 해시로 다시 받는다.
+if [ -d .runtime/search-models/kure-v1/source ] || [ -d .runtime/search-models/kure-v1/onnx ]; then
+  rm -rf .runtime/search-models/kure-v1/source .runtime/search-models/kure-v1/onnx
+  echo "    removed embedding model conversion files (kept the registration zip)"
+fi
+
+step "Starting the answer model gateway"
+# 이미 있는 Gateway DB·계정·키는 그대로 두고(gateway-db-init·gateway-init은 기존 값을 확인만 한다),
+# schema는 명시적인 migrate 명령으로만 바꾼다.
+run_task "Gateway database" docker/compose LOCAL --profile tools run --rm gateway-db-init
+run_task "Gateway migrations" docker/compose LOCAL --profile tools run --rm gateway-migrate
+run_task "Starting gateway" docker/compose LOCAL --profile gateway up -d --wait gateway
+run_task "Gateway service key" docker/compose LOCAL --profile gateway run --rm gateway-init
+
+step "Enabling indexing, search, and answers, starting the worker"
+run_task "Feature flags (indexing, search, answers)" docker/tools python docker/set-feature-flags.py \
+  SEARCH_INDEXING_ENABLED=true SEARCH_ENABLED=true ANSWERS_ENABLED=true
+run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api worker proxy
+# 인증서를 새로 만들었으면 프록시가 새 인증서를 읽도록 다시 시작한다.
+if [ -f .runtime/local/.certificate-reissued ]; then
+  run_task "Reloading HTTPS certificate" docker/compose LOCAL restart proxy
+  # restart는 healthcheck를 기다리지 않으므로, 다음 단계(doctor) 전에 healthy가 될 때까지 기다린다.
+  run_task "Waiting for proxy" docker/compose LOCAL up -d --wait proxy
+  rm -f .runtime/local/.certificate-reissued
+fi
+
+step "Checking the first system administrator"
+if [ "$(admin_count)" -gt 0 ]; then
+  echo "    an active system administrator already exists"
+elif [ -n "${FOLQENA_ADMIN_PASSWORD_FILE:-}" ]; then
+  create_admin_from_file "$FOLQENA_ADMIN_PASSWORD_FILE"
+else
+  # 설치 도중 입력을 기다리지 않도록 무작위 비밀번호(24자)로 만든다. 비밀번호는 소유자 전용 파일에만 두고
+  # 설치가 끝날 때 한 번 보여 준다(setup.log에는 남기지 않는다).
+  (umask 077 && docker/tools python -c 'import secrets; print(secrets.token_urlsafe(18))' > "$INITIAL_PASSWORD_FILE")
+  create_admin_from_file "$INITIAL_PASSWORD_FILE"
+  initial_password_created=true
+fi
+
+step "Checking disk space after installation"
+keep_docker_disk_below_limit "after installation"
+
+step "Running docker/doctor LOCAL"
+docker/doctor LOCAL
+
+https_port=$(sed -n 's/^HTTPS_PORT=//p' .env.local | tail -n 1)
+current_step=done
+total=$(duration $(($(date +%s) - setup_started)))
+if [ "${https_port:-443}" = 443 ]; then
+  printf '\nFolqena is running at https://localhost/ (setup took %s, log: %s)\n' "$total" "$LOG"
+else
+  printf '\nFolqena is running at https://localhost:%s/ (setup took %s, log: %s)\n' "$https_port" "$total" "$LOG"
+fi
+echo "From other computers, open https://<this server's IP or domain>/."
+# 인증서 상태(set-local-hosts의 certificate: 줄)를 다시 보여 주고, 자체 서명이면 주소 추가·신뢰 방법을 알려 준다.
+printf '%s\n' "$hosts_report" | grep '^certificate:' || true
+if [ "$tls_cert" = ./.runtime/local/tls.crt ]; then
+  echo "To add addresses to this self-signed certificate: FOLQENA_HOSTS=<IP or domain> docker/setup LOCAL"
+  echo "Browsers warn about self-signed certificates; trust .runtime/local/tls.crt or use your own (README, HTTPS certificate)."
+fi
+if [ "$initial_password_created" = true ]; then
+  printf '\nFirst administrator\n  login:    %s\n  password: %s\n' "$admin_login" "$(head -n 1 "$INITIAL_PASSWORD_FILE")"
+  echo "  Saved in $INITIAL_PASSWORD_FILE (owner only). Change it after signing in (Account page), then delete the file."
+elif [ -f "$INITIAL_PASSWORD_FILE" ]; then
+  echo "The first administrator password is still in $INITIAL_PASSWORD_FILE. Delete it after changing the password."
+fi
+if [ "$(sed -n 's/^ANSWERS_ENABLED=//p' .env.local | tail -n 1)" = true ]; then
+  echo "Answer model gateway is running. Until a system administrator selects a model on the 'Answer models' admin page, chat shows relevant passages."
+  if [ "$(sed -n 's/^GATEWAY_ALLOW_EXTERNAL_UPSTREAM=//p' .env.local | tail -n 1)" != true ]; then
+    echo "External providers (OpenAI, Claude) are blocked by FOLQENA_ALLOW_EXTERNAL_MODELS=false. To allow them: FOLQENA_ALLOW_EXTERNAL_MODELS=true docker/setup LOCAL"
+  fi
+else
+  echo "Answers are off (ANSWERS_ENABLED=false): chat shows relevant passages. See docs/answer-models.md to connect a model."
+fi

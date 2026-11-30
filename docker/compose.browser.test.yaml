@@ -1,0 +1,22 @@
+# 실제 Chromium은 내부 테스트망의 HTTPS 프록시만 사용하며 호스트 포트를 공개하지 않는다.
+services:
+  api-test:
+    environment:
+      ALLOWED_HOSTS: '["api-test","proxy-test","testserver","localhost"]'
+  proxy-test:
+    extends: {file: docker/compose.test.yaml, service: proxy-test}
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./.runtime/integration/tls.crt:/etc/nginx/tls/server.crt:ro
+      - ./.runtime/integration/tls.key:/etc/nginx/tls/server.key:ro
+  checks:
+    build: {context: ., dockerfile: docker/Dockerfile, target: browser-checks}
+    environment:
+      TEST_BROWSER: '1'
+    volumes:
+      - ./.runtime/browser-artifacts:/artifacts
+      - ./.runtime/integration/tls-ca.crt:/run/test-ca.crt:ro
+    shm_size: 256m
+    mem_limit: 2g
+    command: [/app/.venv/bin/pytest, tests/e2e, -x]

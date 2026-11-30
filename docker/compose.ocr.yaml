@@ -1,0 +1,22 @@
+# RapidOCR만 별도 현재 아키텍처 컨테이너에서 실행한다. 원본/운영 키는 마운트하지 않는다.
+services:
+  ocr-check:
+    image: folqena-ocr-checks:3.10.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: ocr-tests}
+    command: [sh, -c, '/app/.venv/bin/python /app/docker/ocr-probe.py && /app/.venv/bin/pytest -p no:cacheprovider tests/contract/test_rapidocr_models.py -q']
+    network_mode: none
+    environment:
+      TEST_RAPIDOCR_MODELS: '1'
+      HF_HUB_OFFLINE: '1'
+      XDG_CACHE_HOME: /tmp/cache
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    volumes:
+      - ./.runtime/rapidocr-models:/models:ro
+    read_only: true
+    tmpfs: [/tmp:size=256m]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]

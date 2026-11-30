@@ -1,0 +1,22 @@
+# 단일 서버에서 TLS와 인증을 적용하며 데모 인증서나 익명 접근을 허용하지 않는다.
+cluster.name: folqena-search
+node.name: folqena-search-node
+network.host: 0.0.0.0
+http.port: ${OPENSEARCH_PORT}
+discovery.type: single-node
+bootstrap.memory_lock: true
+plugins.security.allow_unsafe_democertificates: false
+plugins.security.allow_default_init_securityindex: false
+plugins.security.ssl.transport.pemcert_filepath: certs/node.pem
+plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.transport.pemtrustedcas_filepath: certs/ca.pem
+plugins.security.ssl.transport.enforce_hostname_verification: true
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: certs/node.pem
+plugins.security.ssl.http.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.http.pemtrustedcas_filepath: certs/ca.pem
+plugins.security.ssl.http.clientauth_mode: OPTIONAL
+plugins.security.authcz.admin_dn:
+  - CN=folqena-search-admin
+plugins.security.nodes_dn:
+  - CN=folqena-search-node

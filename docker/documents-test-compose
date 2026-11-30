@@ -1,0 +1,40 @@
+#!/bin/sh
+# 문서 검사 전용 프로젝트·env 파일을 고정해 다른 DB/bucket으로 실행되는 것을 막는다.
+set -eu
+cd "$(dirname "$0")/.."
+
+for argument in "$@"; do
+  case "$argument" in
+    --env-file*|--project-name*|-p*|-f*|--file*|--project-directory*)
+      echo 'Document test target override is not allowed.' >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "${BROWSER_TEST:-false}" in
+  true)
+    set -- -f docker/compose.browser.test.yaml "$@"
+    ;;
+  false)
+    ;;
+  *)
+    echo 'BROWSER_TEST must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
+case "${DOCUMENT_OCR_TEST:-false}" in
+  true)
+    set -- -f docker/compose.documents-ocr.test.yaml "$@"
+    ;;
+  false)
+    ;;
+  *)
+    echo 'DOCUMENT_OCR_TEST must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
+exec docker compose --project-directory "$PWD" --env-file .runtime/integration/documents.env \
+  --project-name folqena-documents-test -f docker/compose.documents.test.yaml "$@"

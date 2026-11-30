@@ -1,0 +1,23 @@
+#!/bin/sh
+# 합성 질문으로 실제 Mac Metal 모델과 격리된 Gateway를 검사하고 테스트 컨테이너만 종료한다.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-gateway (actual Mac Ollama required)' >&2
+  exit 2
+fi
+
+docker/tools python docker/prepare-gateway.py TEST
+docker/tools python docker/prepare-local-model.py
+docker/tools python docker/check-local-model.py
+trap 'docker/gateway-test-compose stop' EXIT INT TERM
+
+docker/gateway-test-compose build gateway-test gateway-checks
+docker/gateway-test-compose up -d --wait gateway-test-db
+docker/gateway-test-compose run --rm gateway-test-migrate
+docker/gateway-test-compose up -d --wait gateway-test
+docker/gateway-test-compose run --rm gateway-test-init
+# 같은 키를 다시 준비해도 기존 제한을 보존하는지 확인한다.
+docker/gateway-test-compose run --rm gateway-test-init
+docker/gateway-test-compose run --no-deps --rm gateway-checks

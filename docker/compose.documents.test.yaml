@@ -1,0 +1,90 @@
+# 운영/기존 통합 인스턴스와 다른 DB·Garage·API·실제 worker로 로그인·프로젝트별 문서 흐름을 검사한다.
+x-environment: &documents-environment
+  APP_ENV: LOCAL
+  DB_HOST: postgres-test
+  DB_PORT: '5432'
+  DB_NAME: folqena_documents_test
+  DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+  ALLOWED_HOSTS: '["api-test","testserver","localhost"]'
+  DOCUMENTS_ENABLED: 'true'
+  # 내부 HTTP 검사망이라 세션 쿠키 Secure를 끈다(운영은 켜야 한다).
+  SESSION_COOKIE_SECURE: 'false'
+  S3_HOST: garage-test
+  S3_PORT: '3900'
+  S3_REGION: ${TEST_S3_REGION:?Set TEST_S3_REGION}
+  S3_BUCKET: ${TEST_S3_BUCKET:?Set TEST_S3_BUCKET}
+  S3_ACCESS_KEY_ID: ${TEST_S3_ACCESS_KEY_ID:?Set TEST_S3_ACCESS_KEY_ID}
+  S3_SECRET_ACCESS_KEY: ${TEST_S3_SECRET_ACCESS_KEY:?Set TEST_S3_SECRET_ACCESS_KEY}
+  # 격리 검사에서는 삭제한 프로젝트를 바로 정리해 결과를 확인한다(운영 기본 900초).
+  PROJECT_PURGE_DELAY_SECONDS: '1'
+
+services:
+  postgres-test:
+    extends: {file: docker/compose.test.yaml, service: postgres-test}
+    environment:
+      POSTGRES_DB: folqena_documents_test
+  garage-test:
+    extends: {file: docker/compose.test.yaml, service: garage-test}
+  garage-test-init:
+    extends: {file: docker/compose.test.yaml, service: garage-test-init}
+  migrate:
+    image: folqena-documents-runtime:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+    command: [python, -m, api.migrate]
+    environment: *documents-environment
+    networks: [test]
+    depends_on:
+      postgres-test: {condition: service_healthy}
+    read_only: true
+    tmpfs: [/tmp]
+  api-test:
+    image: folqena-documents-runtime:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+    environment: *documents-environment
+    read_only: true
+    tmpfs: ['/tmp:size=256m']
+    networks: [test]
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, api]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  worker-test:
+    image: folqena-documents-runtime:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+    command: [python, -m, worker.main]
+    environment: *documents-environment
+    hostname: document-test-worker
+    read_only: true
+    tmpfs: ['/tmp:size=128m']
+    networks: [test]
+    init: true
+    mem_limit: 1g
+    pids_limit: 128
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, worker]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+  checks:
+    build: {context: ., dockerfile: docker/Dockerfile, target: checks}
+    environment:
+      <<: *documents-environment
+      TEST_DOCUMENTS: '1'
+      TEST_ADMIN_PASSWORD: ${TEST_ADMIN_PASSWORD:?Set TEST_ADMIN_PASSWORD}
+      PYTEST_ADDOPTS: -p no:cacheprovider
+      RUFF_NO_CACHE: 'true'
+      MYPY_CACHE_DIR: /tmp/mypy
+    read_only: true
+    tmpfs: ['/tmp:exec,size=256m']
+    networks: [test]
+    command: [/app/.venv/bin/pytest, tests/integration/test_accounts.py, tests/integration/test_project_settings.py, tests/integration/test_conversations.py, tests/integration/test_documents.py, tests/integration/test_project_lifecycle.py, tests/integration/test_api_keys.py, tests/integration/test_system_settings.py]
+
+networks:
+  test: {internal: true}
+volumes:
+  postgres_test_data: {}
+  garage_test_meta: {}
+  garage_test_data: {}

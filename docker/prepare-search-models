@@ -1,0 +1,32 @@
+#!/bin/sh
+# 검색 임베딩 모델(KURE-v1)·청킹 토크나이저와 OpenSearch ML Commons용 libtorch를 고정 해시로 명시적으로 준비한다.
+# KURE-v1은 PyTorch 가중치를 ONNX로 변환하므로 메모리 8GB가 필요하고, ONNX 저장용 onnx 패키지를
+# 이 컨테이너의 /tmp에만 고정 버전으로 설치한다(--no-deps: 이미지의 numpy·protobuf를 그대로 쓴다).
+# 인자: OpenSearch 서버 플랫폼(linux-aarch64 또는 linux-x86_64). 결과는 .runtime/search-models에 둔다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  linux-aarch64|linux-x86_64) ;;
+  *)
+    echo 'Usage: docker/prepare-search-models linux-aarch64|linux-x86_64' >&2
+    exit 2
+    ;;
+esac
+
+image=${STRUCTURE_IMAGE:-folqena-structure:3.10.0}
+mkdir -p .runtime/search-models
+docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=1g,exec \
+  --memory 8g --cpus 4 -e UV_CACHE_DIR=/tmp/uv \
+  -e HOME=/tmp -e HF_HUB_OFFLINE=0 -e HF_HOME=/tmp/hf -e HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+  -e HF_HUB_DISABLE_TELEMETRY=1 \
+  -v "$PWD/.runtime/search-models:/models" \
+  -v "$PWD/docker/prepare-search-models.py:/opt/prepare-search-models.py:ro" \
+  --entrypoint sh "$image" -c '
+    uv pip install --quiet --python /app/.venv/bin/python --target /tmp/pydeps --no-deps \
+      onnx==1.19.1 ml_dtypes==0.5.3 &&
+    PYTHONPATH=/tmp/pydeps exec python /opt/prepare-search-models.py "$1"
+  ' prepare "$1"
+# 모델은 공개 파일이다. 호스트 umask(예: 027·077)와 상관없이 컨테이너 사용자(UID 10001·1000)가 읽도록
+# 디렉터리는 a+rx, 파일은 a+r로 둔다.
+chmod -R a+rX .runtime/search-models

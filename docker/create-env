@@ -1,0 +1,90 @@
+#!/bin/sh
+# 환경 설정 파일을 예시 파일에서 만들고, 비어 있는 비밀 값을 무작위로 채운다.
+#
+# 사용: docker/create-env LOCAL       → .env.local(.env.local.example에서)
+#       docker/create-env PRODUCTION  → .env(.env.example에서)
+#
+# - 대상 파일이 이미 있으면 아무것도 바꾸지 않고 종료 코드 1로 끝난다(기존 비밀 값 보호).
+# - 아래 SECRET_KEYS 중 예시 파일에서 값이 비어 있는 항목만 채운다. 이미 값이 있는 줄·주석은 그대로 둔다.
+# - 만든 파일은 소유자만 읽고 쓸 수 있다(0600). 비밀 값은 화면에 출력하지 않는다.
+# - Docker·Python 없이 POSIX sh와 /dev/urandom만 쓴다(설치 전에 실행하므로).
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  LOCAL)
+    template=.env.local.example
+    target=.env.local
+    ;;
+  PRODUCTION)
+    template=.env.example
+    target=.env
+    ;;
+  *)
+    echo 'Usage: docker/create-env LOCAL|PRODUCTION' >&2
+    exit 2
+    ;;
+esac
+
+if [ -e "$target" ]; then
+  echo "$target already exists; nothing changed. Edit it directly, or move it away to create a new one." >&2
+  exit 1
+fi
+
+if [ ! -f "$template" ]; then
+  echo "Missing $template" >&2
+  exit 1
+fi
+
+# /dev/urandom에서 인자로 받은 바이트 수만큼 읽어 16진수 문자열(바이트 수 × 2자)로 출력한다.
+random_hex() {
+  od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'
+}
+
+# 변수 이름에 맞는 형식의 무작위 비밀 값을 출력한다. 인자: 변수 이름.
+# Garage RPC 비밀과 S3 키는 Garage가 요구하는 형식(16진수 64자, "GK" + 16진수 24자)을 따른다.
+# Gateway 관리자·호출 키는 LiteLLM 관례대로 "sk-"로 시작한다.
+secret_for() {
+  case "$1" in
+    S3_ACCESS_KEY_ID) printf 'GK%s' "$(random_hex 12)" ;;
+    GATEWAY_MASTER_KEY | GATEWAY_API_KEY) printf 'sk-%s' "$(random_hex 32)" ;;
+    *) random_hex 32 ;;
+  esac
+}
+
+SECRET_KEYS="DB_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN GARAGE_METRICS_TOKEN S3_ACCESS_KEY_ID
+S3_SECRET_ACCESS_KEY GATEWAY_DB_PASSWORD GATEWAY_MASTER_KEY GATEWAY_API_KEY GATEWAY_SALT_KEY"
+
+umask 077
+partial="$target.partial.$$"
+trap 'rm -f "$partial"' EXIT
+
+# 예시 파일을 한 줄씩 옮기면서, 비밀 값 이름이고 값이 비어 있는 줄(NAME=)만 새 값으로 바꾼다.
+while IFS= read -r line || [ -n "$line" ]; do
+  name=${line%%=*}
+  replaced=false
+
+  if [ "$line" = "$name=" ]; then
+    for key in $SECRET_KEYS; do
+      if [ "$name" = "$key" ]; then
+        printf '%s=%s\n' "$name" "$(secret_for "$name")"
+        replaced=true
+        break
+      fi
+    done
+  fi
+
+  if [ "$replaced" = false ]; then
+    printf '%s\n' "$line"
+  fi
+done < "$template" > "$partial"
+
+mv "$partial" "$target"
+trap - EXIT
+echo "Created $target with new random secrets (mode 600)."
+
+if [ "$1" = LOCAL ]; then
+  echo "Review it if needed (HTTPS port, allowed hosts, certificate), then run: docker/setup LOCAL"
+else
+  echo "Fill in the certificate paths, then follow docs/operations.md."
+fi

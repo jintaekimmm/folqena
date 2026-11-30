@@ -1,0 +1,56 @@
+#!/bin/sh
+# 고정 revision의 공개 Docling 레이아웃·표 모델만 별도 경로에 명시적으로 준비한다.
+set -eu
+cd "$(dirname "$0")/.."
+image=${STRUCTURE_IMAGE:-folqena-structure:candidate}
+mkdir -p .runtime/docling-structure/models
+docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
+ -e HF_HUB_OFFLINE=0 -e HF_HOME=/tmp/hf -e HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+ -v "$PWD/.runtime/docling-structure/models:/models" --entrypoint hf "$image" \
+ download docling-project/docling-layout-heron --revision 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 \
+ --include config.json --include preprocessor_config.json --include model.safetensors --include README.md \
+ --local-dir /models/docling-project--docling-layout-heron
+
+docker run --rm --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
+ -e HF_HUB_OFFLINE=0 -e HF_HOME=/tmp/hf -e HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+ -v "$PWD/.runtime/docling-structure/models:/models" --entrypoint hf "$image" \
+ download docling-project/docling-models --revision fc0f2d45e2218ea24bce5045f58a389aed16dc23 \
+ --include 'model_artifacts/tableformer/accurate/*' --include README.md \
+ --local-dir /models/docling-project--docling-models
+
+docker run --rm -i --user "$(id -u):$(id -g)" --network none --read-only \
+ -v "$PWD/.runtime/docling-structure/models:/models" --entrypoint python "$image" - <<'PY'
+"""
+준비 파일의 revision과 SHA256을 manifest에 저장하고 기존 manifest 불일치를 거부한다.
+"""
+import hashlib
+import json
+from pathlib import Path
+root = Path('/models')
+revisions = {
+    'docling-project--docling-layout-heron': '8f39ad3c0b4c58e9c2d2c84a38465abf757272d8',
+    'docling-project--docling-models': 'fc0f2d45e2218ea24bce5045f58a389aed16dc23',
+}
+required = {
+    'docling-project--docling-layout-heron/config.json',
+    'docling-project--docling-layout-heron/preprocessor_config.json',
+    'docling-project--docling-layout-heron/model.safetensors',
+    'docling-project--docling-models/model_artifacts/tableformer/accurate/tm_config.json',
+    'docling-project--docling-models/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors',
+}
+if any(not (root / name).is_file() for name in required):
+    raise ValueError('STRUCTURE_MODEL_FILES_REQUIRED')
+files = {}
+for directory in revisions:
+    for path in sorted((root / directory).rglob('*')):
+        if path.is_file() and '.cache' not in path.parts:
+            files[str(path.relative_to(root))] = hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()
+payload = {'docling_version': '2.150.1', 'revisions': revisions, 'files': files}
+target = root / 'manifest.json'
+if target.exists() and json.loads(target.read_text()) != payload:
+    raise ValueError('STRUCTURE_EXISTING_MANIFEST_CHANGED')
+target.write_text(json.dumps(payload, indent=2))
+print(json.dumps({'status': 'prepared', 'files': len(files)}))
+PY
+# 모델은 공개 파일이다. 호스트 umask와 상관없이 worker 컨테이너 사용자가 읽도록 a+rX를 준다.
+chmod -R a+rX .runtime/docling-structure/models

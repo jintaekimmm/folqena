@@ -1,0 +1,133 @@
+# 실제 Mac 모델 검사만 수행하는 별도 Gateway·DB·호출 키를 구성한다.
+services:
+  gateway-test-db:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${TEST_GATEWAY_DB_NAME:?Set GATEWAY_DB_NAME}
+      POSTGRES_USER: ${TEST_GATEWAY_DB_USERNAME:?Set GATEWAY_DB_USERNAME}
+      POSTGRES_PASSWORD: ${TEST_GATEWAY_DB_PASSWORD:?Set GATEWAY_DB_PASSWORD}
+      GATEWAY_DB_PORT: ${TEST_GATEWAY_DB_PORT:?Set GATEWAY_DB_PORT}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command: [postgres, -p, "${TEST_GATEWAY_DB_PORT:?Set GATEWAY_DB_PORT}"]
+    volumes: [gateway_test_db_data:/var/lib/postgresql/data]
+    networks: [gateway-test]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -p "$${TEST_GATEWAY_DB_PORT}"']
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 60s
+
+  gateway-test:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    restart: unless-stopped
+    environment: &gateway-environment
+      GATEWAY_HOST: ${TEST_GATEWAY_HOST:?Set GATEWAY_HOST}
+      GATEWAY_PORT: ${TEST_GATEWAY_PORT:?Set GATEWAY_PORT}
+      GATEWAY_DB_HOST: ${TEST_GATEWAY_DB_HOST:?Set GATEWAY_DB_HOST}
+      GATEWAY_DB_PORT: ${TEST_GATEWAY_DB_PORT:?Set GATEWAY_DB_PORT}
+      GATEWAY_DB_NAME: ${TEST_GATEWAY_DB_NAME:?Set GATEWAY_DB_NAME}
+      GATEWAY_DB_USERNAME: ${TEST_GATEWAY_DB_USERNAME:?Set GATEWAY_DB_USERNAME}
+      GATEWAY_DB_PASSWORD: ${TEST_GATEWAY_DB_PASSWORD:?Set GATEWAY_DB_PASSWORD}
+      GATEWAY_MASTER_KEY: ${TEST_GATEWAY_MASTER_KEY:?Set GATEWAY_MASTER_KEY}
+      GATEWAY_SALT_KEY: ${TEST_GATEWAY_SALT_KEY:?Set GATEWAY_SALT_KEY}
+      GATEWAY_UPSTREAM_HOST: ${TEST_GATEWAY_UPSTREAM_HOST:?Set GATEWAY_UPSTREAM_HOST}
+      GATEWAY_UPSTREAM_PORT: ${TEST_GATEWAY_UPSTREAM_PORT:?Set GATEWAY_UPSTREAM_PORT}
+      GATEWAY_UPSTREAM_MODEL: ${TEST_GATEWAY_UPSTREAM_MODEL:?Set GATEWAY_UPSTREAM_MODEL}
+      GATEWAY_TEST_MODE: 'true'
+      DISABLE_SCHEMA_UPDATE: 'true'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+      LITELLM_LOG: ERROR
+      JSON_LOGS: 'true'
+      STORE_PROMPTS_IN_SPEND_LOGS: 'false'
+    networks: [gateway-test, model-host]
+    depends_on:
+      gateway-test-db: {condition: service_healthy}
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /app/.cache:size=128m,uid=65534,gid=65534,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 256
+    healthcheck:
+      test: [CMD, python, -c, 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.environ["GATEWAY_PORT"] + "/health/liveliness", timeout=3)']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  gateway-test-migrate:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    command: [migrate]
+    environment: *gateway-environment
+    depends_on:
+      gateway-test-db: {condition: service_healthy}
+    networks: [gateway-test]
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /app/.cache:size=128m,uid=65534,gid=65534,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    pids_limit: 256
+
+  gateway-test-init:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    entrypoint: [python, /opt/folqena-gateway/provision.py]
+    environment:
+      GATEWAY_HOST: ${TEST_GATEWAY_HOST:?Set GATEWAY_HOST}
+      GATEWAY_PORT: ${TEST_GATEWAY_PORT:?Set GATEWAY_PORT}
+      GATEWAY_MASTER_KEY: ${TEST_GATEWAY_MASTER_KEY:?Set GATEWAY_MASTER_KEY}
+      GATEWAY_API_KEY: ${TEST_GATEWAY_API_KEY:?Set GATEWAY_API_KEY}
+      GATEWAY_TEST_MODE: 'true'
+    depends_on:
+      gateway-test: {condition: service_healthy}
+    networks: [gateway-test]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+
+  gateway-checks:
+    build: {context: ., dockerfile: docker/Dockerfile, target: checks}
+    environment:
+      TEST_REAL_MODEL: '1'
+      TEST_GATEWAY_HOST: gateway-test
+      TEST_GATEWAY_PORT: '4000'
+      TEST_GATEWAY_API_KEY: ${TEST_GATEWAY_API_KEY:?Set TEST_GATEWAY_API_KEY}
+      TEST_GATEWAY_MASTER_KEY: ${TEST_GATEWAY_MASTER_KEY:?Set TEST_GATEWAY_MASTER_KEY}
+      TEST_GATEWAY_DB_HOST: gateway-test-db
+      TEST_GATEWAY_DB_PORT: '5432'
+      TEST_GATEWAY_DB_NAME: folqena_gateway_test
+      TEST_GATEWAY_DB_USERNAME: ${TEST_GATEWAY_DB_USERNAME:?Set TEST_GATEWAY_DB_USERNAME}
+      TEST_GATEWAY_DB_PASSWORD: ${TEST_GATEWAY_DB_PASSWORD:?Set TEST_GATEWAY_DB_PASSWORD}
+      TEST_MODEL_DIGEST: ${TEST_GATEWAY_MODEL_DIGEST:?Set TEST_GATEWAY_MODEL_DIGEST}
+      TEST_MODEL_ALIAS: ${TEST_GATEWAY_UPSTREAM_MODEL:?Set TEST_GATEWAY_UPSTREAM_MODEL}
+      PYTEST_ADDOPTS: -p no:cacheprovider
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [gateway-test, model-host]
+    command: [/app/.venv/bin/pytest, tests/integration/test_gateway.py]
+
+volumes:
+  gateway_test_db_data: {}
+networks:
+  gateway-test: {internal: true}
+  model-host: {}

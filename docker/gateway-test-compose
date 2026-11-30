@@ -1,0 +1,16 @@
+#!/bin/sh
+# 실제 모델 검사에만 쓰는 고정 Gateway 프로젝트와 TEST env를 선택한다.
+set -eu
+cd "$(dirname "$0")/.."
+
+for argument in "$@"; do
+  case "$argument" in
+    --env-file*|--project-name*|-p*|-f*|--file*|--project-directory*)
+      echo 'Gateway test target override is not allowed.' >&2
+      exit 2
+      ;;
+  esac
+done
+
+exec docker compose --project-directory "$PWD" --env-file .runtime/integration/gateway.env \
+  --project-name folqena-gateway-test -f docker/compose.gateway.test.yaml "$@"

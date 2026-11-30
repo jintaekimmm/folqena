@@ -1,0 +1,12 @@
+# GPU_ENABLED=true일 때만 모델 서버 한 개에 NVIDIA GPU 한 개를 예약한다.
+services:
+  model-server:
+    environment:
+      CUDA_VISIBLE_DEVICES: '0'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

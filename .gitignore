@@ -1,0 +1,64 @@
+# Python 가상환경·캐시·빌드 산출물
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 실제 환경 설정(비밀 값 포함). 예시 파일만 커밋한다.
+.env
+.env.*
+!.env.example
+!.env.local.example
+.secrets/
+
+# 설치·실행 중 생기는 비밀 값·인증서·모델·검사 결과와 백업 파일
+.runtime/
+backups/
+artifacts/
+/models/
+
+# 화면 의존성·빌드 결과(Docker 빌드 안에서 lock으로 다시 만든다)
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# 편집기·OS 파일
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# 로그
+*.log
+
+# 개발 에이전트 지침·도구 설정(로컬 전용)
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+.mcp.json
+.srl
+
+# 내부 작업 기록·설계 이력·시험 내역
+docs/decisions/
+docs/worklog.md
+docs/HANDOFF.md
+docs/NEXT_STEPS.md
+docs/QUALITY_REVIEW.md
+docs/PROJECT_SCOPE.md
+docs/reports/
+docs/infrastructure-status.md
+docs/gateway-review.md
+
+# 로컬 OCR 테스트 파일
+local_test_file/
+
+# 모델·검색 방식 선정에 쓴 평가 도구
+evals/
+docker/ocr-detection-compare
+docker/compose.search-eval.yaml

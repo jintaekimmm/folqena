@@ -1,0 +1,4 @@
+# 별도 tenants 항목은 생성하지 않는다.
+_meta:
+  type: tenants
+  config_version: 2

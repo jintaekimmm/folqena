@@ -1,0 +1,63 @@
+#!/bin/sh
+# 격리 API의 IP를 실제로 바꿔 공식 nginx가 재시작 없이 HTTPS 연결을 복구하는지 검사한다.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-proxy-dns (run after docker/test-integration, without parallel tests)' >&2
+  exit 2
+fi
+
+network=folqena-integration_test
+api=folqena-integration-api-test-1
+proxy=folqena-integration-proxy-test-1
+holder=folqena-integration-dns-ip-holder
+
+# 이 검사에서 사용하는 컨테이너만 정리하고 DB 볼륨은 보존한다.
+cleanup() {
+  docker rm -f "$holder" >/dev/null 2>&1 || true
+  docker/test-compose stop proxy-test api-test postgres-test
+}
+trap cleanup EXIT INT TERM
+
+# 테스트 CA를 검증하며 제한 시간 안의 /health 응답만 성공으로 판정한다.
+check_proxy() {
+  docker/test-compose run --rm --no-deps -T integration /app/.venv/bin/python - <<'PY'
+import json
+import ssl
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
+
+context = ssl.create_default_context(cafile='/run/test-tls.crt')
+deadline = time.monotonic() + 40
+while True:
+    try:
+        with urlopen('https://proxy-test:8443/health', context=context, timeout=3) as response:
+            assert response.status == 200
+            assert json.load(response) == {'status': 'ok'}
+        print('CA-verified HTTPS health passed')
+        break
+    except (URLError, TimeoutError):
+        if time.monotonic() >= deadline:
+            raise SystemExit('PROXY_DNS_RECOVERY_TIMEOUT') from None
+        time.sleep(1)
+PY
+}
+
+docker/test-compose up -d --wait postgres-test api-test proxy-test
+check_proxy
+original_ip=$(docker inspect "$api" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+started=$(docker inspect "$proxy" --format '{{.State.StartedAt}}')
+image=$(docker inspect "$proxy" --format '{{.Config.Image}}')
+docker network disconnect "$network" "$api"
+# 이전 IP를 검사 프로세스에 예약해 다시 연결한 API가 다른 IP를 받도록 한다.
+docker run -d --name "$holder" --network "$network" --ip "$original_ip" \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 32m \
+  --entrypoint sleep "$image" 120 >/dev/null
+docker network connect --alias api-test "$network" "$api"
+new_ip=$(docker inspect "$api" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+test "$original_ip" != "$new_ip"
+check_proxy
+test "$started" = "$(docker inspect "$proxy" --format '{{.State.StartedAt}}')"
+echo "API IP changed $original_ip -> $new_ip; nginx recovered without restarting."

@@ -1,0 +1,50 @@
+#!/bin/sh
+# 단위 검사·실제 DB/검색/S3 검사·HTTPS 전체 연결·재시작 후 데이터 유지를 순서대로 확인한다.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-integration (LOCAL configuration only)' >&2
+  exit 2
+fi
+
+if [ ! -f .env.local ]; then
+  echo 'Create .env.local first: docker/create-env LOCAL' >&2
+  exit 2
+fi
+
+# 테스트 프로젝트만 종료한다. named volume은 삭제하지 않는다.
+trap 'docker/test-compose stop' EXIT INT TERM
+
+docker/tools python docker/prepare-search.py TEST
+docker/tools python docker/prepare-garage.py TEST
+
+docker/test-compose stop api-test worker-test proxy-test
+
+docker/test-compose run --build --no-deps --rm integration sh -c \
+  '/app/.venv/bin/ruff check src tests && /app/.venv/bin/mypy src tests/unit tests/integration && /app/.venv/bin/pytest tests/unit'
+
+# 유지된 테스트 OpenSearch에도 저장소의 최신 역할 정의를 적용한다.
+docker/test-compose run --build --rm opensearch-test-roles-update
+
+docker/test-compose run --build --rm integration /app/.venv/bin/pytest \
+  tests/integration/test_postgres.py tests/integration/test_gateway_database.py tests/integration/test_opensearch.py tests/integration/test_garage.py
+
+# 이미 만들어진 보안 설정을 다시 덮어쓰지 않는지 확인한다.
+docker/test-compose run --no-deps --rm opensearch-test-init
+docker/test-compose run --no-deps --rm garage-test-init
+
+docker/test-compose up --build -d --wait api-test worker-test proxy-test
+
+docker/test-compose run --no-deps --rm -e TEST_STACK=1 integration \
+  /app/.venv/bin/pytest tests/integration/test_stack.py
+
+docker/test-compose stop proxy-test worker-test api-test postgres-test opensearch-test garage-test
+
+docker/test-compose up -d --wait postgres-test opensearch-test garage-test
+docker/test-compose up -d --wait api-test worker-test proxy-test
+
+docker/test-compose run --no-deps --rm -e TEST_STACK=1 -e TEST_PERSISTENCE_PHASE=verify integration \
+  /app/.venv/bin/pytest tests/integration/test_stack.py tests/integration/test_opensearch.py tests/integration/test_garage.py \
+  -k 'persistence or proxy'

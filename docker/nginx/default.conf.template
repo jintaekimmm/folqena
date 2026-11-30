@@ -1,0 +1,57 @@
+# TLS 요청을 API로 전달하고 별도 /proxy-health 경로로 프록시 프로세스를 검사한다.
+upstream api_backend {
+    zone api_backend 64k;
+    server ${API_UPSTREAM} resolve;
+}
+
+server {
+    listen 8443 ssl;
+    server_name _;
+    server_tokens off;
+    ssl_certificate /etc/nginx/tls/server.crt;
+    ssl_certificate_key /etc/nginx/tls/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+    # 업로드 최대 크기는 앱(관리 화면의 시스템 설정, 최대 10MB)이 검사한다. 프록시는 그 최대치보다 조금 넉넉하게 둔다.
+    client_max_body_size 11m;
+    client_body_timeout 15s;
+    client_header_timeout 15s;
+    keepalive_timeout 30s;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; form-action 'self'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'" always;
+    access_log off;
+    location = /proxy-health {
+        access_log off;
+        return 200;
+    }
+    location / {
+        proxy_pass http://api_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 15s;
+    }
+    # 모델을 부르는 경로(프로젝트 답변·LLM 제안·채팅 질문)는 Gateway 제한 시간(180초)보다 조금 길게
+    # 기다린다. 나머지는 15초다.
+    location ~ ^/api/projects/[0-9a-f-]+/(answers|keywords/suggestions|conversations/[0-9a-f-]+/messages)$ {
+        proxy_pass http://api_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 190s;
+    }
+    # 채팅 답변 스트림(SSE): 모델 응답을 받는 즉시 보내도록 프록시 버퍼링을 끈다.
+    location ~ ^/api/projects/[0-9a-f-]+/conversations/[0-9a-f-]+/messages/stream$ {
+        proxy_pass http://api_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 190s;
+        proxy_buffering off;
+        proxy_cache off;
+    }
+}

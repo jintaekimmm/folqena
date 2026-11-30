@@ -1,0 +1,576 @@
+# env 설정으로 API·워커·DB·검색·Garage·Gateway·선택적 모델 서버와 HTTPS 프록시를 실행한다.
+x-runtime: &runtime
+  image: folqena:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: runtime
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  pids_limit: 128
+  mem_limit: 512m
+  cpus: 1.0
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: '3'}
+  networks: [folqena]
+  stop_grace_period: 30s
+
+x-app-environment: &app-environment
+  APP_ENV: ${APP_ENV:?Use docker/compose}
+  DB_HOST: ${DB_HOST:?Set DB_HOST}
+  DB_PORT: ${DB_PORT:?Set DB_PORT}
+  DB_NAME: ${DB_NAME:?Set DB_NAME}
+  DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:?Set ALLOWED_HOSTS}
+  DOCUMENTS_ENABLED: ${DOCUMENTS_ENABLED:-false}
+  S3_HOST: ${S3_HOST:-}
+  S3_PORT: ${S3_PORT:-3900}
+  S3_USE_TLS: ${S3_USE_TLS:-false}
+  S3_REGION: ${S3_REGION:-garage}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+  PROJECT_PURGE_DELAY_SECONDS: ${PROJECT_PURGE_DELAY_SECONDS:-900}
+  LOG_EXCEPTION_MESSAGES: ${LOG_EXCEPTION_MESSAGES:-false}
+  HEARTBEAT_INTERVAL_SECONDS: '10'
+  HEARTBEAT_MAX_AGE_SECONDS: '45'
+
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME}
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      DB_PORT: ${DB_PORT:?Set DB_PORT}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    command: [postgres, -p, "${DB_PORT:?Set DB_PORT}"]
+    networks:
+      folqena:
+        aliases: ["${DB_HOST:?Set unique DB_HOST}"]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -p "$${DB_PORT}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    security_opt: [no-new-privileges:true]
+    shm_size: 128m
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    # 전체 Compose CPU 한도 합계를 10코어 안으로 맞춘다(OpenSearch 임베딩에 4코어).
+    cpus: ${POSTGRES_CPUS:-1.0}
+    pids_limit: 256
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  migrate:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    command: [python, -m, api.migrate]
+    environment:
+      <<: *app-environment
+      DOCUMENTS_ENABLED: 'false'
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  # 명시적 계정 관리 명령(첫 시스템 관리자 생성). 비밀번호는 표준 입력으로 받는다.
+  #   docker/compose LOCAL --profile tools run --rm -T manage create-admin --login admin --display-name 관리자
+  manage:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    entrypoint: [python, -m, api.manage]
+    command: [--help]
+    environment:
+      <<: *app-environment
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *runtime
+    # 자원 상한. 기본값은 공통 실행 설정과 같다(.env.example의 자원 배분 참고).
+    mem_limit: ${API_MEM_LIMIT:-512m}
+    cpus: ${API_CPUS:-1.0}
+    environment:
+      <<: *app-environment
+      # 인증된 프로젝트의 chunk 검색 API. 켜려면 인덱스·모델 준비가 먼저 필요하다.
+      SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+      # 문서 근거 답변 API. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
+      ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
+      GATEWAY_HOST: ${GATEWAY_HOST:-}
+      GATEWAY_PORT: ${GATEWAY_PORT:-4000}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      # 서버 기본 모델(GATEWAY_UPSTREAM_MODEL)을 정했을 때만 Gateway의 `local-chat`을 기본으로 쓴다.
+      # 비어 있으면 시스템 관리자가 웹에서 고를 때까지 답변 모델이 없다(채팅은 근거 문단).
+      GATEWAY_MODEL: ${GATEWAY_UPSTREAM_MODEL:+local-chat}
+      # 시스템 관리자의 답변 모델 변경. 비우면 꺼진다. 이 키로 Gateway에 사용자 지정 모델을 등록한다.
+      GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:-}
+      GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
+      # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
+      ANSWER_MODE: ${ANSWER_MODE:-rag}
+      # 로그인 세션 쿠키 Secure. HTTPS 프록시 뒤라 기본 true(운영 필수).
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+    volumes:
+      - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
+    networks:
+      folqena:
+        aliases: ["${API_HOST:?Set unique API_HOST}"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, api]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    <<: *runtime
+    command: [python, -m, worker.main]
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
+    cpus: ${WORKER_CPUS:-1.0}
+    environment:
+      <<: *app-environment
+      # 파싱 결과를 청킹해 OpenSearch에 색인한다. 켜려면 search-index-init·search-model-init이 먼저 필요하다.
+      SEARCH_INDEXING_ENABLED: ${SEARCH_INDEXING_ENABLED:-false}
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
+      # 청킹 토큰 측정용 BGE-M3 토크나이저(KURE-v1과 같은 토큰을 만든다. 준비: docker/prepare-search-models, SHA256 고정).
+      - ${SEARCH_MODELS_DIR:-./.runtime/search-models}/bge-m3/tokenizer.json:/search-models/bge-m3/tokenizer.json:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, api.healthcheck, worker]
+      interval: 15s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+
+  garage:
+    image: folqena-garage:2.5.0
+    build: {context: docker/garage, dockerfile: Dockerfile}
+    restart: unless-stopped
+    environment: &garage-environment
+      GARAGE_HOST: ${GARAGE_HOST:?Set GARAGE_HOST}
+      GARAGE_S3_PORT: ${GARAGE_S3_PORT:?Set GARAGE_S3_PORT}
+      GARAGE_RPC_PORT: ${GARAGE_RPC_PORT:?Set GARAGE_RPC_PORT}
+      GARAGE_ADMIN_PORT: ${GARAGE_ADMIN_PORT:?Set GARAGE_ADMIN_PORT}
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?Set GARAGE_RPC_SECRET}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?Set GARAGE_ADMIN_TOKEN}
+      GARAGE_METRICS_TOKEN: ${GARAGE_METRICS_TOKEN:?Set GARAGE_METRICS_TOKEN}
+      S3_REGION: ${S3_REGION:?Set S3_REGION}
+    volumes:
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    networks:
+      folqena:
+        aliases: ["${GARAGE_HOST:?Set unique GARAGE_HOST}"]
+    read_only: true
+    tmpfs: ['/tmp:size=32m,mode=1777']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${GARAGE_MEM_LIMIT:-512m}
+    cpus: ${GARAGE_CPUS:-0.5}
+    pids_limit: 128
+    stop_grace_period: 60s
+    healthcheck:
+      test: [CMD, garage, -c, /tmp/garage.toml, health]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  garage-init:
+    image: folqena-garage:2.5.0
+    build: {context: docker/garage, dockerfile: Dockerfile}
+    profiles: [tools]
+    entrypoint: [python, /opt/garage/provision.py]
+    environment:
+      <<: *garage-environment
+      GARAGE_CAPACITY_BYTES: ${GARAGE_CAPACITY_BYTES:?Set GARAGE_CAPACITY_BYTES}
+      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY}
+    depends_on:
+      garage: {condition: service_started}
+    networks: [folqena]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+
+  gateway-db-init:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    command: [python, /opt/prepare-gateway-database.py]
+    volumes:
+      - ./docker/prepare-gateway-database.py:/opt/prepare-gateway-database.py:ro
+    environment:
+      DB_HOST: ${DB_HOST:?Set DB_HOST}
+      DB_PORT: ${DB_PORT:?Set DB_PORT}
+      DB_NAME: ${DB_NAME:?Set DB_NAME}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      GATEWAY_DB_NAME: ${GATEWAY_DB_NAME:?Set GATEWAY_DB_NAME}
+      GATEWAY_DB_USERNAME: ${GATEWAY_DB_USERNAME:?Set GATEWAY_DB_USERNAME}
+      GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:?Set GATEWAY_DB_PASSWORD}
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  gateway:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    profiles: [gateway]
+    restart: unless-stopped
+    environment: &gateway-environment
+      GATEWAY_HOST: ${GATEWAY_HOST:?Set GATEWAY_HOST}
+      GATEWAY_PORT: ${GATEWAY_PORT:?Set GATEWAY_PORT}
+      GATEWAY_DB_HOST: ${DB_HOST:?Set DB_HOST}
+      GATEWAY_DB_PORT: ${DB_PORT:?Set DB_PORT}
+      GATEWAY_DB_NAME: ${GATEWAY_DB_NAME:?Set GATEWAY_DB_NAME}
+      GATEWAY_DB_USERNAME: ${GATEWAY_DB_USERNAME:?Set GATEWAY_DB_USERNAME}
+      GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:?Set GATEWAY_DB_PASSWORD}
+      GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:?Set GATEWAY_MASTER_KEY}
+      GATEWAY_SALT_KEY: ${GATEWAY_SALT_KEY:?Set GATEWAY_SALT_KEY}
+      # 답변 모델 연결: ollama(HOST·PORT), openai_compatible(BASE_URL·API_KEY) 또는
+      # anthropic(API_KEY, BASE_URL 선택). 외부 제공자는
+      # SCOPE=external과 ALLOW_EXTERNAL_UPSTREAM=true를 함께 지정해야 시작한다(start.py가 검증).
+      GATEWAY_UPSTREAM_KIND: ${GATEWAY_UPSTREAM_KIND:-ollama}
+      GATEWAY_UPSTREAM_SCOPE: ${GATEWAY_UPSTREAM_SCOPE:-internal}
+      GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
+      GATEWAY_UPSTREAM_HOST: ${GATEWAY_UPSTREAM_HOST:-}
+      GATEWAY_UPSTREAM_PORT: ${GATEWAY_UPSTREAM_PORT:-11434}
+      GATEWAY_UPSTREAM_TLS: ${GATEWAY_UPSTREAM_TLS:-false}
+      GATEWAY_UPSTREAM_BASE_URL: ${GATEWAY_UPSTREAM_BASE_URL:-}
+      GATEWAY_UPSTREAM_API_KEY: ${GATEWAY_UPSTREAM_API_KEY:-}
+      # 서버 기본 모델. 비우면 기본 모델 없이 시작하고, 시스템 관리자가 웹에서 모델을 고른다.
+      GATEWAY_UPSTREAM_MODEL: ${GATEWAY_UPSTREAM_MODEL:-}
+      # 선택: 더 큰 답변 모델의 고정 이름(docker/prepare-local-model.py). 비우면 추가하지 않는다.
+      GATEWAY_UPSTREAM_MODEL_LARGE: ${GATEWAY_UPSTREAM_MODEL_LARGE:-}
+      DISABLE_SCHEMA_UPDATE: 'true'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'true'
+      LITELLM_LOG: ERROR
+      JSON_LOGS: 'true'
+      STORE_PROMPTS_IN_SPEND_LOGS: 'false'
+    networks:
+      folqena:
+        aliases: ["${GATEWAY_HOST:?Set unique GATEWAY_HOST}"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /app/.cache:size=128m,uid=65534,gid=65534,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${GATEWAY_MEM_LIMIT:-1g}
+    cpus: ${GATEWAY_CPUS:-1.0}
+    pids_limit: 256
+    healthcheck:
+      test: [CMD, python, -c, 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.environ["GATEWAY_PORT"] + "/health/liveliness", timeout=3)']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  gateway-migrate:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    profiles: [tools]
+    command: [migrate]
+    environment: *gateway-environment
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [folqena]
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /app/.cache:size=128m,uid=65534,gid=65534,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    pids_limit: 256
+
+  gateway-init:
+    image: folqena-gateway:1.109.1
+    build: {context: docker/gateway, dockerfile: Dockerfile}
+    # gateway(같은 프로필)가 healthy일 때만 의미가 있어 gateway 프로필에 둔다. tools 프로필만 켜도
+    # compose 구성이 성립하도록 한다(tools 서비스가 꺼진 프로필 서비스에 의존하면 구성 오류다).
+    profiles: [gateway]
+    entrypoint: [python, /opt/folqena-gateway/provision.py]
+    environment:
+      GATEWAY_HOST: ${GATEWAY_HOST:?Set GATEWAY_HOST}
+      GATEWAY_PORT: ${GATEWAY_PORT:?Set GATEWAY_PORT}
+      GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:?Set GATEWAY_MASTER_KEY}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?Set GATEWAY_API_KEY}
+      GATEWAY_UPSTREAM_MODEL_LARGE: ${GATEWAY_UPSTREAM_MODEL_LARGE:-}
+    depends_on:
+      gateway: {condition: service_healthy}
+    networks: [folqena]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+
+  model-server:
+    image: ollama/ollama:0.40.16
+    profiles: [models]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_NO_CLOUD: '1'
+      CUDA_VISIBLE_DEVICES: '-1'
+      OLLAMA_NUM_PARALLEL: '1'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+      OLLAMA_CONTEXT_LENGTH: '2048'
+      OLLAMA_KEEP_ALIVE: 5m
+    volumes:
+      - model_data:/root/.ollama
+    networks:
+      folqena:
+        aliases: ["${MODEL_HOST:?Set unique MODEL_HOST}"]
+    security_opt: [no-new-privileges:true]
+    # 가중치와 KV 캐시가 함께 들어가야 한다. qwen3:8b + 문맥 16K는 약 7.6GB라 9g 이상이 필요하다.
+    mem_limit: ${MODEL_MEM_LIMIT:-6g}
+    cpus: ${MODEL_CPUS:-4.0}
+    pids_limit: 256
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+    stop_grace_period: 60s
+
+  opensearch:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DISABLE_INSTALL_DEMO_CONFIG: 'true'
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+      # 힙 밖(native)에 임베딩 ONNX 모델(KURE-v1, 약 2.3GB)과 ONNX Runtime이 올라간다.
+      # 세대 전환 중에는 이전·새 모델이 함께 올라가므로 OPENSEARCH_MEM_LIMIT을 8g로 올린다.
+      # 힙 크기(OPENSEARCH_HEAP)는 메모리 상한에서 임베딩 모델(약 2.3GB)과 여유분을 뺀 값보다 작아야 한다.
+      OPENSEARCH_JAVA_OPTS: -Xms${OPENSEARCH_HEAP:-2g} -Xmx${OPENSEARCH_HEAP:-2g}
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+      - ./docker/opensearch/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:ro
+      - ${OPENSEARCH_CERTS_DIR:?Set OPENSEARCH_CERTS_DIR}:/usr/share/opensearch/config/certs:ro
+      # ML Commons(DJL)가 모델 배포 때 인터넷에서 받으려는 libtorch를 미리 준비해 읽기 전용으로 붙인다.
+      # 준비: docker/prepare-search-models <플랫폼>.
+      - ${SEARCH_MODELS_DIR:-./.runtime/search-models}/djl/pytorch:/usr/share/opensearch/data/ml_cache/pytorch:ro
+    networks:
+      folqena:
+        aliases: ["${OPENSEARCH_HOST:?Set unique OPENSEARCH_HOST}"]
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 65536, hard: 65536}
+    mem_limit: ${OPENSEARCH_MEM_LIMIT:-6g}
+    cpus: ${OPENSEARCH_CPUS:-4.0}
+    pids_limit: 512
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --silent --fail --cacert config/certs/ca.pem
+          --cert config/certs/node.pem --key config/certs/node-key.pem
+          "https://localhost:$${OPENSEARCH_PORT}/_cluster/health?wait_for_status=yellow&timeout=3s"
+          > /dev/null
+      interval: 10s
+      timeout: 6s
+      retries: 18
+      start_period: 30s
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  opensearch-init:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    restart: 'no'
+    entrypoint: [bash, /bootstrap.sh]
+    environment:
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ./docker/opensearch/bootstrap.sh:/bootstrap.sh:ro
+      - ./docker/opensearch/security:/security-config:ro
+      - ${OPENSEARCH_ADMIN_CERTS_DIR:?Set OPENSEARCH_ADMIN_CERTS_DIR}:/run/search-admin:ro
+    networks: [folqena]
+    depends_on:
+      opensearch: {condition: service_started}
+    read_only: true
+    # securityadmin이 BouncyCastle FIPS 네이티브 라이브러리를 /tmp에 풀어 불러온다(x86_64). 실행 허용이 필요하다.
+    tmpfs: ["/tmp:exec,size=64m"]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+
+  # 이미 초기화한 클러스터에 저장소의 역할 정의만 다시 적용한다(관리자 인증서).
+  opensearch-roles-update:
+    image: folqena-opensearch:3.9.0
+    build:
+      context: docker/opensearch
+      dockerfile: Dockerfile
+    profiles: [tools]
+    restart: 'no'
+    entrypoint: [bash, /update-roles.sh]
+    environment:
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ./docker/opensearch/update-roles.sh:/update-roles.sh:ro
+      - ./docker/opensearch/security:/security-config:ro
+      - ${OPENSEARCH_ADMIN_CERTS_DIR:?Set OPENSEARCH_ADMIN_CERTS_DIR}:/run/search-admin:ro
+    networks: [folqena]
+    depends_on:
+      opensearch: {condition: service_healthy}
+    read_only: true
+    # securityadmin이 BouncyCastle FIPS 네이티브 라이브러리를 /tmp에 풀어 불러온다(x86_64). 실행 허용이 필요하다.
+    tmpfs: ["/tmp:exec,size=64m"]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+
+  # 검색 chunk 인덱스와 alias를 준비하는 명시적 배포 단계. 기존 인덱스를 지우거나 alias를 옮기지 않는다.
+  search-index-init:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    command: [python, -m, api.search_index]
+    environment:
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
+    depends_on:
+      opensearch: {condition: service_healthy}
+
+  # 임베딩 모델 등록·배포와 색인 pipeline 연결. 클러스터 관리 권한이 필요해 관리자 인증서를 쓴다.
+  search-model-init:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    command: [python, -m, api.search_model]
+    environment:
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ${OPENSEARCH_ADMIN_CERTS_DIR:?Set OPENSEARCH_ADMIN_CERTS_DIR}:/run/search-admin:ro
+      - ${SEARCH_MODELS_DIR:-./.runtime/search-models}:/models:ro
+    depends_on:
+      opensearch: {condition: service_healthy}
+
+  # 검색 인덱스 세대 전환(새 임베딩 모델로 전체 재색인 후 alias 전환). 인자: status | enqueue | switch.
+  # 예: docker/compose <ENV> run --rm search-generation enqueue
+  search-generation:
+    <<: *runtime
+    profiles: [tools]
+    restart: 'no'
+    entrypoint: [python, -m, api.search_generation]
+    command: [status]
+    environment:
+      <<: *app-environment
+      DOCUMENTS_ENABLED: 'false'
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+    volumes:
+      - ${OPENSEARCH_ADMIN_CERTS_DIR:?Set OPENSEARCH_ADMIN_CERTS_DIR}:/run/search-admin:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      opensearch: {condition: service_healthy}
+
+  proxy:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    read_only: true
+    user: '101:101'
+    environment:
+      API_UPSTREAM: ${API_HOST:?Set API_HOST}:8000
+      NGINX_ENVSUBST_FILTER: '^API_UPSTREAM$$'
+    ports:
+      - '${HTTPS_PORT:?Set HTTPS_PORT}:8443'
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_FILE:?Set TLS_CERT_FILE}:/etc/nginx/tls/server.crt:ro
+      - ${TLS_KEY_FILE:?Set TLS_KEY_FILE}:/etc/nginx/tls/server.key:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /etc/nginx/conf.d:size=1m,uid=101,gid=101,mode=0750
+    networks: [folqena]
+    depends_on:
+      api: {condition: service_healthy}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: ${PROXY_MEM_LIMIT:-128m}
+    cpus: ${PROXY_CPUS:-0.5}
+    healthcheck:
+      test: [CMD-SHELL, 'wget --quiet --no-check-certificate --spider https://127.0.0.1:8443/proxy-health']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
+  checks:
+    profiles: [checks]
+    image: folqena-checks:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG}
+    build: {context: ., dockerfile: docker/Dockerfile, target: checks}
+    network_mode: none
+    read_only: true
+    tmpfs: ['/tmp:exec,size=128m']
+    environment:
+      PYTEST_ADDOPTS: -p no:cacheprovider
+      RUFF_NO_CACHE: 'true'
+      MYPY_CACHE_DIR: /tmp/mypy-cache
+    command: [sh, -c, '/app/.venv/bin/ruff check src tests && /app/.venv/bin/mypy src tests/unit && /app/.venv/bin/pytest tests/unit']
+
+networks:
+  folqena:
+    external: true
+    name: folqena-net
+
+volumes:
+  garage_meta: {}
+  garage_data: {}
+  model_data: {}
+  postgres_data: {}
+  opensearch_data: {}

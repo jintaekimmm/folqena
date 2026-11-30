@@ -1,0 +1,118 @@
+#!/bin/sh
+# 환경 이름(LOCAL·DEVELOPMENT·PRODUCTION)으로 env 파일과 Compose 프로젝트 이름을 고정해 docker compose를 실행한다.
+# GPU_ENABLED·OCR_ENABLED 값에 따라 GPU·OCR overlay 파일을 더한다. env·프로젝트·파일을 바꾸는 인자는 거부한다.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  LOCAL)
+    env_file=.env.local
+    project=folqena-local
+    ;;
+  DEVELOPMENT)
+    env_file=.env.dev
+    project=folqena-development
+    ;;
+  PRODUCTION)
+    env_file=.env
+    project=folqena-production
+    ;;
+  *)
+    echo 'Usage: docker/compose LOCAL|DEVELOPMENT|PRODUCTION <compose arguments>' >&2
+    exit 2
+    ;;
+esac
+
+export APP_ENV="$1"
+shift
+
+if [ ! -f "$env_file" ]; then
+  echo "Missing selected environment file: $env_file (create it with docker/create-env LOCAL or PRODUCTION)" >&2
+  exit 2
+fi
+
+# 선택한 파일과 프로젝트를 유지해 환경별 설정·네트워크·볼륨이 섞이지 않게 한다.
+for argument in "$@"; do
+  case "$argument" in
+    --env-file*|--project-name*|-p*|-f*|--file*|--project-directory*)
+      echo 'Environment/project/file override is not allowed through this wrapper.' >&2
+      exit 2
+      ;;
+  esac
+done
+
+# GPU 선택값만 읽는다. env 파일을 shell 코드로 실행하지 않는다.
+file_gpu_enabled=$(sed -n 's/^GPU_ENABLED=//p' "$env_file" | tail -n 1 | tr -d "\r\"'")
+gpu_enabled=${GPU_ENABLED:-${file_gpu_enabled:-false}}
+
+case "$gpu_enabled" in
+  true)
+    set -- -f docker/compose.gpu.yaml "$@"
+    ;;
+  false)
+    ;;
+  *)
+    echo 'GPU_ENABLED must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
+# OCR는 사용자 선택값으로만 켜고 OCR worker와 읽기 전용 모델 overlay를 추가한다.
+file_ocr_enabled=$(sed -n 's/^OCR_ENABLED=//p' "$env_file" | tail -n 1 | tr -d "\r\"'")
+ocr_enabled=${OCR_ENABLED:-${file_ocr_enabled:-false}}
+file_pdf_parser=$(sed -n 's/^PDF_PARSER=//p' "$env_file" | tail -n 1 | tr -d "\r\"'")
+pdf_parser=${PDF_PARSER:-${file_pdf_parser:-pdfium}}
+
+case "$pdf_parser" in
+  pdfium|docling)
+    ;;
+  *)
+    echo 'PDF_PARSER must be pdfium or docling.' >&2
+    exit 2
+    ;;
+esac
+
+if [ "$pdf_parser" = docling ] && [ "$ocr_enabled" != true ]; then
+  echo 'PDF_PARSER=docling requires OCR_ENABLED=true.' >&2
+  exit 2
+fi
+
+case "$ocr_enabled" in
+  true)
+    file_ocr_device=$(sed -n 's/^OCR_DEVICE=//p' "$env_file" | tail -n 1 | tr -d "\r\"'")
+    ocr_device=${OCR_DEVICE:-${file_ocr_device:-cpu}}
+    if [ "$ocr_device" = cuda ]; then
+      if [ "$gpu_enabled" != true ]; then
+        echo 'OCR_DEVICE=cuda requires GPU_ENABLED=true.' >&2
+        exit 2
+      fi
+      set -- -f docker/compose.ocr-cuda.yaml "$@"
+    fi
+    case "$pdf_parser" in
+      pdfium)
+        set -- -f docker/compose.ocr-worker.yaml "$@"
+        ;;
+      docling)
+        if [ "$ocr_device" != cpu ]; then
+          echo 'The structure candidate currently requires OCR_DEVICE=cpu.' >&2
+          exit 2
+        fi
+        set -- -f docker/compose.ocr-worker.yaml -f docker/compose.structure.yaml "$@"
+        ;;
+      *)
+        echo 'PDF_PARSER must be pdfium or docling.' >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  false)
+    ;;
+  *)
+    echo 'OCR_ENABLED must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
+exec docker compose --project-directory "$PWD" --env-file "$env_file" \
+  --project-name "$project" -f docker/compose.yaml "$@"

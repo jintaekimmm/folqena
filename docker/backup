@@ -1,0 +1,154 @@
+#!/bin/sh
+# 선택한 환경의 데이터를 한 디렉터리에 백업한다: PostgreSQL 앱 DB·Gateway DB(pg_dump custom 형식),
+# Garage 메타데이터·데이터 볼륨, OpenSearch 데이터 볼륨(tar.gz), env 파일, LOCAL이면 .runtime/local 인증서.
+#
+# 일관성을 위해 백업 동안 api·worker·gateway·garage·opensearch를 멈추고(수 분간 서비스 중단), 끝나면
+# 원래 실행 중이던 서비스만 다시 시작한다. 실패해도 멈춘 서비스는 다시 시작한다.
+# 출력: <BACKUP_DIR 또는 ./backups>/<환경>-<UTC 시각>/ 아래 파일과 manifest.txt(파일별 SHA-256·schema
+# revision). 디렉터리 권한은 0700, 파일은 0600이다. env 파일에 비밀이 있으므로 백업은 별도 장치에 둔다.
+# 기존 백업을 지우거나 덮어쓰지 않는다. 실패하면 종료 코드 1로 끝나며 만들던 디렉터리는 남겨 둔다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  LOCAL) env_file=.env.local; project=folqena-local ;;
+  DEVELOPMENT) env_file=.env.dev; project=folqena-development ;;
+  PRODUCTION) env_file=.env; project=folqena-production ;;
+  *)
+    echo 'Usage: docker/backup LOCAL|DEVELOPMENT|PRODUCTION' >&2
+    exit 2
+    ;;
+esac
+environment=$1
+# tar·pg 도구가 있는 고정 이미지(이미 PostgreSQL에 쓰는 이미지)로 볼륨을 읽는다.
+helper_image=postgres:17.12-bookworm
+stopped_services=""
+
+# 파일 하나의 SHA-256 16진 값을 출력한다. Linux는 sha256sum, macOS는 shasum을 쓴다. 인자: 파일 경로.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  else
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  fi
+}
+
+# 선택한 env 파일에서 마지막으로 지정한 값을 따옴표 없이 읽는다. 인자: 변수 이름, 기본값.
+env_value() {
+  value=$(sed -n "s/^$1=//p" "$env_file" | tail -n 1 | tr -d "\r\"'")
+  printf '%s' "${value:-$2}"
+}
+
+# 실행 중인 서비스 중 백업 동안 멈출 서비스를 고른다. 출력: 공백으로 구분한 서비스 이름.
+running_services() {
+  running=$(docker/compose "$environment" --profile gateway ps --status running --services 2>/dev/null || true)
+  for service in api worker gateway garage opensearch; do
+    if printf '%s\n' "$running" | grep -qx "$service"; then
+      printf '%s ' "$service"
+    fi
+  done
+}
+
+# 멈춘 서비스를 다시 시작한다. 정상·실패 종료 모두에서 한 번 실행한다.
+restart_services() {
+  if [ -n "$stopped_services" ]; then
+    echo "restarting: $stopped_services"
+    # shellcheck disable=SC2086
+    docker/compose "$environment" --profile gateway up -d --wait $stopped_services
+    stopped_services=""
+  fi
+}
+
+# 종료 시 서비스를 되살리고 실패면 위치를 알려 준다.
+on_exit() {
+  status=$?
+  restart_services || status=1
+  if [ "$status" -ne 0 ]; then
+    echo "backup failed (exit $status); partial files are in $target" >&2
+  fi
+  exit "$status"
+}
+
+# PostgreSQL에서 SQL 한 줄을 실행해 결과만 출력한다. 인자: SQL.
+query() {
+  docker/compose "$environment" exec -T postgres \
+    sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$0"' "$1"
+}
+
+# 데이터베이스 하나를 custom 형식으로 덤프한다. 인자: DB 이름, 출력 파일 이름.
+dump_database() {
+  docker/compose "$environment" exec -T postgres \
+    sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom --no-password "$0"' "$1" > "$target/$2"
+  echo "dumped database to $2"
+}
+
+# Docker 볼륨 하나를 읽기 전용으로 붙여 tar.gz로 보관한다. 인자: compose 볼륨 이름.
+archive_volume() {
+  docker run --rm --network none \
+    --mount "type=volume,src=${project}_$1,dst=/source,readonly" \
+    --mount "type=bind,src=$target,dst=/backup" \
+    "$helper_image" sh -c 'tar -C /source -czf "/backup/$0.tar.gz" . && chown "$1" "/backup/$0.tar.gz" && chmod 600 "/backup/$0.tar.gz"' \
+    "$1" "$(id -u):$(id -g)"
+  echo "archived volume $1"
+}
+
+if [ ! -f "$env_file" ]; then
+  echo "Missing selected environment file: $env_file" >&2
+  exit 2
+fi
+
+timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+base=${BACKUP_DIR:-backups}
+target="$base/$(printf '%s' "$environment" | tr 'A-Z' 'a-z')-$timestamp"
+umask 077
+mkdir -p "$base"
+mkdir "$target"
+# 볼륨 보관 컨테이너의 bind mount에 쓰도록 절대 경로로 바꾼다.
+target=$(cd "$target" && pwd)
+trap on_exit EXIT
+
+revision=$(query "SELECT version_num FROM alembic_version")
+
+stopped_services=$(running_services)
+if [ -n "$stopped_services" ]; then
+  echo "stopping for a consistent backup: $stopped_services"
+  # shellcheck disable=SC2086
+  docker/compose "$environment" --profile gateway stop $stopped_services
+fi
+
+dump_database "$(env_value DB_NAME folqena)" postgres-app.dump
+# 검색 전용 배포는 env에 Gateway DB 이름만 있고 DB가 없을 수 있다. 실제로 있을 때만 덤프한다.
+gateway_database=$(env_value GATEWAY_DB_NAME "")
+if [ -n "$gateway_database" ] && [ "$(query "SELECT count(*) FROM pg_database WHERE datname = '$gateway_database'")" = 1 ]; then
+  dump_database "$gateway_database" postgres-gateway.dump
+else
+  gateway_database=""
+fi
+
+for volume in garage_meta garage_data opensearch_data; do
+  if docker volume inspect "${project}_$volume" >/dev/null 2>&1; then
+    archive_volume "$volume"
+  fi
+done
+
+restart_services
+
+cp "$env_file" "$target/env"
+chmod 600 "$target/env"
+if [ "$environment" = LOCAL ] && [ -d .runtime/local ]; then
+  tar -C .runtime -czf "$target/runtime-local.tar.gz" local
+  chmod 600 "$target/runtime-local.tar.gz"
+fi
+
+{
+  echo "environment=$environment"
+  echo "created_at=$timestamp"
+  echo "schema_revision=$revision"
+  echo "gateway_database=$gateway_database"
+  (cd "$target" && find . -type f ! -name manifest.txt | sort | while read -r file; do
+    echo "sha256 $(sha256_of "$file") ${file#./}"
+  done)
+} > "$target/manifest.txt"
+
+echo "backup complete: $target"
+echo "Copy this directory to a separate device. It contains secrets (env file)."

@@ -1,0 +1,20 @@
+# 문서 전용 테스트 스택에서 실제 OCR worker만 현재 아키텍처로 교체한다.
+services:
+  worker-test:
+    image: folqena-documents-ocr-runtime:3.10.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: ocr-runtime}
+    environment:
+      OCR_ENABLED: 'true'
+      HF_HUB_OFFLINE: '1'
+      XDG_CACHE_HOME: /tmp/cache
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    volumes: [./.runtime/rapidocr-models:/models:ro]
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 256
+    tmpfs: [/tmp:size=512m]
+  checks:
+    environment:
+      TEST_DOCUMENT_OCR: '1'
+    command: [/app/.venv/bin/pytest, tests/integration/test_document_ocr.py, -x]

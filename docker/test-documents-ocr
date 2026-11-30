@@ -1,0 +1,26 @@
+#!/bin/sh
+# 준비된 모델과 RapidOCR worker로 별도 DB/Garage의 실제 PDF OCR를 검사한다.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-documents-ocr' >&2
+  exit 2
+fi
+
+export DOCUMENT_OCR_TEST=true
+export BROWSER_TEST=false
+docker/tools python docker/prepare-documents.py TEST
+trap 'docker/documents-test-compose stop' EXIT INT TERM
+
+docker/documents-test-compose stop worker-test
+docker/documents-test-compose build api-test worker-test checks
+docker/documents-test-compose up -d --wait postgres-test
+docker/documents-test-compose up -d garage-test
+docker/documents-test-compose run --rm garage-test-init
+docker/documents-test-compose up -d --wait garage-test
+docker/documents-test-compose run --rm migrate
+docker/documents-test-compose run --rm migrate
+docker/documents-test-compose run --no-deps --rm checks /app/.venv/bin/pytest tests/integration/test_document_queue.py
+docker/documents-test-compose up -d --wait api-test worker-test
+docker/documents-test-compose run --no-deps --rm checks

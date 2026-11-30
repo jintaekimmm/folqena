@@ -1,0 +1,12 @@
+#!/bin/sh
+# 명시적으로 준비한 모델만 사용해 네트워크 없는 현재 아키텍처의 RapidOCR 검사를 실행한다.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-ocr (prepare models explicitly first)' >&2
+  exit 2
+fi
+
+docker compose --project-directory "$PWD" -f docker/compose.ocr.yaml build ocr-check
+docker compose --project-directory "$PWD" -f docker/compose.ocr.yaml run --rm ocr-check

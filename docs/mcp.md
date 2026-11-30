@@ -1,0 +1,24 @@
+# MCP 서버
+
+Model Context Protocol(MCP)을 지원하는 AI 도구(Claude Desktop, Claude Code, Cursor 등)가 프로젝트 문서를 검색하고 읽을 수 있게 한다. 도구는 모두 읽기 전용이다.
+
+## 연결
+
+1. 프로젝트 관리자가 프로젝트 설정 화면의 **API 키**에서 키를 만든다. `viewer` 권한이면 충분하다.
+2. MCP 클라이언트에 서버 주소 `https://<서버>/mcp`와 `Authorization: Bearer fq_…` 헤더를 등록한다. Claude Code는 다음과 같다.
+
+   ```sh
+   claude mcp add --transport http folqena https://folqena.internal/mcp --header "Authorization: Bearer fq_..."
+   ```
+
+키로는 그 키를 만든 프로젝트만 볼 수 있다. 키를 폐기하면 바로 접속할 수 없다.
+
+## 도구
+
+| 도구 | 입력 | 결과 |
+| --- | --- | --- |
+| `search_documents` | `query`, `size`(1~20, 기본 8), `mode`(`hybrid` 기본·`keyword`·`vector`) | 파일 이름, 쪽, 제목 경로, 문단, 문서 ID |
+| `list_documents` | `filename`(이 글자가 든 파일만), `limit`, `offset` | 최근 올린 순 문서 목록과 처리 상태 |
+| `read_document` | `document_id`, `start`, `max_blocks`, `page`(이 쪽만) | 문서의 문단·표를 순서대로, 다음에 읽을 위치 `next_start` |
+
+서버는 Streamable HTTP의 JSON 응답 방식(`POST /mcp`)으로 동작한다.

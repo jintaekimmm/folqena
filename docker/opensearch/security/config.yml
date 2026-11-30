@@ -1,0 +1,21 @@
+# 신뢰한 CA의 클라이언트 인증서 CN으로 사용자를 식별한다. 익명 접근은 거부한다.
+_meta:
+  type: config
+  config_version: 2
+config:
+  dynamic:
+    http:
+      anonymous_auth_enabled: false
+    authc:
+      client_certificate:
+        http_enabled: true
+        transport_enabled: false
+        order: 0
+        http_authenticator:
+          type: clientcert
+          challenge: false
+          config:
+            username_attribute: cn
+        authentication_backend:
+          type: noop
+    authz: {}

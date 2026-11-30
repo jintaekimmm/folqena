@@ -1,0 +1,486 @@
+"""
+로그인 사용자·프로젝트별 API·Garage·PostgreSQL·실제 worker로 DOCX·PPTX·XLSX 업로드/파싱/취소/격리를
+검사한다.
+"""
+
+import asyncio
+import hashlib
+import os
+from contextlib import AbstractAsyncContextManager
+from io import BytesIO
+from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import httpx
+import pytest
+
+from tests.fixtures.accounts import project_client
+from tests.fixtures.documents import make_docx
+from tests.fixtures.office import make_pptx, make_xlsx
+from tests.fixtures.pdf import make_pdf
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.environ.get("TEST_DOCUMENTS") != "1", reason="isolated document stack required"
+    ),
+]
+
+
+def client(role: str = "admin") -> AbstractAsyncContextManager[httpx.AsyncClient]:
+    """
+    새 프로젝트와 그 역할을 가진 새 사용자로 로그인한 클라이언트를 연다.
+    부를 때마다 다른 프로젝트다. 기준 주소가 `/api/projects/{id}`라 `/documents`처럼 부른다.
+
+    :param role: 사용자 역할(기본 admin: 삭제·복원까지 검사).
+    :return: async with로 여는 클라이언트 컨텍스트.
+    """
+
+    return project_client(role)
+
+
+async def wait_finished(
+    api: httpx.AsyncClient, document_id: str, attempts: int = 60
+) -> dict[str, object]:
+    """
+    제한된 시간 동안 작업을 조회하고 종료 상태를 반환한다.
+
+    :param api: 인증된 테스트 HTTP 클라이언트.
+    :param document_id: 업로드한 문서 ID.
+    :param attempts: 0.5초 간격으로 확인할 최대 횟수.
+    :return: 성공/실패/취소 응답.
+    """
+
+    for _ in range(attempts):
+        response = await api.get(f"/documents/{document_id}")
+        assert response.status_code == 200
+        body = response.json()
+
+        if body["status"] in ("succeeded", "needs_review", "failed", "cancelled"):
+            assert isinstance(body, dict)
+            return body
+
+        await asyncio.sleep(0.5)
+
+    raise AssertionError("DOCUMENT_PROCESSING_TIMEOUT")
+
+
+@pytest.mark.asyncio
+async def test_real_upload_parse_original_and_result() -> None:
+    """
+    HTTP 202 뒤 실제 worker의 텍스트/표 파싱과 원본 checksum·구조화 출처를 확인한다.
+
+    :return: 없음.
+    """
+
+    content = make_docx()
+
+    async with client() as api:
+        response = await api.post(
+            "/documents",
+            params={"filename": "한영 합성.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=content,
+        )
+        assert response.status_code == 202
+        document = response.json()
+        assert document["job_id"] != document["id"]
+        finished = await wait_finished(api, document["id"])
+        assert finished["status"] == "succeeded", finished["error_code"]
+        assert finished["attempts"] == 1
+        original = await api.get(f"/documents/{document['id']}/original")
+        assert original.status_code == 200
+        assert hashlib.sha256(original.content).hexdigest() == document["checksum"]
+        result = await api.get(f"/documents/{document['id']}/result")
+        assert result.status_code == 200
+        parsed = result.json()
+        assert parsed["checksum"] == document["checksum"]
+        assert parsed["parser"]["version"] == "2.150.1"
+        assert any(
+            cell["text"] == "0" for cell in parsed["document"]["tables"][0]["data"]["table_cells"]
+        )
+        unsupported_preview = await api.get(f"/documents/{document['id']}/pages/1/preview")
+        assert unsupported_preview.status_code == 415
+        status = await api.get(f"/jobs/{document['job_id']}")
+        assert status.json()["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_real_pptx_and_xlsx_upload_parse_with_slide_and_sheet_sources() -> None:
+    """
+    실제 worker가 PPTX(슬라이드 출처, 통과)와 XLSX(시트 출처, 캐시 값 없는 수식으로 검토 필요)를
+    변환하고, 매크로 항목이 든 XLSX는 업로드 단계에서 415로 거부하는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with client() as api:
+        uploaded: dict[str, dict[str, object]] = {}
+        for filename, content in (("분기.pptx", make_pptx()), ("예산.xlsx", make_xlsx())):
+            response = await api.post(
+                "/documents",
+                params={"filename": filename},
+                headers={"Idempotency-Key": str(uuid4())},
+                content=content,
+            )
+            assert response.status_code == 202, response.text
+            uploaded[filename] = response.json()
+
+        deck = await wait_finished(api, str(uploaded["분기.pptx"]["id"]))
+        assert deck["status"] == "succeeded", deck["error_code"]
+        deck_result = (await api.get(f"/documents/{deck['id']}/result")).json()
+        assert deck_result["office"] == {"format": "pptx", "slides": 2}
+        assert {table["prov"][0]["page_no"] for table in deck_result["document"]["tables"]} == {2}
+
+        budget = await wait_finished(api, str(uploaded["예산.xlsx"]["id"]))
+        assert budget["status"] == "needs_review"
+        assert budget["error_code"] == "OFFICE_REVIEW_REQUIRED"
+        budget_result = (await api.get(f"/documents/{budget['id']}/result")).json()
+        issue_codes = [issue["code"] for issue in budget_result["quality"]["issues"]]
+        assert issue_codes == ["XLSX_FORMULA_CACHED_VALUE_MISSING"]
+        assert [sheet["name"] for sheet in budget_result["office"]["sheets"]] == ["예산", "Notes"]
+
+        macro = make_xlsx_with_macro()
+        rejected = await api.post(
+            "/documents",
+            params={"filename": "macro.xlsx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=macro,
+        )
+        assert rejected.status_code == 415
+        assert rejected.json()["detail"]["code"] == "XLSX_FEATURE_NOT_SUPPORTED"
+
+
+def make_xlsx_with_macro() -> bytes:
+    """
+    합성 XLSX에 매크로 항목(xl/vbaProject.bin)을 더한 파일을 만든다.
+
+    :return: 매크로 항목이 든 XLSX bytes.
+    """
+
+    output = BytesIO()
+    with ZipFile(BytesIO(make_xlsx())) as source, ZipFile(output, "w", ZIP_DEFLATED) as target:
+        for entry in source.infolist():
+            target.writestr(entry, source.read(entry))
+
+        target.writestr("xl/vbaProject.bin", b"synthetic")
+
+    return output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_reprocess_keeps_same_document_and_reports_same_file() -> None:
+    """
+    다시 처리가 새 문서를 만들지 않고 같은 문서를 다시 대기·완료시키는지, 진행 중 재요청은 바꾸지
+    않는지, 다른 프로젝트는 404인지, 같은 파일 업로드 시 기존 문서를 알리는지 확인한다.
+
+    :return: 없음.
+    """
+
+    content = make_docx()
+
+    async with client() as api, client() as other:
+        response = await api.post(
+            "/documents",
+            params={"filename": "reprocess.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=content,
+        )
+        assert response.status_code == 202
+        document = response.json()
+        assert (await wait_finished(api, document["id"]))["status"] == "succeeded"
+        listed_before = (await api.get("/documents")).json()["total"]
+
+        assert (await other.post(f"/documents/{document['id']}/reprocess")).status_code == 404
+        reprocessed = await api.post(f"/documents/{document['id']}/reprocess")
+        assert reprocessed.status_code == 202
+        assert reprocessed.json()["id"] == document["id"]
+        assert reprocessed.json()["status"] in ("queued", "running")
+        again = await api.post(f"/documents/{document['id']}/reprocess")
+        assert again.status_code == 202 and again.json()["status"] in ("queued", "running")
+        finished = await wait_finished(api, document["id"])
+        assert finished["status"] == "succeeded" and finished["attempts"] == 1
+        assert (await api.get("/documents")).json()["total"] == listed_before
+
+        same_file = await api.post(
+            "/documents",
+            params={"filename": "reprocess-copy.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=content,
+        )
+        assert same_file.status_code == 202
+        assert document["id"] in same_file.json()["same_file_document_ids"]
+        await wait_finished(api, same_file.json()["id"])
+
+
+@pytest.mark.asyncio
+async def test_delete_hides_document_and_restore_brings_it_back() -> None:
+    """
+    삭제가 원본을 보존한 채 목록·조회·재처리에서 문서를 숨기고 검색 데이터 선택을 기록하는지,
+    다른 프로젝트는 삭제·복원하지 못하는지, 복원하면 다시 나타나는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with client() as api, client() as other:
+        response = await api.post(
+            "/documents",
+            params={"filename": "delete.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=make_docx(),
+        )
+        document = response.json()
+        assert (await wait_finished(api, document["id"]))["status"] == "succeeded"
+        url = f"/documents/{document['id']}"
+
+        assert (await api.delete(url)).status_code == 422
+        assert (await other.delete(url, params={"remove_search_data": "true"})).status_code == 404
+        deleted = await api.delete(url, params={"remove_search_data": "false"})
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted_at"] is not None
+        assert deleted.json()["search_data_removed"] is False
+        again = await api.delete(url, params={"remove_search_data": "true"})
+        assert again.json()["search_data_removed"] is False
+
+        active_ids = [item["id"] for item in (await api.get("/documents")).json()["items"]]
+        deleted_ids = [
+            item["id"]
+            for item in (await api.get("/documents", params={"deleted": "true"})).json()["items"]
+        ]
+        assert document["id"] not in active_ids and document["id"] in deleted_ids
+        assert (await api.get(f"{url}/original")).status_code == 404
+        assert (await api.post(f"{url}/reprocess")).status_code == 404
+        assert (await api.get(url)).json()["deleted_at"] is not None
+
+        assert (await other.post(f"{url}/restore")).status_code == 404
+        restored = await api.post(f"{url}/restore")
+        assert restored.status_code == 200
+        assert restored.json()["deleted_at"] is None
+        assert restored.json()["status"] == "succeeded"
+        assert (await api.get(f"{url}/original")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_idempotency_and_project_isolation() -> None:
+    """
+    동시 중복 업로드를 한 문서로 처리하고 다른 프로젝트의 조회·원본·결과·취소를 모두 차단한다.
+
+    :return: 없음.
+    """
+
+    content = make_docx()
+    key = str(uuid4())
+
+    async with client() as api, client() as other:
+        first, repeated = await asyncio.gather(
+            *[
+                api.post(
+                    "/documents",
+                    params={"filename": "idempotent.docx"},
+                    headers={"Idempotency-Key": key},
+                    content=content,
+                )
+                for _ in range(2)
+            ]
+        )
+        assert first.status_code == repeated.status_code == 202
+        document = first.json()
+        assert repeated.json()["id"] == document["id"]
+        conflict = await api.post(
+            "/documents",
+            params={"filename": "different.docx"},
+            headers={"Idempotency-Key": key},
+            content=content,
+        )
+        assert conflict.status_code == 409
+
+        for suffix in ("", "/original", "/result"):
+            assert (await other.get(f"/documents/{document['id']}{suffix}")).status_code == 404
+
+        assert (await other.post(f"/jobs/{document['job_id']}/cancel")).status_code == 404
+        second = await other.post(
+            "/documents",
+            params={"filename": "idempotent.docx"},
+            headers={"Idempotency-Key": key},
+            content=content,
+        )
+        assert second.status_code == 202 and second.json()["id"] != document["id"]
+        assert (await wait_finished(api, document["id"]))["status"] == "succeeded"
+        assert (await wait_finished(other, second.json()["id"]))["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_rejects_unauthorized_unsupported_and_oversized_uploads() -> None:
+    """
+    인증 실패·실제 형식 위장·크기 초과를 저장 전에 거부한다.
+
+    :return: 없음.
+    """
+
+    async with client() as api:
+        async with httpx.AsyncClient(base_url=api.base_url, trust_env=False) as anonymous:
+            assert (await anonymous.get("/documents")).status_code == 401
+
+        invalid = await api.post(
+            "/documents",
+            params={"filename": "fake.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=b"not a ZIP",
+        )
+        assert invalid.status_code == 415
+        too_large = await api.post(
+            "/documents",
+            params={"filename": "large.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=b"a" * (5 * 1024 * 1024 + 1),
+        )
+        assert too_large.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_cannot_publish_late_result() -> None:
+    """
+    실제 실행 중 작업을 취소하고 자식 프로세스 정리 이후에도 결과가 공개되지 않는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with client() as api:
+        response = await api.post(
+            "/documents",
+            params={"filename": "cancel.docx"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=make_docx(200),
+        )
+        assert response.status_code == 202
+        document = response.json()
+        running = False
+
+        for _ in range(100):
+            state = (await api.get(f"/jobs/{document['job_id']}")).json()
+
+            if state["status"] == "running":
+                running = True
+                break
+
+            await asyncio.sleep(0.1)
+
+        assert running
+        cancelled = await api.post(f"/jobs/{document['job_id']}/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        await asyncio.sleep(3)
+        assert (await api.get(f"/jobs/{document['job_id']}")).json()["status"] == "cancelled"
+        assert (await api.get(f"/documents/{document['id']}/result")).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image", [False, True])
+async def test_pdf_page_sources_or_explicit_ocr_failure(image: bool) -> None:
+    """
+    PDF 원본 왕복과 실제 worker의 한영 페이지 출처 또는 OCR 필요 실패를 확인한다.
+
+    :param image: 이미지 포함이면 완료 대신 OCR 필요 실패를 기대한다.
+    :return: 없음.
+    """
+
+    content = make_pdf(image=image)
+
+    async with client() as api:
+        uploaded = await api.post(
+            "/documents",
+            params={"filename": "synthetic.pdf"},
+            headers={"Idempotency-Key": str(uuid4())},
+            content=content,
+        )
+        assert uploaded.status_code == 202
+        document = uploaded.json()
+        finished = await wait_finished(api, document["id"])
+        original = await api.get(f"/documents/{document['id']}/original")
+        assert original.content == content
+        assert original.headers["Content-Disposition"].endswith('.pdf"')
+        result = await api.get(f"/documents/{document['id']}/result")
+
+        if image:
+            assert finished["status"] == "failed"
+            assert finished["error_code"] == "PDF_OCR_REQUIRED"
+            assert finished["attempts"] == 1
+            assert result.status_code == 409
+            assert (
+                await api.get(f"/documents/{document['id']}/pages/1/preview")
+            ).status_code == 409
+        else:
+            assert finished["status"] == "succeeded", finished["error_code"]
+            assert result.status_code == 200
+            parsed = result.json()
+            assert parsed["checksum"] == hashlib.sha256(content).hexdigest()
+            assert parsed["parser"]["name"] == "pypdfium2"
+            preview = await api.get(f"/documents/{document['id']}/pages/1/preview")
+            assert preview.status_code == 200
+            assert preview.content.startswith(b"\x89PNG\r\n\x1a\n")
+            assert preview.headers["Cache-Control"] == "no-store"
+            assert (
+                await api.get(f"/documents/{document['id']}/pages/0/preview")
+            ).status_code == 422
+            assert (
+                await api.get(f"/documents/{document['id']}/pages/3/preview")
+            ).status_code == 422
+
+            async with client() as other:
+                assert (
+                    await other.get(f"/documents/{document['id']}/pages/1/preview")
+                ).status_code == 404
+
+            assert [item["prov"][0]["page_no"] for item in parsed["document"]["texts"]] == [1, 2]
+            assert "한글 문서" in parsed["document"]["texts"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_document_list_pages_searches_and_counts() -> None:
+    """
+    문서 목록이 offset·limit으로 쪽을 나누고, 파일 이름 검색이 LIKE 특수 문자(%)를 글자 그대로
+    찾으며, 상태 묶음 거르기와 상태별 수(counts)가 검색과 상관없이 전체를 세는지 확인한다.
+
+    :return: 없음.
+    """
+
+    names = ["page-a.docx", "page-b.docx", "rate 100%.docx"]
+    async with client() as api:
+        ids: list[str] = []
+        for index, name in enumerate(names):
+            response = await api.post(
+                "/documents",
+                params={"filename": name},
+                headers={"Idempotency-Key": str(uuid4())},
+                content=make_docx(index + 1),
+            )
+            assert response.status_code == 202
+            ids.append(response.json()["id"])
+
+        for document_id in ids:
+            assert (await wait_finished(api, document_id))["status"] == "succeeded"
+
+        first = (await api.get("/documents", params={"limit": 2})).json()
+        assert (first["total"], first["offset"], first["limit"], len(first["items"])) == (
+            3,
+            0,
+            2,
+            2,
+        )
+        second = (await api.get("/documents", params={"limit": 2, "offset": 2})).json()
+        assert len(second["items"]) == 1
+        listed = {item["id"] for item in first["items"] + second["items"]}
+        assert listed == set(ids)
+
+        percent = (await api.get("/documents", params={"q": "100%"})).json()
+        assert [item["filename"] for item in percent["items"]] == ["rate 100%.docx"]
+        wildcard = (await api.get("/documents", params={"q": "%"})).json()
+        assert wildcard["total"] == 1
+
+        done = (await api.get("/documents", params={"state": "done", "q": "page-"})).json()
+        assert done["total"] == 2
+        assert done["counts"] == {"total": 3, "done": 3, "processing": 0, "problem": 0}
+        problem = (await api.get("/documents", params={"state": "problem"})).json()
+        assert problem["total"] == 0
+
+        assert (await api.get("/documents", params={"limit": 101})).status_code == 422
+        assert (await api.get("/documents", params={"state": "other"})).status_code == 422

@@ -1,0 +1,20 @@
+# OCR는 실제 처리 worker의 subprocess에서만 실행하며 현재 아키텍처·오프라인 모델을 강제한다.
+services:
+  worker:
+    image: folqena-ocr-worker:3.10.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: ocr-runtime}
+    environment:
+      OCR_ENABLED: 'true'
+      OCR_DEVICE: ${OCR_DEVICE:-cpu}
+      OCR_MAX_SIDE: ${OCR_MAX_SIDE:-3072}
+      OCR_MODELS_PATH: /models
+      HF_HUB_OFFLINE: '1'
+      XDG_CACHE_HOME: /tmp/cache
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    volumes:
+      - ./.runtime/rapidocr-models:/models:ro
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
+    cpus: ${WORKER_CPUS:-2.0}
+    pids_limit: 256
+    tmpfs: [/tmp:size=512m]

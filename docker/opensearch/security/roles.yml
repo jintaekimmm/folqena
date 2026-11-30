@@ -1,0 +1,27 @@
+# 애플리케이션 인증서는 folqena-* 인덱스만 관리하고 노드 인증서는 상태만 조회한다.
+_meta:
+  type: roles
+  config_version: 2
+folqena_index:
+  cluster_permissions:
+    - cluster:monitor/*
+    # 단일 색인 요청도 내부 bulk coordinator를 사용하므로 이 권한이 필요하다.
+    - indices:data/write/bulk
+    # 색인 pipeline의 임베딩 생성과 neural 검색이 모델 조회·추론을 사용자 권한으로 실행한다.
+    # 모델 등록·배포·삭제 권한은 주지 않는다(관리자 인증서의 배포 단계에서만 한다).
+    - cluster:admin/opensearch/ml/models/get
+    - cluster:admin/opensearch/ml/predict
+    # 다시 파싱한 문서의 이전 chunk를 지우는 delete_by_query가 내부 scroll을 쓴다.
+    # 보안 플러그인은 scroll·scroll 정리를 클러스터 수준 동작으로 검사한다.
+    - indices:data/read/scroll
+    - indices:data/read/scroll/clear
+  index_permissions:
+    - index_patterns:
+        - folqena-*
+      allowed_actions:
+        - indices:data/read/*
+        - indices:data/write/*
+        - indices:admin/*
+folqena_monitor:
+  cluster_permissions:
+    - cluster:monitor/*

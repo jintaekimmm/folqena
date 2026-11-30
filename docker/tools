@@ -1,0 +1,23 @@
+#!/bin/sh
+# Linux Python 도구로 현재 소스·준비 스크립트를 실행한다. host 가상환경은 사용하지 않는다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  python|ruff|mypy|pytest)
+    tool=$1
+    shift
+    ;;
+  *)
+    echo 'Usage: docker/tools python|ruff|mypy|pytest <arguments>' >&2
+    exit 2
+    ;;
+esac
+
+exec docker run --rm -i --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD,dst=/workspace" \
+  --mount "type=bind,src=$PWD/src,dst=/app/src,readonly" \
+  --workdir /workspace --read-only --tmpfs /tmp:exec,size=256m,mode=1777 \
+  -e PYTHONDONTWRITEBYTECODE=1 -e RUFF_NO_CACHE=true -e MYPY_CACHE_DIR=/tmp/mypy \
+  -e 'PYTEST_ADDOPTS=-p no:cacheprovider' \
+  --entrypoint "/app/.venv/bin/$tool" folqena-tools:0.1.0 "$@"

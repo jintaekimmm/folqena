@@ -1,0 +1,65 @@
+"""
+문서 원본·프로젝트·멱등성 키와 단일 파싱 작업의 lease/시도/결과 위치를 저장한다.
+"""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from domain.models.base import Base
+
+
+class Document(Base):
+    """
+    한 원본 업로드와 비동기 파싱 작업의 상태를 보관한다. 본문은 Garage에만 저장한다.
+    """
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_status", "status", "next_attempt_at"),
+        Index("ix_documents_project_checksum", "project_id", "checksum"),
+        UniqueConstraint("project_id", "idempotency_key", name="uq_documents_project_idempotency"),
+        CheckConstraint(
+            "status IN ('uploading','queued','running','succeeded',"
+            "'needs_review','failed','cancelled')"
+        ),
+        CheckConstraint("attempts >= 0 AND attempts <= 3"),
+        CheckConstraint(
+            "(deleted_at IS NULL) = (search_data_removed IS NULL)",
+            name="documents_deletion_check",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    job_id: Mapped[UUID] = mapped_column(unique=True)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    idempotency_key: Mapped[UUID]
+    filename: Mapped[str] = mapped_column(String(255))
+    checksum: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    object_key: Mapped[str] = mapped_column(String(512))
+    status: Mapped[str] = mapped_column(String(16))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    claim_token: Mapped[UUID | None]
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    result_key: Mapped[str | None] = mapped_column(String(512))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # 삭제 시각. 값이 있으면 목록·조회·검색에서 빠진다. 원본과 파싱 결과는 Garage에 보존한다.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 삭제할 때 사용자가 고른 검색 데이터 처리. True면 chunk를 지우고, False면 삭제 표시만 한다.
+    search_data_removed: Mapped[bool | None] = mapped_column(Boolean)

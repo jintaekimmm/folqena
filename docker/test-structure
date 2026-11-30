@@ -1,0 +1,15 @@
+#!/bin/sh
+# 구조 분석(Docling·OpenCV) 의존성이 있는 structure-checks 이미지에서 네트워크 없이 단위 검사 전체를 실행한다.
+# 기본 검사 이미지(checks)에는 OpenCV가 없어 건너뛰는 검사(표 선·복원 순서·기하 등)도 여기서 실행한다.
+# 모델·DB·원본은 쓰지 않으며, 실패하면 pytest 종료 코드로 끝난다.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: docker/test-structure' >&2
+  exit 2
+fi
+
+docker build -f docker/Dockerfile --target structure-checks -t folqena-structure-checks:local .
+docker run --rm --network none --read-only --tmpfs /tmp:size=256m,exec -e PYTHONDONTWRITEBYTECODE=1 folqena-structure-checks:local \
+  /app/.venv/bin/pytest -p no:cacheprovider tests/unit -rs

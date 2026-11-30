@@ -1,0 +1,12 @@
+# 정식 레이아웃·표 구조 후보를 선택한 worker만 별도 CPU 이미지와 고정 모델을 사용한다.
+services:
+  worker:
+    image: folqena-structure:3.10.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: structure-runtime}
+    environment:
+      PDF_PARSER: docling
+      STRUCTURE_MODELS_PATH: /structure-models
+    volumes:
+      - ./.runtime/docling-structure/models:/structure-models:ro
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
+    cpus: ${WORKER_CPUS:-2.0}

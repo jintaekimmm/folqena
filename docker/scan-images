@@ -1,0 +1,34 @@
+#!/bin/sh
+# 로컬에 빌드한 Folqena 이미지와 고정 외부 이미지의 알려진 취약점을 Trivy(고정 버전 컨테이너)로 검사한다.
+#
+# 대상: 앱(API), OCR·구조 worker, OpenSearch, Garage, Gateway, nginx, PostgreSQL 이미지 중 로컬에 있는 것.
+# 수정 버전이 나온 HIGH·CRITICAL만 이미지별 개수로 출력하고, 자세한 표는 .runtime/image-scan/<이미지>.txt에
+# 남긴다. 취약점 DB는 Docker 볼륨 folqena-trivy-cache에 받아 다시 쓴다(네트워크 필요). Trivy는 컨테이너
+# root로 실행되므로 캐시를 저장소 폴더에 두면 root 소유 파일이 남아 일반 사용자가 지울 수 없다.
+# 캐시를 지우려면 docker volume rm folqena-trivy-cache. 이미지 내용은 밖으로 보내지 않는다. 검사 자체가 실패하면 종료 코드 1, 취약점이 있어도 검사가 끝나면 0으로 끝난다.
+set -eu
+cd "$(dirname "$0")/.."
+
+trivy_image=aquasec/trivy:0.76.2
+output=.runtime/image-scan
+mkdir -p "$output"
+
+# nginx는 compose가 다이제스트로 받아 태그가 없으므로 다이제스트 참조로 검사한다(compose.yaml과 같은 값).
+images="folqena:0.1.0 folqena-structure:3.10.0 folqena-ocr-worker:3.10.0 folqena-opensearch:3.9.0 folqena-garage:2.5.0 folqena-gateway:1.109.1 nginx@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 postgres:17.12-bookworm"
+
+for image in $images; do
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "skip   $image (not built or pulled)"
+    continue
+  fi
+  report="$output/$(printf '%s' "$image" | tr ':/@' '___').txt"
+  docker run --rm \
+    --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
+    --mount type=volume,src=folqena-trivy-cache,dst=/root/.cache \
+    "$trivy_image" image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+    --format table "$image" > "$report"
+  # Trivy가 대상(OS 패키지·언어 패키지)마다 쓰는 "Total: N (HIGH: h, CRITICAL: c)" 줄을 모두 더한다.
+  totals=$(sed -n 's/^Total: [0-9]* (HIGH: \([0-9]*\), CRITICAL: \([0-9]*\))$/\1 \2/p' "$report" \
+    | awk '{high += $1; critical += $2} END {printf "critical %d, high %d", critical, high}')
+  echo "scan   $image: ${totals} (fixed versions available) -> $report"
+done

@@ -1,0 +1,5 @@
+# Gateway 실행·키 준비 도구만 포함하며 실제 env와 인증서는 복사하지 않는다.
+*
+!Dockerfile
+!start.py
+!provision.py

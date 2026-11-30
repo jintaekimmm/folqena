@@ -1,0 +1,58 @@
+# 개발과 검사
+
+모든 검사는 Docker 안에서 실행한다. 호스트에 Python·Node를 설치할 필요가 없다.
+
+## 저장소 구성
+
+```text
+src/api/        FastAPI 앱: 라우트, 서비스, 인증, DB migration, 관리 명령
+src/worker/     비동기 worker: 파싱, OCR, 청킹, 색인, 정리
+src/domain/     API와 worker가 함께 쓰는 설정·DB 모델·검색 인덱스 정의
+frontend/       React + TypeScript + Tailwind CSS 웹 화면
+docker/         Dockerfile, Compose 파일, 설치·백업·검사 스크립트
+tests/          단위·통합·종단 검사와 합성 fixture
+```
+
+API와 worker는 서로 import하지 않는다. DB schema는 새 Alembic revision으로만 바꾸고, migration은 `migrate` 명령으로 실행한다.
+
+## 기본 검사
+
+```sh
+docker build -f docker/Dockerfile --target checks -t folqena-tools:0.1.0 .
+docker/tools ruff check src tests
+docker/tools ruff format --check src tests
+docker/tools mypy src tests/unit tests/integration tests/e2e
+docker/tools pytest tests/unit
+```
+
+GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 확인한다.
+
+## 격리 환경 검사
+
+아래 명령은 설치된 서비스와 다른 DB·버킷·인덱스로 실행하므로 기존 데이터에 영향을 주지 않는다. 합성 문서만 쓴다. `.env.local`이 있어야 한다(`docker/create-env LOCAL`).
+
+| 명령 | 확인하는 것 |
+| --- | --- |
+| `docker/test-integration` | PostgreSQL·OpenSearch·Garage·API·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
+| `docker/test-documents` | 작업 큐, 업로드와 문서 처리, 계정·프로젝트·대화·API 키 |
+| `docker/test-documents-ocr` | 실제 OCR 모델로 PDF 처리 |
+| `docker/test-ocr` | 네트워크 없이 OCR 인식 |
+| `docker/test-structure` | 구조 분석(레이아웃·표) 의존성이 있는 이미지에서 네트워크 없이 단위 검사 전체(기본 검사에서 건너뛰는 OpenCV 검사 포함) |
+| `docker/test-browser` | 실제 Chromium으로 웹 화면 종단 검사 |
+| `docker/test-gateway` | 호스트의 Ollama와 격리된 Gateway로 응답·스트리밍·사용량 기록 |
+
+## 웹 화면
+
+```sh
+docker run --rm -v "$PWD/frontend":/app -w /app node:22.23.5-bookworm-slim npm ci
+docker run --rm -v "$PWD/frontend":/app -w /app node:22.23.5-bookworm-slim npm run build
+```
+
+배포 이미지를 빌드할 때 화면도 함께 빌드된다.
+
+## 코드 규칙
+
+- Python 3.13, uv, FastAPI + Pydantic v2, SQLAlchemy 2 + Alembic.
+- 외부 입력은 Pydantic 모델로 검증하고 정의 밖 필드는 거부한다.
+- 모듈·함수 설명은 한글 docstring(`:param`·`:return:`·`:raises`)으로 쓴다.
+- 로그와 오류 응답에는 문서 본문·질문·비밀 값을 넣지 않고 고정 오류 코드를 쓴다.

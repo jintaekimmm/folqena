@@ -1,0 +1,110 @@
+[project]
+name = "folqena"
+version = "0.1.0"
+description = "Korean and English document knowledge base"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "botocore==1.44.5",
+    "defusedxml==0.7.1",
+    "docling-slim[convert-core,format-docx,format-pptx,format-xlsx]==2.150.1",
+    "fastapi>=0.163.1",
+    "httpx==0.28.1",
+    "pillow==13.0.0",
+    "pypdfium2==5.15.2",
+    "pydantic-settings>=2.16.3",
+    "sqlalchemy[asyncio]==2.1.9",
+    "tokenizers==0.23.3",
+    "uvicorn>=0.54.0",
+]
+
+[project.entry-points.docling]
+folqena_ocr = "worker.docling_plugin"
+
+[project.optional-dependencies]
+structure = [
+    "docling-slim[standard,format-pdf]==2.150.1",
+    "torch==2.9.1",
+    # PyTorch CPU 저장소의 x86_64 Linux wheel은 +cpu 로컬 버전으로만 올라와 있다(aarch64는 0.24.1).
+    "torchvision==0.24.1+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torchvision==0.24.1; sys_platform != 'linux' or platform_machine != 'x86_64'",
+]
+ocr = [
+    "rapidocr==3.10.0",
+    "onnxruntime==1.32.0",
+]
+ocr-cuda = [
+    "rapidocr==3.10.0",
+    "onnxruntime-gpu[cuda,cudnn]==1.32.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/api", "src/worker", "src/domain"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+include = ["src/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["src", "tests/unit"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+asyncio_mode = "auto"
+addopts = "-ra"
+markers = ["integration: requires isolated Docker infrastructure"]
+
+[dependency-groups]
+dev = [
+    "mypy==1.20.2",
+    "playwright==1.58.0",
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pyyaml>=6.0.3",
+    "ruff>=0.17.3",
+    "boto3>=1.44.5",
+    "boto3-stubs[s3]>=1.44.4",
+    "types-defusedxml>=0.7.0.20260504",
+    "types-openpyxl==3.1.5.20261017",
+]
+
+[[tool.mypy.overrides]]
+# asyncpg는 py.typed/stub 없이 배포되어 라이브러리 내부 분석만 제외한다.
+module = ["cv2", "cv2.*", "asyncpg", "yaml", "pypdfium2", "pypdfium2.*", "rapidocr", "rapidocr.*", "onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+[tool.uv]
+conflicts = [[{ extra = "ocr" }, { extra = "ocr-cuda" }]]
+# 배포 대상(Linux x86_64·aarch64)과 개발 Mac에 설치 가능한 wheel이 lock에 반드시 있어야 한다.
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+# Linux 구조 분석 worker는 CUDA 의존성 없이 CPU wheel만 설치한다.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

@@ -1,0 +1,149 @@
+#!/bin/sh
+# docker/backup으로 만든 디렉터리를 선택한 환경에 복원한다. 현재 DB·Garage·OpenSearch 데이터를 백업 시점으로
+# 바꾸므로 `--confirm-overwrite`가 있어야만 실행한다.
+#
+# 순서: manifest의 파일별 SHA-256 확인 → api·worker·gateway·garage·opensearch 중지 → 앱 DB·Gateway DB를
+# 지우고 다시 만든 뒤 pg_restore → Garage·OpenSearch 볼륨 내용을 비우고 tar.gz 풀기 → migration(백업이
+# 이전 revision이면 올림) → 원래 실행 중이던 서비스 시작 → docker/doctor.
+# env 파일·인증서는 덮어쓰지 않는다(백업의 env는 비교용으로만 쓰고, 다르면 경고만 출력한다).
+# 체크섬이 맞지 않거나 어느 단계든 실패하면 종료 코드 1로 끝난다. 실패하면 서비스를 자동으로 시작하지 않는다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  LOCAL) env_file=.env.local; project=folqena-local ;;
+  DEVELOPMENT) env_file=.env.dev; project=folqena-development ;;
+  PRODUCTION) env_file=.env; project=folqena-production ;;
+  *)
+    echo 'Usage: docker/restore LOCAL|DEVELOPMENT|PRODUCTION <backup directory> --confirm-overwrite' >&2
+    exit 2
+    ;;
+esac
+environment=$1
+source=${2:-}
+if [ -z "$source" ] || [ ! -f "$source/manifest.txt" ] || [ "${3:-}" != --confirm-overwrite ]; then
+  echo 'Usage: docker/restore LOCAL|DEVELOPMENT|PRODUCTION <backup directory> --confirm-overwrite' >&2
+  echo 'This replaces the current database, files, and search index with the backup.' >&2
+  exit 2
+fi
+helper_image=postgres:17.12-bookworm
+# 볼륨 복원 컨테이너의 bind mount에 쓰도록 절대 경로로 바꾼다.
+source=$(cd "$source" && pwd)
+
+# 파일 하나의 SHA-256 16진 값을 출력한다. Linux는 sha256sum, macOS는 shasum을 쓴다. 인자: 파일 경로.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  else
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  fi
+}
+
+# 선택한 env 파일에서 마지막으로 지정한 값을 따옴표 없이 읽는다. 인자: 변수 이름, 기본값.
+env_value() {
+  value=$(sed -n "s/^$1=//p" "$env_file" | tail -n 1 | tr -d "\r\"'")
+  printf '%s' "${value:-$2}"
+}
+
+# manifest의 SHA-256과 실제 파일을 비교한다. 하나라도 다르거나 없으면 실패한다.
+verify_manifest() {
+  grep '^sha256 ' "$source/manifest.txt" | while read -r _ expected file; do
+    actual=$(sha256_of "$source/$file")
+    if [ "$actual" != "$expected" ]; then
+      echo "checksum mismatch: $file" >&2
+      exit 1
+    fi
+  done
+  echo "manifest checksums verified"
+}
+
+# 데이터베이스 하나를 지우고 같은 소유자로 다시 만든 뒤 덤프를 넣는다. 인자: DB 이름, 소유자, 덤프 파일.
+restore_database() {
+  docker/compose "$environment" exec -T postgres sh -c '
+    set -e
+    dropdb -U "$POSTGRES_USER" --if-exists --force "$0"
+    createdb -U "$POSTGRES_USER" --owner "$1" "$0"
+    pg_restore -U "$POSTGRES_USER" --dbname "$0" --no-owner --role "$1" --single-transaction --exit-on-error
+  ' "$1" "$2" < "$source/$3"
+  echo "restored database $1"
+}
+
+# Docker 볼륨 내용을 비우고 백업 tar.gz를 푼다. 인자: compose 볼륨 이름.
+restore_volume() {
+  docker run --rm --network none \
+    --mount "type=volume,src=${project}_$1,dst=/target" \
+    --mount "type=bind,src=$source,dst=/backup,readonly" \
+    "$helper_image" sh -c 'find /target -mindepth 1 -delete && tar -C /target -xzf "/backup/$0.tar.gz"' "$1"
+  echo "restored volume $1"
+}
+
+if [ ! -f "$env_file" ]; then
+  echo "Missing selected environment file: $env_file" >&2
+  exit 2
+fi
+backup_environment=$(sed -n 's/^environment=//p' "$source/manifest.txt")
+if [ "$backup_environment" != "$environment" ]; then
+  echo "warning: backup was taken from $backup_environment, restoring into $environment" >&2
+fi
+if [ -f "$source/env" ] && ! cmp -s "$source/env" "$env_file"; then
+  echo "warning: current $env_file differs from the backed-up env file; secrets for Garage keys must match the restored data" >&2
+fi
+
+verify_manifest
+
+running=$(docker/compose "$environment" --profile gateway ps --status running --services 2>/dev/null || true)
+restart_list=""
+for service in api worker gateway garage opensearch proxy; do
+  if printf '%s\n' "$running" | grep -qx "$service"; then
+    restart_list="$restart_list $service"
+  fi
+done
+
+echo "stopping services"
+docker/compose "$environment" --profile gateway stop api worker gateway garage opensearch
+docker/compose "$environment" up -d --wait postgres
+
+app_database=$(env_value DB_NAME folqena)
+restore_database "$app_database" "$(env_value DB_USERNAME folqena)" postgres-app.dump
+# Gateway 덤프는 대상 서버에 Gateway 계정이 있을 때만 복원한다(검색 전용 서버는 계정이 없다).
+gateway_role=$(env_value GATEWAY_DB_USERNAME "")
+if [ -f "$source/postgres-gateway.dump" ]; then
+  role_exists=$(docker/compose "$environment" exec -T postgres \
+    sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$0"' \
+    "SELECT count(*) FROM pg_roles WHERE rolname = '$gateway_role'")
+  if [ -n "$gateway_role" ] && [ "$role_exists" = 1 ]; then
+    restore_database "$(env_value GATEWAY_DB_NAME "")" "$gateway_role" postgres-gateway.dump
+  else
+    echo "warning: Gateway DB role not found; skipped postgres-gateway.dump (run gateway-db-init first to restore it)" >&2
+  fi
+fi
+
+for volume in garage_meta garage_data opensearch_data; do
+  if [ -f "$source/$volume.tar.gz" ]; then
+    restore_volume "$volume"
+  fi
+done
+
+docker/compose "$environment" run --rm migrate
+
+# LOCAL: 새 서버에서 setup이 만든 첫 관리자 비밀번호 파일은 복원한 계정과 맞지 않는다.
+# 백업에 원래 서버의 파일이 있으면 그것으로 바꾸고, 없으면 맞지 않는 파일을 지운다(내용은 출력하지 않는다).
+if [ "$environment" = LOCAL ]; then
+  password_entry=local/initial-admin-password
+  if [ -f "$source/runtime-local.tar.gz" ] && tar -tzf "$source/runtime-local.tar.gz" "$password_entry" >/dev/null 2>&1; then
+    (umask 077 && tar -xzf "$source/runtime-local.tar.gz" -C .runtime "$password_entry")
+    echo "first administrator password file restored from the backup (.runtime/$password_entry)"
+  elif [ -f ".runtime/$password_entry" ]; then
+    rm -f ".runtime/$password_entry"
+    echo "removed .runtime/$password_entry; it did not match the restored accounts"
+  fi
+fi
+
+if [ -n "$restart_list" ]; then
+  echo "starting:$restart_list"
+  # shellcheck disable=SC2086
+  docker/compose "$environment" --profile gateway up -d --wait $restart_list
+fi
+
+echo "restore complete from $source"
+docker/doctor "$environment"
