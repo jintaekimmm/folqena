@@ -1,6 +1,13 @@
 # syntax=docker/dockerfile:1
+# Debian bookworm(oldstable)의 보안 수정(oldstable-security)은 Python 기반 이미지가 Debian 정기 갱신으로 다시
+# 빌드될 때까지 들어오지 않으므로, Python 기반 단계에서 빌드할 때 apt upgrade로 적용한다.
+# 이 날짜를 바꾸면 해당 계층의 빌드 캐시가 무효화되어 그날 기준 보안 수정을 다시 받는다(월간 스캔 때 갱신).
+ARG DEBIAN_SECURITY_UPDATES=2026-12-06
 FROM ghcr.io/astral-sh/uv:0.7.12 AS uv
 FROM python:3.13.18-slim-bookworm AS toolchain
+ARG DEBIAN_SECURITY_UPDATES
+RUN echo "Debian security updates as of ${DEBIAN_SECURITY_UPDATES}" \
+    && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 
@@ -33,6 +40,9 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.13.18-slim-bookworm AS runtime
+ARG DEBIAN_SECURITY_UPDATES
+RUN echo "Debian security updates as of ${DEBIAN_SECURITY_UPDATES}" \
+    && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
 # 비포함 한글 폰트가 있는 PDF도 페이지 미리보기에서 렌더할 수 있도록 공개 폰트를 고정한다.
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum=20200506-1 \
     && rm -rf /var/lib/apt/lists/*

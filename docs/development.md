@@ -50,6 +50,12 @@ docker run --rm -v "$PWD/frontend":/app -w /app node:22.23.5-bookworm-slim npm r
 
 배포 이미지를 빌드할 때 화면도 함께 빌드된다.
 
+## 이미지 보안 갱신
+
+`docker/scan-images`는 로컬에 있는 Folqena 이미지와 고정한 외부 이미지를 Trivy로 검사하고, 수정 버전이 나온 HIGH·CRITICAL 개수를 이미지별로 출력한다.
+
+Python 기반 이미지(API, OCR·구조 분석 worker, Garage)는 빌드할 때 Debian 보안 수정을 `apt-get upgrade`로 적용한다. 이 계층은 빌드 캐시에 남으므로, 새 보안 수정을 받으려면 `docker/Dockerfile`과 `docker/garage/Dockerfile`의 `DEBIAN_SECURITY_UPDATES` 값(날짜)을 함께 바꾼다. 값이 바뀌면 `docker/setup`이 이미지를 다시 빌드한다.
+
 ## 코드 규칙
 
 - Python 3.13, uv, FastAPI + Pydantic v2, SQLAlchemy 2 + Alembic.
