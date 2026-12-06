@@ -1,6 +1,6 @@
 [project]
 name = "folqena"
-version = "0.1.0"
+version = "0.1.1"
 description = "Korean and English document knowledge base"
 readme = "README.md"
 license = "Apache-2.0"
