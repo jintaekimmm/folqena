@@ -24,6 +24,7 @@ import {
     MagnifyingGlass,
     PaperPlaneRight,
     Plus,
+    Pulse,
     Rows,
     ShieldCheck,
     SignOut,
@@ -209,4 +210,9 @@ export function TrendUpIcon(props: IconProps) {
 // 오른쪽 아래 화살표(감소).
 export function TrendDownIcon(props: IconProps) {
     return draw(ArrowDownRight, props);
+}
+
+// 맥박(시스템 상태).
+export function PulseIcon(props: IconProps) {
+    return draw(Pulse, props);
 }

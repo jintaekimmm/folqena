@@ -8,6 +8,8 @@
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
   로그인·보안(실패 잠금 횟수)을 구역별로 저장하면 저장 응답과 화면 값이 바뀌는지 본다
   (검사 뒤 기본값으로 되돌림).
+- 시스템 상태: 시스템 관리자가 사이드바의 시스템 상태 화면에서 worker·문서 분석·검색 색인·
+  검색 엔진 카드를 보고, 새로 고침이 상태 API를 다시 부르는지 본다.
 - 답변 모델 안내: 답변 기능이 꺼진 스택의 채팅 화면 안내와 닫기(이 탭)·다시 보지 않기(이 브라우저).
 - 채팅: 이 검사 환경에는 검색·답변 모델이 없으므로 대화 API(`…/conversations…`)만 브라우저
   안에서 고정 응답으로 바꾼다(SSE 형식 포함). 서버의 판정·스트리밍 규칙은 단위 검사가 맡고,
@@ -455,6 +457,58 @@ async def test_browser_system_settings_change_document_policy() -> None:
             ):
                 restored = await admin.put(f"/api/admin/system-settings/{section}", json=values)
                 assert restored.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_browser_system_status_shows_cards_and_refreshes() -> None:
+    """
+    시스템 관리자가 사이드바의 시스템 상태 화면에서 네 카드(worker·검색 엔진 디스크·문서 분석·
+    검색 색인)와 worker 정상 표시를 보고, 새로 고침 버튼이 상태 API를 다시 불러 200을 받는지
+    확인한다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await page.goto(f"{WEB}/")
+        await browser_login(page, ADMIN_LOGIN, await ensure_admin())
+
+        async with page.expect_response("**/api/admin/system-status") as loading:
+            await page.get_by_role("link", name="시스템 상태").click()
+
+        assert (await loading.value).status == 200
+
+        for title in ("문서 처리 worker", "검색 엔진 디스크", "문서 분석", "검색 색인"):
+            heading = page.get_by_role("heading", name=title, exact=True)
+            await expect(heading).to_be_visible()
+
+        workers = page.locator("section").filter(
+            has=page.get_by_role("heading", name="문서 처리 worker")
+        )
+        await expect(workers.get_by_text("정상", exact=True)).to_be_visible()
+        search = page.locator("section").filter(
+            has=page.get_by_role("heading", name="검색 엔진 디스크")
+        )
+        await expect(search.get_by_text("이 설치는 검색을 쓰지 않습니다.")).to_be_visible()
+        indexing = page.locator("section").filter(
+            has=page.get_by_role("heading", name="검색 색인", exact=True)
+        )
+        await expect(indexing.get_by_text("이 설치는 이 작업을 처리하지 않습니다.")).to_be_visible()
+
+        await page.set_viewport_size({"width": 1440, "height": 900})
+        await page.screenshot(path="/artifacts/system-status-desktop.png", full_page=True)
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await page.screenshot(path="/artifacts/system-status-mobile.png", full_page=True)
+        await page.set_viewport_size({"width": 1280, "height": 720})
+
+        async with page.expect_response("**/api/admin/system-status") as refreshing:
+            await page.get_by_role("button", name="새로 고침").click()
+
+        assert (await refreshing.value).status == 200
+        await browser.close()
 
 
 @pytest.mark.asyncio

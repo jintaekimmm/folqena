@@ -389,3 +389,53 @@ export interface SystemSettings {
     document_max_attempts: number;
     updated_at: string | null;
 }
+
+// 시스템 상태 판정. ok 정상, warn 확인 필요, fail 조치 필요.
+export type StatusLevel = 'ok' | 'warn' | 'fail';
+
+// 응답 중인 worker 하나(worker_id는 컨테이너 호스트 이름).
+export interface WorkerView {
+    worker_id: string;
+    last_seen_at: string;
+}
+
+// 문서 분석·검색 색인 작업 표 하나의 상태. recent_*는 최근 recent_hours시간 안에 끝난 작업이다.
+export interface QueueStatus {
+    level: StatusLevel;
+    enabled: boolean;
+    counts: Record<string, number>;
+    waiting: number;
+    oldest_wait_seconds: number | null;
+    running: number;
+    stalled: number;
+    recent_finished: number;
+    recent_failed: number;
+    failure_rate: number | null;
+    recent_errors: {code: string; count: number}[];
+}
+
+// 시스템 상태(시스템 관리자). GET /api/admin/system-status.
+export interface SystemStatus {
+    checked_at: string;
+    level: StatusLevel;
+    recent_hours: number;
+    queue_wait_warn_seconds: number;
+    search_disk_warn_percent: number;
+    search_disk_fail_percent: number;
+    workers: {
+        level: StatusLevel;
+        responding: WorkerView[];
+        last_seen_at: string | null;
+        max_age_seconds: number;
+    };
+    documents: QueueStatus;
+    search_index: QueueStatus;
+    search: {
+        level: StatusLevel;
+        enabled: boolean;
+        available: boolean;
+        disk_used_percent: number | null;
+        disk_free_bytes: number | null;
+        disk_total_bytes: number | null;
+    };
+}

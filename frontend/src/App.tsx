@@ -7,6 +7,7 @@ import AccountPage from './pages/AccountPage';
 import AuditPage from './pages/admin/AuditPage';
 import ModelsPage from './pages/admin/ModelsPage';
 import SystemSettingsPage from './pages/admin/SystemSettingsPage';
+import SystemStatusPage from './pages/admin/SystemStatusPage';
 import UsersPage from './pages/admin/UsersPage';
 import AnalysisPage from './pages/AnalysisPage';
 import ChatPage from './pages/ChatPage';
@@ -52,6 +53,7 @@ export default function App() {
                         <Route path="admin/users" element={<UsersPage />} />
                         <Route path="admin/models" element={<ModelsPage />} />
                         <Route path="admin/settings" element={<SystemSettingsPage />} />
+                        <Route path="admin/status" element={<SystemStatusPage />} />
                         <Route path="admin/audit" element={<AuditPage />} />
                     </>
                 )}
