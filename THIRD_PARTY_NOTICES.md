@@ -168,8 +168,8 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | sympy | 1.14.0 | BSD-3-Clause | default images |
 | tabulate | 0.10.0 | MIT | default images |
 | tokenizers | 0.23.3 | Apache-2.0 | default images |
-| torch | 2.9.1, 2.9.1+cpu | BSD-3-Clause | default images |
-| torchvision | 0.24.1, 0.24.1+cpu, 0.24.1+d801a34 | BSD-3-Clause | default images |
+| torch | 2.14.1, 2.14.1+cpu | BSD-3-Clause | default images |
+| torchvision | 0.29.1, 0.29.1+cpu | BSD-3-Clause | default images |
 | tqdm | 4.70.1 | MPL-2.0 AND MIT | default images |
 | transformers | 5.23.0 | Apache-2.0 | default images |
 | tree-sitter | 0.26.1 | MIT | default images |
