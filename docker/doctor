@@ -43,23 +43,33 @@ query() {
 }
 
 # 서비스 하나의 컨테이너 상태를 판정한다. 인자: 서비스 이름, 필수 여부(required|optional).
+# worker처럼 컨테이너가 여러 개(WORKER_REPLICAS)면 컨테이너마다 한 줄씩 판정한다(이름 뒤에 번호).
 check_service() {
-  container=$(docker/compose "$environment" ps -q "$1" 2>/dev/null || true)
-  if [ -z "$container" ]; then
+  service_name=$1
+  containers=$(docker/compose "$environment" ps -q "$service_name" 2>/dev/null || true)
+  if [ -z "$containers" ]; then
     if [ "$2" = required ]; then
-      report FAIL "service $1: not running"
+      report FAIL "service $service_name: not running"
     else
-      report WARN "service $1: not running"
+      report WARN "service $service_name: not running"
     fi
     return
   fi
-  state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}} {{.RestartCount}}' "$container")
-  set -- "$1" $state
-  if [ "$2" = running ] && { [ "$3" = healthy ] || [ "$3" = no-healthcheck ]; }; then
-    report OK "service $1: $2 ($3, restarts $4)"
-  else
-    report FAIL "service $1: $2 ($3, restarts $4)"
-  fi
+  count=$(printf '%s\n' "$containers" | wc -l | tr -d ' ')
+  # 아래 set --가 위치 인자를 상태 값으로 바꾸므로 서비스 이름은 service_name으로만 쓴다.
+  for container in $containers; do
+    label=$service_name
+    if [ "$count" -gt 1 ]; then
+      label="$service_name #$(docker inspect -f '{{index .Config.Labels "com.docker.compose.container-number"}}' "$container")"
+    fi
+    state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}} {{.RestartCount}}' "$container")
+    set -- $state
+    if [ "$1" = running ] && { [ "$2" = healthy ] || [ "$2" = no-healthcheck ]; }; then
+      report OK "service $label: $1 ($2, restarts $3)"
+    else
+      report FAIL "service $label: $1 ($2, restarts $3)"
+    fi
+  done
 }
 
 if [ ! -f "$env_file" ]; then
