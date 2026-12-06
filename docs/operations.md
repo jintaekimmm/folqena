@@ -120,7 +120,7 @@ docker/setup LOCAL
 
 DB 구조가 같은 버전 사이에서는 이것으로 끝난다. 데이터는 그대로 남는다.
 
-DB 구조를 바꾼 버전에서 되돌리면 setup이 `Database migrations` 단계에서 멈추고 `.runtime/setup.log`에 `DATABASE_NEWER_THAN_CODE`가 남는다(이 안내가 없는 v0.1.1 이전 버전은 `MIGRATION_FAILED ... CommandError`). 이때 DB는 바뀌지 않는다. 업그레이드 전에 만든 백업을 복원한 뒤 setup을 다시 실행한다.
+DB 구조를 바꾼 버전에서 되돌리면 setup이 `Database migrations` 단계에서 멈추고 `.runtime/setup.log`에 `DATABASE_NEWER_THAN_CODE`가 남는다(이 안내가 없는 v0.1.1까지의 버전은 `MIGRATION_FAILED ... CommandError`). 이때 DB는 바뀌지 않는다. 업그레이드 전에 만든 백업을 복원한 뒤 setup을 다시 실행한다.
 
 ```sh
 docker/restore LOCAL backups/local-<업그레이드 전 시각> --confirm-overwrite

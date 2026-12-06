@@ -32,10 +32,10 @@ Document analysis and search run on the server you operate, with no external ser
 
 ## Installation
 
-Install a release. Replace `v0.1.1` with the latest version on the [Releases](https://github.com/jintaekimmm/folqena/releases) page; `main` may contain unreleased changes.
+Install a release. Replace `v0.1.2` with the latest version on the [Releases](https://github.com/jintaekimmm/folqena/releases) page; `main` may contain unreleased changes.
 
 ```sh
-git clone --branch v0.1.1 https://github.com/jintaekimmm/folqena.git
+git clone --branch v0.1.2 https://github.com/jintaekimmm/folqena.git
 cd folqena
 docker/create-env LOCAL   # create .env.local with random secrets
 docker/setup LOCAL
