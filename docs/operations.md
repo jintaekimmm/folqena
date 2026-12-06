@@ -48,6 +48,21 @@ docker/doctor LOCAL
 
 서비스 상태, 디스크 사용률, 검색 모델 배포, DB 버전, 문서 작업 상태, HTTPS 응답을 OK·WARN·FAIL로 보여 준다. 아무것도 바꾸지 않으며, FAIL이 있으면 종료 코드 1이다.
 
+## 문서 처리 병렬 실행
+
+worker 하나는 문서를 하나씩 처리한다. 문서가 많이 쌓이면 `.env.local`에 worker 수를 넣고 setup을 다시 실행한다.
+
+```sh
+echo 'WORKER_REPLICAS=2' >> .env.local
+docker/setup LOCAL
+```
+
+- worker마다 `WORKER_MEM_LIMIT`(기본 6GB)과 `WORKER_CPUS`(기본 1)를 따로 받는다. 한 문서가 메모리 한도를 넘으면 그 worker의 문서만 `PARSE_MEMORY_LIMIT`으로 실패한다.
+- 큰 스캔 PDF를 분석하는 worker는 수 GB를 쓴다. worker 수는 (서버 메모리 − OpenSearch 6GB − 나머지 서비스 약 3GB) ÷ `WORKER_MEM_LIMIT`을 넘지 않게 정한다. 16GB 서버는 1로 둔다.
+- worker마다 검색 색인 작업도 함께 처리하므로 OpenSearch의 CPU 사용도 늘어난다.
+- 늘린 worker는 `docker/doctor LOCAL`에 `service worker #1`, `#2`처럼 따로 나오고, 웹의 **시스템 관리 > 시스템 상태**에도 응답 중인 worker로 나온다.
+- 줄이려면 값을 낮추고 setup을 다시 실행한다. 분석 중이던 문서는 lease가 끝난 뒤 다른 worker가 다시 가져가거나, 자동 재시도가 꺼져 있으면 `WORKER_INTERRUPTED`로 실패한다.
+
 ## 로그
 
 ```sh

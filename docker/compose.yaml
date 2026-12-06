@@ -144,6 +144,9 @@ services:
   worker:
     <<: *runtime
     command: [python, -m, worker.main]
+    # 문서를 동시에 처리할 worker 컨테이너 수. 컨테이너 하나가 문서 하나씩 처리하며, 각각 아래 메모리·CPU
+    # 한도를 따로 받는다(WORKER_MEM_LIMIT × WORKER_REPLICAS만큼 메모리가 필요할 수 있다).
+    scale: ${WORKER_REPLICAS:-1}
     mem_limit: ${WORKER_MEM_LIMIT:-6g}
     cpus: ${WORKER_CPUS:-1.0}
     environment:
