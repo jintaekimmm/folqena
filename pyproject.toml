@@ -28,10 +28,10 @@ folqena_ocr = "worker.docling_plugin"
 [project.optional-dependencies]
 structure = [
     "docling-slim[standard,format-pdf]==2.150.1",
-    "torch==2.9.1",
-    # PyTorch CPU 저장소의 x86_64 Linux wheel은 +cpu 로컬 버전으로만 올라와 있다(aarch64는 0.24.1).
-    "torchvision==0.24.1+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "torchvision==0.24.1; sys_platform != 'linux' or platform_machine != 'x86_64'",
+    "torch==2.14.1",
+    # PyTorch CPU 저장소의 Linux wheel(x86_64·aarch64)은 +cpu 로컬 버전으로만 올라와 있다.
+    "torchvision==0.29.1+cpu; sys_platform == 'linux'",
+    "torchvision==0.29.1; sys_platform != 'linux'",
 ]
 ocr = [
     "rapidocr==3.10.0",
