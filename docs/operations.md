@@ -98,13 +98,37 @@ docker/restore LOCAL <백업> --confirm-overwrite
 
 ## 업그레이드
 
+릴리스 태그 단위로 올린다. 지금 설치된 버전은 `git describe --tags`로 확인하고, 올릴 버전은 GitHub Releases에서 고른다.
+
 ```sh
-git pull
 docker/backup LOCAL
+git fetch --tags
+git checkout v0.1.2
 docker/setup LOCAL
 ```
 
-setup이 이미지를 다시 빌드하고 DB를 올린 뒤 서비스를 다시 만든다. 업그레이드 전에는 항상 백업한다.
+- 백업은 소스를 바꾸기 전에 지금 버전으로 만든다. 되돌릴 때 이 백업이 필요할 수 있다.
+- `git clone --branch <태그>`로 설치한 저장소는 브랜치가 아니라 태그를 가리키므로 `git pull`이 동작하지 않는다. 위처럼 `git checkout <태그>`로 바꾼다.
+- setup이 바뀐 이미지를 다시 빌드하고, DB를 새 버전에 맞게 올린 뒤 서비스를 다시 만든다. 데이터·비밀 값·모델은 그대로 남는다.
+
+## 이전 버전으로 되돌리기
+
+```sh
+git checkout v0.1.1
+docker/setup LOCAL
+```
+
+DB 구조가 같은 버전 사이에서는 이것으로 끝난다. 데이터는 그대로 남는다.
+
+DB 구조를 바꾼 버전에서 되돌리면 setup이 `Database migrations` 단계에서 멈추고 `.runtime/setup.log`에 `DATABASE_NEWER_THAN_CODE`가 남는다(이 안내가 없는 v0.1.1 이전 버전은 `MIGRATION_FAILED ... CommandError`). 이때 DB는 바뀌지 않는다. 업그레이드 전에 만든 백업을 복원한 뒤 setup을 다시 실행한다.
+
+```sh
+docker/restore LOCAL backups/local-<업그레이드 전 시각> --confirm-overwrite
+docker/setup LOCAL
+```
+
+- 이전 버전 setup → 복원 → setup 순서를 지킨다. 복원은 그 시점에 빌드된 이미지로 DB를 맞추므로, 새 버전 이미지가 남아 있을 때 복원하면 DB가 다시 새 버전으로 올라간다.
+- 업그레이드 뒤에 올린 문서, 대화, 바꾼 설정은 복원하면 사라진다.
 
 ## 문제 해결
 
