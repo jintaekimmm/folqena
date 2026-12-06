@@ -96,7 +96,7 @@ Every project uses the system default model. To let projects use different model
 2. Upload documents on the project's **파일** (Files) page. When analysis finishes, the status changes to **완료** (Done), or **검토 필요** (Needs review) when something should be checked against the original.
 3. Ask about the documents in **채팅** (Chat). Click a citation to open that page of the document.
 
-Operational settings such as the upload size limit, analysis time limit, and login lockout are under **시스템 관리 > 시스템 설정** (System admin > System settings).
+Operational settings such as the upload size limit, analysis time limit, and login lockout are under **시스템 관리 > 시스템 설정** (System admin > System settings). **시스템 관리 > 시스템 상태** (System admin > System status) shows whether the document worker is responding, queued and failed jobs, and the search engine's disk usage.
 
 ## HTTPS certificate
 

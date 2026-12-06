@@ -8,7 +8,7 @@ import {Link, NavLink, Outlet, useLocation, useMatch} from 'react-router';
 import {useAuth} from '../auth';
 import {ProjectsProvider, useProjects} from '../projects';
 import type {Project} from '../types';
-import {ChartIcon, ChatIcon, ChipIcon, CloseIcon, FileIcon, FolderIcon, HomeIcon, type IconProps, LogoutIcon, MenuIcon, SettingsIcon, ShieldIcon, TagIcon, UserIcon, UsersIcon} from './icons';
+import {ChartIcon, ChatIcon, ChipIcon, CloseIcon, FileIcon, FolderIcon, HomeIcon, type IconProps, LogoutIcon, MenuIcon, PulseIcon, SettingsIcon, ShieldIcon, TagIcon, UserIcon, UsersIcon} from './icons';
 import Logo from './Logo';
 import {ProjectIcon} from './ProjectIcon';
 import ProjectSwitcher from './ProjectSwitcher';
@@ -184,6 +184,7 @@ function Sidebar({currentId, shortcut}: {currentId: string | null; shortcut: boo
                         <SideLink to="/admin/users" icon={UsersIcon}>사용자</SideLink>
                         <SideLink to="/admin/models" icon={ChipIcon}>답변 모델</SideLink>
                         <SideLink to="/admin/settings" icon={SettingsIcon}>시스템 설정</SideLink>
+                        <SideLink to="/admin/status" icon={PulseIcon}>시스템 상태</SideLink>
                         <SideLink to="/admin/audit" icon={ShieldIcon}>감사 기록</SideLink>
                     </SideSection>
                 )}

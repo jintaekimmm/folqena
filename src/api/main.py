@@ -32,6 +32,7 @@ from api.routes import (
     projects,
     search,
     system_settings,
+    system_status,
     usage,
     users,
 )
@@ -148,5 +149,6 @@ app.include_router(keywords.router)
 app.include_router(usage.router)
 app.include_router(admin.router)
 app.include_router(system_settings.router)
+app.include_router(system_status.router)
 app.include_router(mcp.router)
 app.include_router(routes.router)
