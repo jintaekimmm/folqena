@@ -32,8 +32,10 @@ Document analysis and search run on the server you operate, with no external ser
 
 ## Installation
 
+Install a release. Replace `v0.1.1` with the latest version on the [Releases](https://github.com/jintaekimmm/folqena/releases) page; `main` may contain unreleased changes.
+
 ```sh
-git clone https://github.com/jintaekimmm/folqena.git
+git clone --branch v0.1.1 https://github.com/jintaekimmm/folqena.git
 cd folqena
 docker/create-env LOCAL   # create .env.local with random secrets
 docker/setup LOCAL
@@ -42,6 +44,8 @@ docker/setup LOCAL
 `docker/create-env` writes every setting to `.env.local`, with a comment explaining each one. The defaults work as they are; edit the port, certificate, or other values before running setup if you need to.
 
 The first setup run builds the images and downloads the OCR, layout, and embedding models, which takes 20 to 45 minutes. Running it again keeps your data.
+
+To upgrade or roll back to another release, see [docs/operations.md](docs/operations.md).
 
 ## First sign-in
 

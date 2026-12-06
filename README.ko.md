@@ -32,8 +32,10 @@ PDF·스캔본·이미지·Office 파일을 올리면 OCR과 레이아웃 분석
 
 ## 설치
 
+릴리스 버전으로 설치합니다. `v0.1.1`은 [Releases](https://github.com/jintaekimmm/folqena/releases)의 최신 버전으로 바꿉니다. `main`에는 아직 릴리스하지 않은 변경이 있을 수 있습니다.
+
 ```sh
-git clone https://github.com/jintaekimmm/folqena.git
+git clone --branch v0.1.1 https://github.com/jintaekimmm/folqena.git
 cd folqena
 docker/create-env LOCAL   # .env.local 만들기(비밀 값은 무작위로 채움)
 docker/setup LOCAL
@@ -42,6 +44,8 @@ docker/setup LOCAL
 `docker/create-env`가 만든 `.env.local`에 설정이 모두 들어 있습니다. 기본값 그대로 설치해도 되고, 포트·인증서 등을 바꾸려면 setup 전에 고칩니다. 항목마다 설명이 주석으로 붙어 있습니다.
 
 setup을 처음 실행하면 이미지를 빌드하고 OCR·레이아웃·임베딩 모델을 내려받으므로 20~45분쯤 걸립니다. 다시 실행해도 데이터는 그대로 남습니다.
+
+다른 릴리스로 올리거나 되돌리는 방법은 [docs/operations.md](docs/operations.md)를 봅니다.
 
 ## 접속과 첫 로그인
 
