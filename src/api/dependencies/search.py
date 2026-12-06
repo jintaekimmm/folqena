@@ -41,6 +41,24 @@ def get_search_client(settings: Annotated[Settings, Depends(get_settings)]) -> S
     return shared_search_client()
 
 
+def get_optional_search_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> SearchClient | None:
+    """
+    검색이 켜진 경우 공유 OpenSearch 클라이언트를, 꺼진 경우 None을 제공한다.
+
+    검색이 꺼져 있어도 동작해야 하는 관리 화면(시스템 상태)이 쓴다.
+
+    :param settings: 해당 API 인스턴스의 설정.
+    :return: 공유 OpenSearch 클라이언트 또는 None.
+    """
+
+    if not settings.search_enabled:
+        return None
+
+    return shared_search_client()
+
+
 async def close_search_client() -> None:
     """
     공유 클라이언트를 만든 적이 있으면 연결을 닫고 캐시를 비운다.

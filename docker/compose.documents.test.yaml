@@ -80,7 +80,7 @@ services:
     read_only: true
     tmpfs: ['/tmp:exec,size=256m']
     networks: [test]
-    command: [/app/.venv/bin/pytest, tests/integration/test_accounts.py, tests/integration/test_project_settings.py, tests/integration/test_conversations.py, tests/integration/test_documents.py, tests/integration/test_project_lifecycle.py, tests/integration/test_api_keys.py, tests/integration/test_system_settings.py]
+    command: [/app/.venv/bin/pytest, tests/integration/test_accounts.py, tests/integration/test_project_settings.py, tests/integration/test_conversations.py, tests/integration/test_documents.py, tests/integration/test_project_lifecycle.py, tests/integration/test_api_keys.py, tests/integration/test_system_settings.py, tests/integration/test_system_status.py]
 
 networks:
   test: {internal: true}
