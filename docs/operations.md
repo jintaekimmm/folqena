@@ -57,6 +57,7 @@ echo 'WORKER_REPLICAS=2' >> .env.local
 docker/setup LOCAL
 ```
 
+- worker를 늘리면 쌓인 문서 전체를 처리하는 시간이 줄지만 worker 수에 비례하지는 않는다. 동시에 분석하는 문서는 하나만 분석할 때보다 각각 조금 느려진다. 문서 하나의 처리 시간은 줄지 않는다.
 - worker마다 `WORKER_MEM_LIMIT`(기본 6GB)과 `WORKER_CPUS`(기본 1)를 따로 받는다. 한 문서가 메모리 한도를 넘으면 그 worker의 문서만 `PARSE_MEMORY_LIMIT`으로 실패한다.
 - 큰 스캔 PDF를 분석하는 worker는 수 GB를 쓴다. worker 수는 (서버 메모리 − OpenSearch 6GB − 나머지 서비스 약 3GB) ÷ `WORKER_MEM_LIMIT`을 넘지 않게 정한다. 16GB 서버는 1로 둔다.
 - worker마다 검색 색인 작업도 함께 처리하므로 OpenSearch의 CPU 사용도 늘어난다.
