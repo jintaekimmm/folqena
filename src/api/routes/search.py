@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from api.dependencies.auth import ProjectAccess, ProjectViewerOrKey
 from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.search import get_search_client
+from api.services.db_session import release_connection
 from api.services.search import (
     SearchMode,
     build_search_body,
@@ -149,10 +150,9 @@ async def run_search(
     started = time.monotonic()
     extra_terms = await synonym_terms(session, project, payload.query)
     body = build_search_body(payload.query, payload.mode, project, extra_terms)
-    # 지금까지는 읽기만 했으므로 transaction을 끝내 연결을 풀에 돌려준다.
-    # OpenSearch 응답을 기다리는 동안 연결을 쥐면 동시 검색 수가 DB 연결 풀 크기에 묶인다.
+    # OpenSearch 응답을 기다리는 동안 DB 연결을 쥐지 않는다.
     # verified_hits는 새 transaction으로 읽는다.
-    await session.commit()
+    await release_connection(session)
 
     async with track_run(engine, project, request_id, "search", access.user_id):
         try:

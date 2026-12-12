@@ -27,6 +27,7 @@ from api.dependencies.auth import (
 from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.search import get_search_client
 from api.dependencies.settings import get_settings
+from api.services.db_session import release_connection
 from api.services.gateway import (
     ChatResult,
     GatewayClient,
@@ -183,6 +184,8 @@ async def source_chunks(
     try:
         extra_terms = await synonym_terms(session, project, query)
         body = build_search_body(query, "hybrid", project, extra_terms)
+        # OpenSearch를 기다리는 동안 DB 연결을 쥐지 않는다.
+        await release_connection(session)
         hits = await search.search(CHUNK_INDEX_ALIAS, body)
     except SearchUnavailable:
         raise HTTPException(503, detail={"code": "SEARCH_UNAVAILABLE"}) from None
@@ -190,6 +193,8 @@ async def source_chunks(
         raise HTTPException(502, detail={"code": "SEARCH_FAILED"}) from None
 
     verified = await verified_hits(session, project, hits)
+    # 이어지는 용어 집계·모델 호출을 기다리는 동안 DB 연결을 쥐지 않는다.
+    await release_connection(session)
 
     return verified[:KEYWORD_SOURCE_CHUNKS]
 
@@ -404,6 +409,7 @@ async def suggest_keywords(
         if sources:
             messages = build_suggestion_messages(payload.query, sources)
             model = (await project_choice(session, settings, project)).model_name
+            await release_connection(session)
             if model is None:
                 raise HTTPException(409, detail={"code": "KEYWORD_MODEL_NOT_CONFIGURED"})
 

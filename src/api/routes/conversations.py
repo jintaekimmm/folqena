@@ -64,6 +64,7 @@ from api.services.conversations import (
     recent_history,
     save_message,
 )
+from api.services.db_session import release_connection
 from api.services.gateway import GatewayClient
 from api.services.model_catalog import ProjectChoice, project_choice
 from api.services.usage import RunTracker, track_run
@@ -359,6 +360,9 @@ async def answer_with_model(
 
     search_question: str | None = None
     history = await recent_history(session, conversation.id)
+    # 질문 다시 쓰기·검색·답변 모델을 기다리는 동안 DB 연결을 쥐지 않는다. 대화 순번 충돌은
+    # 저장 때 고유 제약으로 막으므로 읽기 transaction을 끝까지 유지할 필요가 없다.
+    await release_connection(session)
 
     if history:
         rewrite = await call_model(

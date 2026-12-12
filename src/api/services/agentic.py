@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.services.answers import NEIGHBOR_SOURCES, AnswerSource, neighbor_ids, neutralize
+from api.services.db_session import release_connection
 from api.services.gateway import ChatResult, ToolCall
 from api.services.search import build_search_body, collapse_same_content, verified_hits
 from api.services.synonyms import synonym_terms
@@ -247,10 +248,13 @@ async def search_chunks(
 
     research.searches.append(query)
     terms = list(dict.fromkeys([*await synonym_terms(session, project, query), *extra_terms]))
+    # OpenSearch와 이어지는 모델 호출을 기다리는 동안 DB 연결을 쥐지 않는다.
+    await release_connection(session)
     hits = await search.search(
         CHUNK_INDEX_ALIAS, build_search_body(query, "hybrid", project, terms)
     )
     groups = collapse_same_content(await verified_hits(session, project, hits), size)
+    await release_connection(session)
     added = []
 
     for group in groups:
