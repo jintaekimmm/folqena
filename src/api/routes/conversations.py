@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from api.config import Settings
 from api.dependencies.answers import get_optional_gateway_client
 from api.dependencies.auth import ProjectAccess, ProjectViewer, ProjectViewerWritable
-from api.dependencies.database import get_engine, get_session
+from api.dependencies.database import get_engine, get_session, get_usage_engine
 from api.dependencies.search import get_search_client
 from api.dependencies.settings import get_settings
 from api.routes.answer_views import AnswerSourceView, source_view
@@ -77,6 +77,8 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 Search = Annotated[SearchClient, Depends(get_search_client)]
 OptionalGateway = Annotated[GatewayClient | None, Depends(get_optional_gateway_client)]
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
+# 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
+UsageEngine = Annotated[AsyncEngine, Depends(get_usage_engine)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 CHAT_SOURCE_COUNT = 5
 # 답변 미리 보기 글자를 받는 비동기 함수(스트림 API의 queue.put).
@@ -494,7 +496,7 @@ async def send_message(
     payload: MessageRequest,
     access: ProjectViewerWritable,
     session: Session,
-    engine: Engine,
+    engine: UsageEngine,
     search: Search,
     gateway: OptionalGateway,
     settings: AppSettings,
@@ -547,6 +549,7 @@ def sse_event(name: str, data: dict[str, Any]) -> str:
 
 async def chat_events(
     engine: AsyncEngine,
+    usage_engine: AsyncEngine,
     search: SearchClient,
     gateway: GatewayClient | None,
     settings: Settings,
@@ -563,7 +566,8 @@ async def chat_events(
     클라이언트가 연결을 끊으면 task를 취소한다(사용량에는 취소로 남는다).
     delta는 인용 확인 전 미리 보기이며, 화면은 done의 메시지로 바꿔 보여 줘야 한다.
 
-    :param engine: DB 엔진(세션·사용량 기록).
+    :param engine: 이 스트림의 DB 세션을 여는 엔진.
+    :param usage_engine: 사용량 기록 전용 엔진.
     :param search: 공유 OpenSearch 클라이언트.
     :param gateway: 공유 Gateway 클라이언트. 답변이 꺼진 인스턴스면 None.
     :param settings: API 설정.
@@ -580,7 +584,7 @@ async def chat_events(
         work = asyncio.create_task(
             answer_and_store(
                 session,
-                engine,
+                usage_engine,
                 search,
                 gateway,
                 settings,
@@ -622,6 +626,7 @@ async def stream_message(
     access: ProjectViewerWritable,
     session: Session,
     engine: Engine,
+    usage_engine: UsageEngine,
     search: Search,
     gateway: OptionalGateway,
     settings: AppSettings,
@@ -640,7 +645,8 @@ async def stream_message(
     :param payload: 새 질문.
     :param access: 경로 프로젝트에서 확인한 역할.
     :param session: 소유 확인에만 쓰는 요청별 DB 세션.
-    :param engine: 스트림 처리 세션·사용량 기록용 DB 엔진.
+    :param engine: 스트림 처리 세션을 여는 DB 엔진.
+    :param usage_engine: 사용량 기록 전용 DB 엔진.
     :param search: 공유 OpenSearch 클라이언트.
     :param gateway: 공유 Gateway 클라이언트. 답변이 꺼진 인스턴스면 None.
     :param settings: API 설정.
@@ -652,6 +658,7 @@ async def stream_message(
     await owned_conversation(session, access, conversation_id)
     events = chat_events(
         engine,
+        usage_engine,
         search,
         gateway,
         settings,

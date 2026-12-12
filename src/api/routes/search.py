@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from api.dependencies.auth import ProjectAccess, ProjectViewerOrKey
-from api.dependencies.database import get_engine, get_session
+from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.search import get_search_client
 from api.services.search import (
     SearchMode,
@@ -34,7 +34,8 @@ router = APIRouter(prefix="/api/projects/{project_id}", tags=["search"])
 logger = logging.getLogger("folqena.api.search")
 Session = Annotated[AsyncSession, Depends(get_session)]
 Search = Annotated[SearchClient, Depends(get_search_client)]
-Engine = Annotated[AsyncEngine, Depends(get_engine)]
+# 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
+Engine = Annotated[AsyncEngine, Depends(get_usage_engine)]
 
 
 class SearchRequest(BaseModel):
@@ -132,6 +133,7 @@ async def run_search(
     검색 본체: 동의어를 더해 OpenSearch에 묻고, DB로 다시 확인한 결과를 같은 본문끼리 합친다.
 
     HTTP 검색 경로와 MCP 검색 도구가 함께 쓴다. 실행 한 건을 사용량 기록에 남긴다.
+    OpenSearch를 부르기 전에 세션의 읽기 transaction을 commit해 DB 연결을 돌려준다.
 
     :param payload: 검증한 질의·방식·결과 수.
     :param session: 요청별 DB 세션.
@@ -147,6 +149,10 @@ async def run_search(
     started = time.monotonic()
     extra_terms = await synonym_terms(session, project, payload.query)
     body = build_search_body(payload.query, payload.mode, project, extra_terms)
+    # 지금까지는 읽기만 했으므로 transaction을 끝내 연결을 풀에 돌려준다.
+    # OpenSearch 응답을 기다리는 동안 연결을 쥐면 동시 검색 수가 DB 연결 풀 크기에 묶인다.
+    # verified_hits는 새 transaction으로 읽는다.
+    await session.commit()
 
     async with track_run(engine, project, request_id, "search", access.user_id):
         try:
