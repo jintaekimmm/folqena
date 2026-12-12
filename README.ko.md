@@ -32,10 +32,10 @@ PDF·스캔본·이미지·Office 파일을 올리면 OCR과 레이아웃 분석
 
 ## 설치
 
-릴리스 버전으로 설치합니다. `v0.1.2`은 [Releases](https://github.com/jintaekimmm/folqena/releases)의 최신 버전으로 바꿉니다. `main`에는 아직 릴리스하지 않은 변경이 있을 수 있습니다.
+릴리스 버전으로 설치합니다. `v0.2.0`은 [Releases](https://github.com/jintaekimmm/folqena/releases)의 최신 버전으로 바꿉니다. `main`에는 아직 릴리스하지 않은 변경이 있을 수 있습니다.
 
 ```sh
-git clone --branch v0.1.2 https://github.com/jintaekimmm/folqena.git
+git clone --branch v0.2.0 https://github.com/jintaekimmm/folqena.git
 cd folqena
 docker/create-env LOCAL   # .env.local 만들기(비밀 값은 무작위로 채움)
 docker/setup LOCAL

@@ -127,7 +127,7 @@ docker/restore LOCAL <백업> --confirm-overwrite
 ```sh
 docker/backup LOCAL
 git fetch --tags
-git checkout v0.1.2
+git checkout v0.2.0
 docker/setup LOCAL
 ```
 
@@ -138,7 +138,7 @@ docker/setup LOCAL
 ## 이전 버전으로 되돌리기
 
 ```sh
-git checkout v0.1.1
+git checkout v0.1.2
 docker/setup LOCAL
 ```
 

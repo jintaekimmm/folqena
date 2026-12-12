@@ -1,7 +1,7 @@
 {
   "name": "folqena-web",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Folqena 관리·채팅 화면(React SPA). 빌드 결과(dist)를 API가 정적 파일로 제공한다.",
