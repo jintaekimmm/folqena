@@ -33,6 +33,7 @@ from api.services.answers import (
     neighbor_ids,
     parse_answer,
 )
+from api.services.db_session import release_connection
 from api.services.gateway import (
     ChatResult,
     GatewayClient,
@@ -132,8 +133,11 @@ async def collect_sources(
     """
 
     request_body = build_search_body(question, "hybrid", project, extra_terms)
+    # OpenSearch를 기다리는 동안(검색·앞뒤 chunk 조회) DB 연결을 쥐지 않는다.
+    await release_connection(session)
     hits = await search.search(CHUNK_INDEX_ALIAS, request_body)
     groups = collapse_same_content(await verified_hits(session, project, hits), count)
+    await release_connection(session)
     sources: list[AnswerSource] = []
 
     for number, group in enumerate(groups, start=1):
@@ -322,6 +326,8 @@ async def produce_answer(
     )
     searches: list[str] = []
     expanded = await synonym_terms(tools.session, tools.project_id, question)
+    # 모델·OpenSearch를 기다리는 동안 DB 연결을 쥐지 않는다. 출처 수집도 읽은 뒤 연결을 돌려준다.
+    await release_connection(tools.session)
 
     if tools.query_expansion:
         reply = await ask(build_expansion_messages(question), EXPANSION_MAX_TOKENS)
