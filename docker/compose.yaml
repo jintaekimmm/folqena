@@ -110,6 +110,7 @@ services:
       <<: *app-environment
       # 인증된 프로젝트의 chunk 검색 API. 켜려면 인덱스·모델 준비가 먼저 필요하다.
       SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
+      SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
       # 문서 근거 답변 API. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.

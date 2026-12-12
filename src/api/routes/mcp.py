@@ -41,9 +41,9 @@ from api.services.mcp_tools import (
     list_documents,
     read_document,
 )
+from api.services.query_search import ApiSearchClient
 from domain.common.logging import log_event
 from domain.common.storage import ObjectStorage
-from domain.search.client import SearchClient
 
 router = APIRouter(tags=["mcp"])
 logger = logging.getLogger("folqena.api.mcp")
@@ -192,7 +192,7 @@ async def call_tool(
     access: ProjectAccess,
     session: AsyncSession,
     engine: AsyncEngine,
-    search: SearchClient,
+    search: ApiSearchClient,
     storage: ObjectStorage,
     request_id: UUID,
 ) -> dict[str, Any]:
@@ -261,7 +261,7 @@ async def mcp_endpoint(
     access: McpKeyAccess,
     session: Annotated[AsyncSession, Depends(get_session)],
     engine: Annotated[AsyncEngine, Depends(get_usage_engine)],
-    search: Annotated[SearchClient, Depends(get_search_client)],
+    search: Annotated[ApiSearchClient, Depends(get_search_client)],
     storage: Annotated[ObjectStorage, Depends(get_storage)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:

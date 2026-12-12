@@ -33,14 +33,15 @@ from api.services.answering import AnswerFlowError, AnswerTools, produce_answer,
 from api.services.answers import AnswerStatus
 from api.services.gateway import GatewayClient
 from api.services.model_catalog import project_choice
+from api.services.query_search import ApiSearchClient
 from api.services.usage import track_run
 from domain.common.logging import log_event
-from domain.search.client import SearchClient, SearchRejected, SearchUnavailable
+from domain.search.client import SearchRejected, SearchUnavailable
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["answers"])
 logger = logging.getLogger("folqena.api.answers")
 Session = Annotated[AsyncSession, Depends(get_session)]
-Search = Annotated[SearchClient, Depends(get_search_client)]
+Search = Annotated[ApiSearchClient, Depends(get_search_client)]
 Gateway = Annotated[GatewayClient, Depends(get_gateway_client)]
 # 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
 Engine = Annotated[AsyncEngine, Depends(get_usage_engine)]

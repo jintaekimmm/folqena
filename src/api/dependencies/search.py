@@ -12,21 +12,22 @@ from fastapi import Depends, HTTPException
 
 from api.config import Settings
 from api.dependencies.settings import get_settings
+from api.services.query_search import ApiSearchClient
 from domain.search.client import SearchClient
 
 
 @lru_cache(maxsize=1)
-def shared_search_client() -> SearchClient:
+def shared_search_client() -> ApiSearchClient:
     """
-    현재 설정으로 OpenSearch 클라이언트를 한 번 만든다.
+    현재 설정으로 OpenSearch 클라이언트(질의 임베딩 캐시 포함)를 한 번 만든다.
 
     :return: 프로세스에서 재사용하는 클라이언트.
     """
 
-    return SearchClient(get_settings())
+    return ApiSearchClient(get_settings())
 
 
-def get_search_client(settings: Annotated[Settings, Depends(get_settings)]) -> SearchClient:
+def get_search_client(settings: Annotated[Settings, Depends(get_settings)]) -> ApiSearchClient:
     """
     검색이 켜진 경우에만 공유 OpenSearch 클라이언트를 제공한다.
 

@@ -66,10 +66,11 @@ docker/setup LOCAL
 
 ## 동시 검색
 
-검색·MCP 검색·답변은 질문마다 OpenSearch가 CPU로 질문 임베딩을 만든다. 여러 사람이 동시에 검색하면 OpenSearch CPU(`OPENSEARCH_CPUS`, 기본 4)가 먼저 가득 차고, 그 뒤로는 동시 사용자가 늘어난 만큼 응답이 느려진다.
+검색·MCP 검색·답변은 처음 보는 질문마다 OpenSearch가 CPU로 질문 임베딩을 만든다. 여러 사람이 동시에 검색하면 OpenSearch CPU(`OPENSEARCH_CPUS`, 기본 4)가 먼저 가득 차고, 그 뒤로는 동시 사용자가 늘어난 만큼 응답이 느려진다.
 
 - 문서를 처리하는 동안에는 색인용 임베딩도 같은 CPU를 쓰므로 검색이 평소보다 느리다.
 - 동시 검색이 많으면 서버에 남는 코어만큼 `OPENSEARCH_CPUS`를 올리고 setup을 다시 실행한다.
+- 같은 질문이 반복되면 API가 보관한 질문 임베딩을 다시 써서 CPU를 쓰지 않는다(`SEARCH_QUERY_CACHE_SIZE`).
 
 ## 로그
 

@@ -31,11 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.services.answers import NEIGHBOR_SOURCES, AnswerSource, neighbor_ids, neutralize
 from api.services.db_session import release_connection
 from api.services.gateway import ChatResult, ToolCall
-from api.services.search import build_search_body, collapse_same_content, verified_hits
+from api.services.query_search import ApiSearchClient
+from api.services.search import collapse_same_content, verified_hits
 from api.services.synonyms import synonym_terms
 from domain.models import Document
 from domain.search.chunk_index import CHUNK_INDEX_ALIAS
-from domain.search.client import SearchClient
 
 FIRST_SEARCH_RESULTS = 5
 TOOL_SEARCH_RESULTS = 4
@@ -225,7 +225,7 @@ def render(chunks: list[tuple[SeenChunk, bool]]) -> str:
 async def search_chunks(
     session: AsyncSession,
     project: UUID,
-    search: SearchClient,
+    search: ApiSearchClient,
     research: Research,
     query: str,
     size: int,
@@ -250,9 +250,7 @@ async def search_chunks(
     terms = list(dict.fromkeys([*await synonym_terms(session, project, query), *extra_terms]))
     # OpenSearch와 이어지는 모델 호출을 기다리는 동안 DB 연결을 쥐지 않는다.
     await release_connection(session)
-    hits = await search.search(
-        CHUNK_INDEX_ALIAS, build_search_body(query, "hybrid", project, terms)
-    )
+    hits = await search.candidates(query, "hybrid", project, terms)
     groups = collapse_same_content(await verified_hits(session, project, hits), size)
     await release_connection(session)
     added = []
@@ -272,7 +270,7 @@ async def search_chunks(
     return render(added)
 
 
-async def read_neighbors(search: SearchClient, research: Research, label: str) -> str:
+async def read_neighbors(search: ApiSearchClient, research: Research, label: str) -> str:
     """
     본 출처와 같은 문서·같은 현재 결과의 삭제되지 않은 앞뒤 chunk를 더한다.
 
@@ -355,7 +353,7 @@ def search_refusal(research: Research, query: str) -> str | None:
 async def run_tool(
     session: AsyncSession,
     project: UUID,
-    search: SearchClient,
+    search: ApiSearchClient,
     research: Research,
     call: ToolCall,
 ) -> str:
@@ -431,7 +429,7 @@ def select_labels(content: str, research: Research) -> list[str]:
 async def research_question(
     session: AsyncSession,
     project: UUID,
-    search: SearchClient,
+    search: ApiSearchClient,
     question: str,
     ask: Ask,
     extra_terms: Sequence[str] = (),
