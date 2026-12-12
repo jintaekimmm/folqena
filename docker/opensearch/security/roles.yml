@@ -11,6 +11,8 @@ folqena_index:
     # 모델 등록·배포·삭제 권한은 주지 않는다(관리자 인증서의 배포 단계에서만 한다).
     - cluster:admin/opensearch/ml/models/get
     - cluster:admin/opensearch/ml/predict
+    # API 질의 임베딩 캐시가 현재 세대 검색 pipeline의 질의 모델 ID를 읽는다.
+    - cluster:admin/search/pipeline/get
     # 다시 파싱한 문서의 이전 chunk를 지우는 delete_by_query가 내부 scroll을 쓴다.
     # 보안 플러그인은 scroll·scroll 정리를 클러스터 수준 동작으로 검사한다.
     - indices:data/read/scroll

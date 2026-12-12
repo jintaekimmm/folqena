@@ -19,22 +19,21 @@ from api.dependencies.auth import ProjectAccess, ProjectViewerOrKey
 from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.search import get_search_client
 from api.services.db_session import release_connection
+from api.services.query_search import ApiSearchClient
 from api.services.search import (
     SearchMode,
-    build_search_body,
     collapse_same_content,
     verified_hits,
 )
 from api.services.synonyms import synonym_terms
 from api.services.usage import track_run
 from domain.common.logging import log_event
-from domain.search.chunk_index import CHUNK_INDEX_ALIAS
-from domain.search.client import SearchClient, SearchRejected, SearchUnavailable
+from domain.search.client import SearchRejected, SearchUnavailable
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["search"])
 logger = logging.getLogger("folqena.api.search")
 Session = Annotated[AsyncSession, Depends(get_session)]
-Search = Annotated[SearchClient, Depends(get_search_client)]
+Search = Annotated[ApiSearchClient, Depends(get_search_client)]
 # 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
 Engine = Annotated[AsyncEngine, Depends(get_usage_engine)]
 
@@ -127,7 +126,7 @@ async def run_search(
     session: AsyncSession,
     engine: AsyncEngine,
     access: ProjectAccess,
-    search: SearchClient,
+    search: ApiSearchClient,
     request_id: UUID,
 ) -> SearchResponse:
     """
@@ -149,14 +148,13 @@ async def run_search(
     project = access.project_id
     started = time.monotonic()
     extra_terms = await synonym_terms(session, project, payload.query)
-    body = build_search_body(payload.query, payload.mode, project, extra_terms)
     # OpenSearch 응답을 기다리는 동안 DB 연결을 쥐지 않는다.
     # verified_hits는 새 transaction으로 읽는다.
     await release_connection(session)
 
     async with track_run(engine, project, request_id, "search", access.user_id):
         try:
-            hits = await search.search(CHUNK_INDEX_ALIAS, body)
+            hits = await search.candidates(payload.query, payload.mode, project, extra_terms)
         except SearchUnavailable:
             raise HTTPException(503, detail={"code": "SEARCH_UNAVAILABLE"}) from None
         except SearchRejected:

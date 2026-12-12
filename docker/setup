@@ -393,6 +393,8 @@ run_task "Starting OpenSearch" docker/compose LOCAL up -d opensearch
 # 끝나(이미 초기화한 클러스터) 컨테이너가 종료된 다음이면 "no containers"로 실패한다.
 run_task "OpenSearch security setup" docker/compose LOCAL run --rm opensearch-init
 run_task "Waiting for OpenSearch" docker/compose LOCAL up -d --wait opensearch
+# 이미 초기화한 클러스터에도 저장소의 역할 정의(roles.yml)를 다시 적용해 새 권한을 반영한다.
+run_task "OpenSearch roles" docker/compose LOCAL --profile tools run --rm opensearch-roles-update
 run_task "Search index" docker/compose LOCAL --profile tools run --rm search-index-init
 # 임베딩 모델 등록은 OpenSearch 데이터에 모델(약 2.3GB)과 배포용 사본을 더 쓴다. 등록 중 90%를 넘으면
 # OpenSearch가 인덱스 생성을 막으므로(403), 시작 전에 70% 이상이면 빌드 캐시를 지우고 85% 이상이면 멈춘다.

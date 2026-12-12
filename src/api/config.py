@@ -25,6 +25,9 @@ class Settings(CommonSettings):
     session_cookie_secure: bool = True
     # 인증된 프로젝트의 chunk 검색 API(/api/search). 켜면 OpenSearch 접속 설정이 필요하다.
     search_enabled: bool = False
+    # 같은 질문의 임베딩을 API 프로세스 메모리에 보관하는 개수(벡터 하나 약 4KB). 0이면 끄고
+    # OpenSearch가 매번 질문 임베딩을 만든다.
+    search_query_cache_size: int = Field(default=1024, ge=0, le=100_000)
     # 검색 결과를 근거로 답하는 API(/api/answers). 켜면 검색과 모델 Gateway 설정이 필요하다.
     answers_enabled: bool = False
     gateway_host: str = Field(default="", max_length=253, pattern=r"^[a-zA-Z0-9.-]*$")

@@ -67,15 +67,16 @@ from api.services.conversations import (
 from api.services.db_session import release_connection
 from api.services.gateway import GatewayClient
 from api.services.model_catalog import ProjectChoice, project_choice
+from api.services.query_search import ApiSearchClient
 from api.services.usage import RunTracker, track_run
 from domain.common.logging import log_event
 from domain.models import Conversation, ConversationMessage
-from domain.search.client import SearchClient, SearchRejected, SearchUnavailable
+from domain.search.client import SearchRejected, SearchUnavailable
 
 router = APIRouter(prefix="/api/projects/{project_id}/conversations", tags=["conversations"])
 logger = logging.getLogger("folqena.api.conversations")
 Session = Annotated[AsyncSession, Depends(get_session)]
-Search = Annotated[SearchClient, Depends(get_search_client)]
+Search = Annotated[ApiSearchClient, Depends(get_search_client)]
 OptionalGateway = Annotated[GatewayClient | None, Depends(get_optional_gateway_client)]
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
 # 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
@@ -313,7 +314,7 @@ async def remove_conversation(
 
 async def answer_with_model(
     session: AsyncSession,
-    search: SearchClient,
+    search: ApiSearchClient,
     gateway: GatewayClient,
     choice: ProjectChoice,
     model_name: str,
@@ -386,7 +387,7 @@ async def answer_with_model(
 async def answer_and_store(
     session: AsyncSession,
     engine: AsyncEngine,
-    search: SearchClient,
+    search: ApiSearchClient,
     gateway: GatewayClient | None,
     settings: Settings,
     access: ProjectAccess,
@@ -554,7 +555,7 @@ def sse_event(name: str, data: dict[str, Any]) -> str:
 async def chat_events(
     engine: AsyncEngine,
     usage_engine: AsyncEngine,
-    search: SearchClient,
+    search: ApiSearchClient,
     gateway: GatewayClient | None,
     settings: Settings,
     access: ProjectAccess,

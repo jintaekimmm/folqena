@@ -53,7 +53,11 @@ def candidate_filters(project_id: UUID) -> list[dict[str, Any]]:
 
 
 def build_search_body(
-    query: str, mode: SearchMode, project_id: UUID, extra_terms: Sequence[str] = ()
+    query: str,
+    mode: SearchMode,
+    project_id: UUID,
+    extra_terms: Sequence[str] = (),
+    query_vector: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """
     검색 방식에 맞는 OpenSearch 검색 요청 본문을 만든다.
@@ -65,6 +69,8 @@ def build_search_body(
     :param mode: hybrid, vector, keyword 중 하나.
     :param project_id: 인증된 프로젝트.
     :param extra_terms: 키워드 검색에 덧붙일 말.
+    :param query_vector: 미리 만든 질문 임베딩. None이면 OpenSearch가 질문 문장으로 만든다(neural).
+        있으면 같은 k·필터의 knn 절로 검색한다.
     :return: 후보 CANDIDATE_DEPTH개를 가져오는 검색 요청 본문. 임베딩 벡터는 응답에 넣지 않는다.
     """
 
@@ -76,15 +82,24 @@ def build_search_body(
         keyword_clauses.append({"match": {"text": {"query": " ".join(extra_terms), "boost": 0.8}}})
 
     keyword = {"bool": {"should": keyword_clauses, "minimum_should_match": 1, "filter": filters}}
-    vector = {
-        "neural": {
-            "embedding": {
-                "query_text": query,
-                "k": CANDIDATE_DEPTH,
-                "filter": {"bool": {"filter": filters}},
+    vector_filter = {"bool": {"filter": filters}}
+    vector: dict[str, Any]
+    if query_vector is None:
+        vector = {
+            "neural": {
+                "embedding": {"query_text": query, "k": CANDIDATE_DEPTH, "filter": vector_filter}
             }
         }
-    }
+    else:
+        vector = {
+            "knn": {
+                "embedding": {
+                    "vector": list(query_vector),
+                    "k": CANDIDATE_DEPTH,
+                    "filter": vector_filter,
+                }
+            }
+        }
 
     if mode == "keyword":
         search_query: dict[str, Any] = keyword

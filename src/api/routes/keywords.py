@@ -51,17 +51,18 @@ from api.services.keywords import (
     strip_repeated_lines,
 )
 from api.services.model_catalog import project_choice
-from api.services.search import Verified, build_search_body, verified_hits
+from api.services.query_search import ApiSearchClient
+from api.services.search import Verified, verified_hits
 from api.services.synonyms import synonym_terms
 from api.services.usage import RunTracker, track_run
 from domain.common.logging import log_event
 from domain.search.chunk_index import CHUNK_INDEX_ALIAS, KOREAN_ENGLISH_ANALYZER
-from domain.search.client import SearchClient, SearchRejected, SearchUnavailable
+from domain.search.client import SearchRejected, SearchUnavailable
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["keywords"])
 logger = logging.getLogger("folqena.api.keywords")
 Session = Annotated[AsyncSession, Depends(get_session)]
-Search = Annotated[SearchClient, Depends(get_search_client)]
+Search = Annotated[ApiSearchClient, Depends(get_search_client)]
 Gateway = Annotated[GatewayClient, Depends(get_gateway_client)]
 # 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
 Engine = Annotated[AsyncEngine, Depends(get_usage_engine)]
@@ -168,7 +169,7 @@ def evidence_views(evidence: list[TermEvidence]) -> list[EvidenceView]:
 
 
 async def source_chunks(
-    session: AsyncSession, project: UUID, search: SearchClient, query: str
+    session: AsyncSession, project: UUID, search: ApiSearchClient, query: str
 ) -> list[Verified]:
     """
     hybrid 검색 후 DB 확인을 통과한 상위 chunk를 고른다.
@@ -183,10 +184,9 @@ async def source_chunks(
 
     try:
         extra_terms = await synonym_terms(session, project, query)
-        body = build_search_body(query, "hybrid", project, extra_terms)
         # OpenSearch를 기다리는 동안 DB 연결을 쥐지 않는다.
         await release_connection(session)
-        hits = await search.search(CHUNK_INDEX_ALIAS, body)
+        hits = await search.candidates(query, "hybrid", project, extra_terms)
     except SearchUnavailable:
         raise HTTPException(503, detail={"code": "SEARCH_UNAVAILABLE"}) from None
     except SearchRejected:
@@ -200,7 +200,7 @@ async def source_chunks(
 
 
 async def term_buckets(
-    search: SearchClient,
+    search: ApiSearchClient,
     chunk_ids: list[str],
     project: UUID,
     size: int,
@@ -225,7 +225,7 @@ async def term_buckets(
 
 
 async def document_terms(
-    search: SearchClient, project: UUID, query: str, size: int, sources: list[Verified]
+    search: ApiSearchClient, project: UUID, query: str, size: int, sources: list[Verified]
 ) -> list[DocumentTerm]:
     """
     전경 chunk에서 문서 용어 후보를 세고 질의 토큰·근거 없는 용어를 빼 고른다.

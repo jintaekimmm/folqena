@@ -27,8 +27,8 @@ from api.services.answers import (
     AnswerSource,
     source_excerpt,
 )
+from api.services.query_search import ApiSearchClient
 from domain.models import Document
-from domain.search.client import SearchClient
 
 PROJECT_ID = UUID(int=10)
 
@@ -117,14 +117,14 @@ def test_optional_gateway_is_none_when_answers_are_disabled() -> None:
     assert get_optional_gateway_client(settings) is None
 
 
-def unused_search() -> SearchClient:
+def unused_search() -> ApiSearchClient:
     """
     인증서 없이 만든 검색 클라이언트 자리표시를 돌려준다. 출처 수집을 대체하므로 접속하지 않는다.
 
-    :return: 초기화하지 않은 SearchClient.
+    :return: 초기화하지 않은 ApiSearchClient.
     """
 
-    return SearchClient.__new__(SearchClient)
+    return ApiSearchClient.__new__(ApiSearchClient)
 
 
 def replace_search(

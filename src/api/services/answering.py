@@ -40,11 +40,11 @@ from api.services.gateway import (
     GatewayRateLimited,
     GatewayUnavailable,
 )
-from api.services.search import build_search_body, collapse_same_content, verified_hits
+from api.services.query_search import ApiSearchClient
+from api.services.search import collapse_same_content, verified_hits
 from api.services.synonyms import synonym_terms
 from api.services.usage import RunTracker
 from domain.search.chunk_index import CHUNK_INDEX_ALIAS
-from domain.search.client import SearchClient
 
 ANSWER_MAX_TOKENS = 1024
 EXPANSION_MAX_TOKENS = 120
@@ -83,7 +83,7 @@ class AnswerTools:
     """
 
     session: AsyncSession
-    search: SearchClient
+    search: ApiSearchClient
     gateway: GatewayClient
     project_id: UUID
     request_id: UUID
@@ -115,7 +115,7 @@ class AnswerOutcome:
 async def collect_sources(
     session: AsyncSession,
     project: UUID,
-    search: SearchClient,
+    search: ApiSearchClient,
     question: str,
     count: int,
     extra_terms: Sequence[str] = (),
@@ -132,10 +132,9 @@ async def collect_sources(
     :return: S1부터 번호를 붙인 출처 목록.
     """
 
-    request_body = build_search_body(question, "hybrid", project, extra_terms)
     # OpenSearch를 기다리는 동안(검색·앞뒤 chunk 조회) DB 연결을 쥐지 않는다.
     await release_connection(session)
-    hits = await search.search(CHUNK_INDEX_ALIAS, request_body)
+    hits = await search.candidates(question, "hybrid", project, extra_terms)
     groups = collapse_same_content(await verified_hits(session, project, hits), count)
     await release_connection(session)
     sources: list[AnswerSource] = []
@@ -382,7 +381,7 @@ async def produce_answer(
 
 
 async def produce_sources_only(
-    session: AsyncSession, project: UUID, search: SearchClient, question: str, source_count: int
+    session: AsyncSession, project: UUID, search: ApiSearchClient, question: str, source_count: int
 ) -> AnswerOutcome:
     """
     답변 모델 없이 질문으로 한 번 검색해 근거 문단만 고른다. 모델·Gateway를 부르지 않는다.
