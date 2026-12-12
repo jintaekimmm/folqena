@@ -24,7 +24,7 @@ from api.dependencies.answers import get_gateway_client
 from api.dependencies.auth import (
     ProjectViewerOrKey,
 )
-from api.dependencies.database import get_engine, get_session
+from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.search import get_search_client
 from api.dependencies.settings import get_settings
 from api.services.gateway import (
@@ -62,7 +62,8 @@ logger = logging.getLogger("folqena.api.keywords")
 Session = Annotated[AsyncSession, Depends(get_session)]
 Search = Annotated[SearchClient, Depends(get_search_client)]
 Gateway = Annotated[GatewayClient, Depends(get_gateway_client)]
-Engine = Annotated[AsyncEngine, Depends(get_engine)]
+# 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
+Engine = Annotated[AsyncEngine, Depends(get_usage_engine)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 

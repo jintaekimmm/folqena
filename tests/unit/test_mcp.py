@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.config import Settings
 from api.dependencies.auth import ProjectAccess, mcp_key_access
-from api.dependencies.database import get_engine, get_session
+from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.documents import get_storage
 from api.dependencies.search import get_search_client
 from api.dependencies.settings import get_settings
@@ -63,7 +63,7 @@ def client() -> Iterator[TestClient]:
         allowed_hosts=["folqena.internal"]
     )
 
-    for dependency in (get_session, get_engine, get_search_client, get_storage):
+    for dependency in (get_session, get_usage_engine, get_search_client, get_storage):
         app.dependency_overrides[dependency] = unused
 
     with TestClient(app) as test_client:

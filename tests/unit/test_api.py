@@ -133,21 +133,29 @@ def test_deployment_entrypoint_registers_routers() -> None:
 
 def test_engine_is_shared_and_disposed_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    공유 엔진이 앱 종료 시 정리되고 운영용 override 없이 동작하는지 검증한다.
+    공유 엔진과 사용량 기록 전용 엔진이 앱 종료 시 정리되고
+    운영용 override 없이 동작하는지 검증한다.
+
+    사용량 엔진은 요청 엔진과 다른 객체(다른 연결 풀)여야 한다.
 
     :param monkeypatch: 환경변수와 의존성을 테스트 동안 교체하고 복원할 pytest fixture.
     :return: 없음.
     """
 
     from sqlalchemy.ext.asyncio import AsyncEngine
+    from sqlalchemy.pool import AsyncAdaptedQueuePool
 
-    from api.dependencies.database import get_engine
+    from api.dependencies.database import USAGE_POOL_SIZE, get_engine, get_usage_engine
     from api.main import create_app
 
     app = create_app()
 
     assert not app.dependency_overrides
     engine = get_engine()
+    usage_engine = get_usage_engine()
+    assert usage_engine is not engine
+    assert isinstance(usage_engine.pool, AsyncAdaptedQueuePool)
+    assert usage_engine.pool.size() == USAGE_POOL_SIZE
     disposed: list[AsyncEngine] = []
     original_dispose = AsyncEngine.dispose
 
@@ -167,9 +175,11 @@ def test_engine_is_shared_and_disposed_on_shutdown(monkeypatch: pytest.MonkeyPat
 
     with TestClient(app):
         assert get_engine() is engine
+        assert get_usage_engine() is usage_engine
 
-    assert disposed == [engine]
+    assert disposed == [engine, usage_engine]
     assert get_engine.cache_info().currsize == 0
+    assert get_usage_engine.cache_info().currsize == 0
 
 
 @pytest.mark.parametrize("fail_request", [False, True])

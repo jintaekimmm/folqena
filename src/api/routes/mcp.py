@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from api.config import Settings
 from api.dependencies.auth import McpKeyAccess, ProjectAccess
-from api.dependencies.database import get_engine, get_session
+from api.dependencies.database import get_session, get_usage_engine
 from api.dependencies.documents import get_storage
 from api.dependencies.search import get_search_client
 from api.dependencies.settings import get_settings
@@ -260,7 +260,7 @@ async def mcp_endpoint(
     request: Request,
     access: McpKeyAccess,
     session: Annotated[AsyncSession, Depends(get_session)],
-    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    engine: Annotated[AsyncEngine, Depends(get_usage_engine)],
     search: Annotated[SearchClient, Depends(get_search_client)],
     storage: Annotated[ObjectStorage, Depends(get_storage)],
     settings: Annotated[Settings, Depends(get_settings)],

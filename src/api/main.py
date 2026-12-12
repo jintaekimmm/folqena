@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from api.dependencies.answers import close_gateway_client
-from api.dependencies.database import get_engine
+from api.dependencies.database import get_engine, get_usage_engine
 from api.dependencies.search import close_search_client
 from api.dependencies.settings import get_settings
 from api.request_logging import RequestLoggingMiddleware
@@ -62,6 +62,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await close_gateway_client()
         await get_engine().dispose()
         get_engine.cache_clear()
+        await get_usage_engine().dispose()
+        get_usage_engine.cache_clear()
         log_event(logger, "API_STOPPED")
 
 
@@ -76,6 +78,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     # 동시 요청이 들어오기 전에 공유 엔진을 한 번 준비한다.
     get_engine()
+    get_usage_engine()
 
     application = FastAPI(
         title="Folqena",
