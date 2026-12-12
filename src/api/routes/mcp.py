@@ -49,7 +49,7 @@ router = APIRouter(tags=["mcp"])
 logger = logging.getLogger("folqena.api.mcp")
 
 SERVER_NAME = "folqena"
-SERVER_VERSION = "0.1.2"
+SERVER_VERSION = "0.2.0"
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 INSTRUCTIONS = (
     "Folqena 프로젝트 문서를 검색하고 읽는 읽기 전용 도구입니다. "
