@@ -8,6 +8,7 @@ API 시작 시 자동 실행하지 않는다. 모델 등록·배포·pipeline �
 
 1. ML Commons 클러스터 설정을 넣는다(데이터 노드 실행, 파일 chunk 등록 허용, 힙 차단기 한도).
 2. 같은 zip SHA256으로 등록한 모델이 없으면 메타데이터를 등록하고 zip을 8MiB chunk로 올린다.
+   chunk는 UPLOAD_PARALLEL_REQUESTS개씩 동시에 올린다.
 3. 모델을 배포하고, 기준 문장(512토큰을 넘는 문장 포함)의 임베딩이
    manifest 기준값과 같은지 확인한다.
 4. 현재 세대의 임베딩 ingest pipeline을 만들고 현재 세대 chunk 인덱스의 기본 pipeline으로 연결한다.
@@ -27,6 +28,7 @@ import math
 import ssl
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +72,10 @@ UPLOAD_MAX_ATTEMPTS = 10
 DEPLOY_MAX_ATTEMPTS = 6
 DEPLOY_RETRY_SECONDS = 15
 UPLOAD_RETRY_SECONDS = 2
+# chunk 동시 업로드 수. OpenSearch 쪽 chunk 저장이 병목이라 늘려도 효과가 작다.
+# 운영 기본 자원(힙 2g·메모리 6g·CPU 4)에서 2.2GB zip이 순차 327초, 4개 306초, 8개 239초였고
+# 429는 없었다. 올리는 순서는 배포 때 해시 확인에 영향이 없다(조각 번호로 다시 모은다).
+UPLOAD_PARALLEL_REQUESTS = 8
 CLUSTER_SETTINGS = {
     # 단일 노드라 전용 ML 노드가 없다.
     "plugins.ml_commons.only_run_on_ml_node": False,
@@ -296,11 +302,44 @@ def upload_chunk(client: httpx.Client, model_id: str, number: int, content: byte
         time.sleep(attempt * UPLOAD_RETRY_SECONDS)
 
 
+def read_chunk(archive: Path, number: int) -> bytes:
+    """
+    zip에서 번호에 해당하는 조각을 읽는다.
+
+    :param archive: 등록 zip.
+    :param number: 0부터 센 조각 번호.
+    :return: 조각 바이트(마지막 조각은 UPLOAD_CHUNK_BYTES보다 짧다).
+    """
+
+    with archive.open("rb") as stream:
+        stream.seek(number * UPLOAD_CHUNK_BYTES)
+        return stream.read(UPLOAD_CHUNK_BYTES)
+
+
+def upload_archive_chunk(client: httpx.Client, model_id: str, archive: Path, number: int) -> None:
+    """
+    zip의 조각 하나를 읽어 올린다. 작업 스레드에서 호출한다.
+
+    :param client: 스레드끼리 함께 쓰는 OpenSearch HTTP 클라이언트.
+    :param model_id: 메타데이터를 등록한 모델 ID.
+    :param archive: 등록 zip.
+    :param number: 0부터 센 조각 번호.
+    :return: 없음.
+    :raises SearchIndexError: 업로드가 실패한 경우(SEARCH_MODEL_UPLOAD_FAILED_<상태>).
+    """
+
+    upload_chunk(client, model_id, number, read_chunk(archive, number))
+
+
 def upload_chunks(client: httpx.Client, model_id: str, archive: Path, size: int) -> None:
     """
-    zip을 0번부터 순서대로 chunk 업로드한다. 같은 번호를 다시 올리면 덮어쓴다.
+    zip의 모든 조각을 UPLOAD_PARALLEL_REQUESTS개씩 동시에 올린다. 같은 번호를 다시 올리면 덮어쓴다.
 
-    :param client: OpenSearch HTTP 클라이언트.
+    한 조각이라도 실패하면 아직 시작하지 않은 조각은 취소하고, 진행 중인 조각이 끝나기를 기다린 뒤
+    첫 실패를 그대로 던진다. 모델은 REGISTERING으로 남아 다음 실행에서 처음부터 다시 올린다.
+    조각마다 파일을 따로 열어 읽으므로 동시에 메모리에 올라가는 조각은 동시 업로드 수만큼이다.
+
+    :param client: OpenSearch HTTP 클라이언트(httpx.Client는 스레드끼리 함께 쓸 수 있다).
     :param model_id: 메타데이터를 등록한 모델 ID.
     :param archive: 등록 zip.
     :param size: manifest에 기록한 zip 크기.
@@ -312,9 +351,19 @@ def upload_chunks(client: httpx.Client, model_id: str, archive: Path, size: int)
     if archive.stat().st_size != size:
         raise SearchIndexError("SEARCH_MODEL_ZIP_CHANGED")
 
-    with archive.open("rb") as stream:
-        for number in range(math.ceil(size / UPLOAD_CHUNK_BYTES)):
-            upload_chunk(client, model_id, number, stream.read(UPLOAD_CHUNK_BYTES))
+    chunk_count = math.ceil(size / UPLOAD_CHUNK_BYTES)
+    pool = ThreadPoolExecutor(max_workers=UPLOAD_PARALLEL_REQUESTS)
+    futures: list[Future[None]] = [
+        pool.submit(upload_archive_chunk, client, model_id, archive, number)
+        for number in range(chunk_count)
+    ]
+
+    try:
+        for future in futures:
+            future.result()
+    finally:
+        # 실패하면 남은 조각을 취소하고, 성공하면 이미 모두 끝났으므로 바로 정리된다.
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def verify_embeddings(client: httpx.Client, model_id: str, manifest: dict[str, Any]) -> float:
