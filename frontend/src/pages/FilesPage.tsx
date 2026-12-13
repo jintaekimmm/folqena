@@ -1,4 +1,4 @@
-// 파일 화면: 끌어다 놓기·선택 업로드(구성원 이상), 처리 상태 자동 조회, 원본 받기, 분석 결과 열기,
+// 파일 화면: 끌어다 놓기·선택 업로드(구성원 이상, 한 번에 여러 파일), 처리 상태 자동 조회, 원본 받기, 분석 결과 열기,
 // 취소·다시 처리(구성원 이상), 삭제·복원(관리자). 파일 이름·오류 코드는 텍스트로만 표시한다.
 // 목록은 서버에서 20개씩 쪽을 나눠 읽고, 파일 이름 검색·상태 거르기도 서버가 한다.
 // 위쪽 숫자 칸은 검색·거르기와 상관없는 프로젝트 전체 상태별 수(counts)다.
@@ -8,7 +8,7 @@ import {Link} from 'react-router';
 import {explain, getJson, request, sendJson} from '../api';
 import {ConfirmDialog} from '../components/overlay';
 import {useToast} from '../components/toast';
-import {DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
+import {CloseIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
 import {Button, Card, EmptyState, Loading, Notice, Pagination, StatusBadge, Td, Th, compactSelectClass, formatBytes, formatTime, linkButtonClass, useDebounced} from '../components/ui';
 import type {DocumentPage, DocumentStatus, UploadAccepted} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
@@ -17,6 +17,8 @@ import {projectApi, useProject} from './ProjectLayout';
 const DEFAULT_UPLOAD_BYTES = 5 * 1024 * 1024;
 // 서버 값을 받기 전 기본값(시스템 설정의 PDF 최대 쪽수 기본 50쪽).
 const DEFAULT_PDF_PAGES = 50;
+// 한 번에 고를 수 있는 파일 수. 업로드는 화면에서 한 파일씩 차례로 보낸다(서버 API는 요청마다 한 파일).
+const MAX_FILES_PER_UPLOAD = 20;
 // 처리 중 문서가 있으면 처음 2분은 2초마다, 그 뒤로는 10초마다 다시 읽는다.
 // 긴 문서는 분석에 수십 분 걸릴 수 있어(쪽수 비례 제한 시간) 조회를 멈추지 않고 간격만 늘린다.
 const FAST_POLL_INTERVAL_MS = 2000;
@@ -38,6 +40,41 @@ const FILE_TONES: Record<string, string> = {
     jpg: 'text-slate-500',
     jpeg: 'text-slate-500',
 };
+// 업로드할 파일 한 개와 그 진행 상태. key는 멱등성 키로도 쓴다(실패해 다시 보내도 같은 키라 중복 등록되지 않는다).
+interface QueuedFile {
+    key: string;
+    file: File;
+    state: 'waiting' | 'uploading' | 'failed';
+    message: string | null;
+}
+
+// 업로드 결과 요약(한 번 누른 업로드 동안 센다).
+interface UploadSummary {
+    uploaded: number;
+    duplicates: number;
+    failures: {filename: string; message: string}[];
+}
+
+// 화면에서 보내기 전에 막은 업로드(크기 초과). 메시지는 화면에 그대로 보인다.
+class UploadRejected extends Error {}
+
+// 업로드 실패를 목록에 보일 안내 문구로 바꾼다. 서버·네트워크 오류는 공통 오류 안내를 쓴다.
+function uploadFailureMessage(failure: unknown): string {
+    if (failure instanceof UploadRejected) {
+        return failure.message;
+    }
+    return explain(failure);
+}
+
+// 업로드 목록 한 줄의 상태 글: 실패면 이유, 아니면 크기와 대기·업로드 중.
+function queuedFileStatus(item: QueuedFile): string {
+    if (item.state === 'failed') {
+        return item.message ?? '올리지 못했습니다.';
+    }
+    const progress = item.state === 'uploading' ? '업로드 중' : '대기';
+    return `${formatBytes(item.file.size)} · ${progress}`;
+}
+
 // 행 오른쪽 아이콘 버튼(원본·다시 처리·삭제). 이름은 aria-label·title로 준다.
 const ROW_ICON_BUTTON = 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900';
 
@@ -95,10 +132,9 @@ export default function FilesPage() {
     const [stateFilter, setStateFilter] = useState<'' | 'done' | 'processing' | 'problem'>('');
     const searchText = useDebounced(query.trim());
     const [notice, setNotice] = useState<{kind: 'info' | 'error' | 'warning' | 'success'; text: string} | null>(null);
-    const [file, setFile] = useState<File | null>(null);
+    const [queue, setQueue] = useState<QueuedFile[]>([]);
     const [uploading, setUploading] = useState(false);
     const [dragging, setDragging] = useState(false);
-    const idempotencyKey = useRef<string | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
     const polls = useRef(0);
     const [removing, setRemoving] = useState<DocumentStatus | null>(null);
@@ -153,20 +189,46 @@ export default function FilesPage() {
         return () => window.clearTimeout(timer);
     }, [documents, hasActive, load]);
 
-    // 파일을 고르면 새 멱등성 키를 만든다(같은 파일 재전송은 같은 키).
-    function chooseFile(chosen: File | null) {
-        setFile(chosen);
-        idempotencyKey.current = chosen ? crypto.randomUUID() : null;
-        if (!chosen && fileInput.current) {
+    // 고른 파일을 업로드 목록 뒤에 붙인다. 이미 목록에 있는 파일(이름·크기·수정 시각이 같음)은 건너뛰고,
+    // 한 번에 고를 수 있는 수를 넘는 파일은 빼고 알린다. 같은 파일을 다시 고를 수 있게 선택 칸을 비운다.
+    function addFiles(chosen: FileList | null) {
+        const files = Array.from(chosen ?? []);
+        if (fileInput.current) {
             fileInput.current.value = '';
         }
+        if (files.length === 0) {
+            return;
+        }
+
+        const known = new Set(queue.map((item) => `${item.file.name}/${item.file.size}/${item.file.lastModified}`));
+        const fresh = files.filter((file) => !known.has(`${file.name}/${file.size}/${file.lastModified}`));
+        const room = Math.max(0, MAX_FILES_PER_UPLOAD - queue.length);
+        const accepted = fresh.slice(0, room);
+
+        if (fresh.length > room) {
+            setNotice({kind: 'warning', text: `한 번에 ${MAX_FILES_PER_UPLOAD}개까지 올릴 수 있습니다. ${fresh.length - room}개는 목록에 넣지 않았습니다.`});
+        }
+        setQueue((current) => [
+            ...current,
+            ...accepted.map((file): QueuedFile => ({key: crypto.randomUUID(), file, state: 'waiting', message: null})),
+        ]);
     }
 
-    // 끌어다 놓은 첫 파일을 고른다.
+    // 업로드 목록에서 파일 한 개를 뺀다(업로드 중에는 버튼이 없다).
+    function removeQueued(key: string) {
+        setQueue((current) => current.filter((item) => item.key !== key));
+    }
+
+    // 업로드 목록의 파일 한 개 상태를 바꾼다.
+    function updateQueued(key: string, state: QueuedFile['state'], message: string | null) {
+        setQueue((current) => current.map((item) => (item.key === key ? {...item, state, message} : item)));
+    }
+
+    // 끌어다 놓은 파일을 모두 목록에 넣는다.
     function drop(event: DragEvent<HTMLLabelElement>) {
         event.preventDefault();
         setDragging(false);
-        chooseFile(event.dataTransfer.files?.[0] ?? null);
+        addFiles(event.dataTransfer.files);
     }
 
     // 끌고 있는 동안 놓을 자리를 강조한다.
@@ -175,45 +237,83 @@ export default function FilesPage() {
         setDragging(true);
     }
 
-    // 크기를 확인한 뒤 원본을 올린다. 같은 내용 파일이 이미 있으면 알려 준다.
+    // 파일 한 개를 올린다. 크기가 넘으면 보내지 않는다.
+    // 성공하면 같은 내용 파일 수를 돌려주고, 실패하면 안내 문구를 담은 오류를 던진다.
+    async function sendFile(item: QueuedFile): Promise<number> {
+        if (item.file.size > maxUploadBytes) {
+            throw new UploadRejected(`파일 크기는 ${formatMegabytes(maxUploadBytes)} 이하여야 합니다. (UPLOAD_SIZE_LIMIT)`);
+        }
+
+        const response = await request(`${base}/documents?filename=${encodeURIComponent(item.file.name)}`, {
+            method: 'POST',
+            body: item.file,
+            headers: {
+                'Idempotency-Key': item.key,
+                'Content-Type': 'application/octet-stream',
+            },
+        });
+        const accepted = (await response.json()) as UploadAccepted;
+
+        return accepted.same_file_document_ids.length;
+    }
+
+    // 목록의 파일을 차례로 올린다. 올린 파일은 목록에서 빼고, 실패한 파일은 이유와 함께 남겨 다시 올릴 수 있다.
+    // 끝나면 결과를 요약해 알리고 문서 목록을 첫 쪽부터 다시 읽는다.
     async function upload() {
-        if (!file) {
+        const pendingFiles = queue.filter((item) => item.state !== 'uploading');
+        if (pendingFiles.length === 0) {
             return;
         }
-        if (file.size > maxUploadBytes) {
-            setNotice({kind: 'error', text: `파일 크기는 ${formatMegabytes(maxUploadBytes)} 이하여야 합니다. (UPLOAD_SIZE_LIMIT)`});
-            return;
-        }
+
         setUploading(true);
-        setNotice({kind: 'info', text: '원본을 업로드하는 중입니다.'});
-        try {
-            const response = await request(`${base}/documents?filename=${encodeURIComponent(file.name)}`, {
-                method: 'POST',
-                body: file,
-                headers: {
-                    'Idempotency-Key': idempotencyKey.current ?? crypto.randomUUID(),
-                    'Content-Type': 'application/octet-stream',
-                },
-            });
-            const accepted = (await response.json()) as UploadAccepted;
-            const duplicate = accepted.same_file_document_ids.length > 0;
-            if (duplicate) {
-                setNotice({kind: 'warning', text: `같은 내용의 파일이 이미 ${accepted.same_file_document_ids.length}개 있습니다. 업로드는 받았습니다.`});
-            } else {
-                setNotice(null);
-                toast('success', `'${accepted.filename}'을(를) 업로드했습니다. 분석이 끝나면 완료로 바뀝니다.`);
+        setNotice(null);
+        const summary: UploadSummary = {uploaded: 0, duplicates: 0, failures: []};
+
+        for (const item of pendingFiles) {
+            updateQueued(item.key, 'uploading', null);
+            try {
+                const sameFiles = await sendFile(item);
+                summary.uploaded += 1;
+                if (sameFiles > 0) {
+                    summary.duplicates += 1;
+                }
+                removeQueued(item.key);
+            } catch (failure) {
+                const message = uploadFailureMessage(failure);
+                summary.failures.push({filename: item.file.name, message});
+                updateQueued(item.key, 'failed', message);
             }
-            chooseFile(null);
-            polls.current = 0;
-            if (offset === 0) {
-                await load();
-            } else {
-                setOffset(0);
-            }
-        } catch (failure) {
-            setNotice({kind: 'error', text: explain(failure)});
-        } finally {
-            setUploading(false);
+        }
+
+        setUploading(false);
+        reportUpload(summary);
+        polls.current = 0;
+        if (offset === 0) {
+            await load();
+        } else {
+            setOffset(0);
+        }
+    }
+
+    // 업로드 결과를 알린다: 모두 성공이면 알림, 같은 내용 파일·실패가 있으면 화면 안내로 남긴다.
+    // 실패한 파일은 이름과 이유를 안내에 함께 적는다(목록에도 남는다).
+    function reportUpload(summary: UploadSummary) {
+        const parts: string[] = [];
+        if (summary.uploaded > 0) {
+            parts.push(`${summary.uploaded}개를 업로드했습니다.`);
+        }
+        if (summary.duplicates > 0) {
+            parts.push(`그중 ${summary.duplicates}개는 같은 내용의 파일이 이미 있습니다.`);
+        }
+
+        if (summary.failures.length > 0) {
+            const reasons = summary.failures.map((failure) => `${failure.filename}: ${failure.message}`);
+            parts.push(`${summary.failures.length}개는 올리지 못했습니다. ${reasons.join(' / ')}`);
+            setNotice({kind: 'error', text: parts.join(' ')});
+        } else if (summary.duplicates > 0) {
+            setNotice({kind: 'warning', text: parts.join(' ')});
+        } else {
+            toast('success', `${parts.join(' ')} 분석이 끝나면 완료로 바뀝니다.`);
         }
     }
 
@@ -301,32 +401,44 @@ export default function FilesPage() {
                                 <UploadIcon />
                             </span>
                             <span className="min-w-0">
-                                {file ? (
-                                    <>
-                                        <span className="block truncate font-medium text-slate-900">{file.name}</span>
-                                        <span className="block text-xs text-slate-500">{formatBytes(file.size)} · 다른 파일을 선택하려면 다시 누르세요</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <span className="block font-medium text-slate-800">파일을 여기에 끌어다 놓거나 눌러서 선택하세요</span>
-                                        <span className="block text-xs text-slate-500">한 번에 한 파일</span>
-                                    </>
-                                )}
+                                <span className="block font-medium text-slate-800">파일을 여기에 끌어다 놓거나 눌러서 선택하세요</span>
+                                <span className="block text-xs text-slate-500">한 번에 최대 {MAX_FILES_PER_UPLOAD}개 · 다시 누르면 목록에 더합니다</span>
                             </span>
                             <input
                                 ref={fileInput}
                                 id="document-file"
                                 type="file"
+                                multiple
                                 accept=".docx,.pptx,.xlsx,.pdf,.png,.jpg,.jpeg"
                                 aria-label="올릴 원본 파일"
                                 className="sr-only"
-                                onChange={(event) => chooseFile(event.target.files?.[0] ?? null)}
+                                onChange={(event) => addFiles(event.target.files)}
                             />
                         </label>
-                        <Button kind="primary" onClick={upload} disabled={!file || uploading} icon={<UploadIcon size={16} />} className="sm:h-auto sm:px-6">
+                        <Button kind="primary" onClick={upload} disabled={queue.length === 0 || uploading} icon={<UploadIcon size={16} />} className="sm:h-auto sm:px-6">
                             업로드
                         </Button>
                     </div>
+                    {queue.length > 0 && (
+                        <ul aria-label="업로드할 파일" className="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200">
+                            {queue.map((item) => (
+                                <li key={item.key} className="flex items-center gap-3 px-3 py-2 text-sm">
+                                    <FileBadge filename={item.file.name} />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block truncate font-medium text-slate-900">{item.file.name}</span>
+                                        <span className={`block text-xs ${item.state === 'failed' ? 'text-red-600' : 'text-slate-500'}`}>
+                                            {queuedFileStatus(item)}
+                                        </span>
+                                    </span>
+                                    {!uploading && (
+                                        <button type="button" aria-label={`${item.file.name} 빼기`} title="목록에서 빼기" className={ROW_ICON_BUTTON} onClick={() => removeQueued(item.key)}>
+                                            <CloseIcon size={15} />
+                                        </button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
                 </Card>
             )}
             {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
