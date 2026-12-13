@@ -4,11 +4,18 @@ API가 모델 Gateway(LiteLLM, OpenAI 호환 chat completions)에 질의하는 �
 서비스 호출 키(모델·요청 수 제한이 걸린 llm_api 키)만 쓰고 관리자 키는 쓰지 않는다. 사용량 기록을
 연결하도록 프로젝트·요청 ID를 Gateway 사용량 metadata로 보낸다. Gateway는 질의·응답 원문을 저장하지
 않도록 설정돼 있다. 오류는 고정 코드로 알리고 응답 본문은 예외에 넣지 않는다.
+
+서비스 호출 키는 동시 1건으로 제한돼 있다. 이 API 프로세스(Gateway를 부르는 유일한 프로세스)가
+호출을 한 번에 하나씩 보내 다음 호출이 바로 거부(429)되지 않고 앞 호출을 잠시 기다리게 한다.
+Gateway는 응답 전에 끊긴 호출의 자리를 모델이 답을 끝낼 때까지 풀지 않는다. 그래서 취소(답변 멈춤)된
+호출은 응답(스트리밍이면 첫 조각과 함께 오는 응답 헤더)을 받은 뒤 닫고 나서 자리를 넘긴다.
 """
 
+import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -19,6 +26,8 @@ import httpx
 from api.config import Settings
 
 REQUEST_TIMEOUT_SECONDS = 180
+# 앞 모델 호출이 끝나기를 기다리는 최대 시간. 넘으면 호출 제한(ANSWER_RATE_LIMITED)으로 알린다.
+MODEL_SLOT_WAIT_SECONDS = 30
 SSE_DATA_PREFIX = "data:"
 SSE_DONE = "[DONE]"
 
@@ -233,6 +242,72 @@ class GatewayClient:
             timeout=REQUEST_TIMEOUT_SECONDS,
             trust_env=False,
         )
+        # 서비스 호출 키의 동시 1건 제한과 맞춘 이 프로세스의 모델 호출 자리.
+        self.model_slot = asyncio.Lock()
+
+    @asynccontextmanager
+    async def reserved_model_slot(self) -> AsyncIterator[None]:
+        """
+        모델 호출 자리를 잡고, 블록이 끝나면 놓는다.
+
+        :return: 자리를 잡은 동안 블록을 실행하는 컨텍스트 매니저. 놓는 책임은 이 함수에 있다.
+        :raises GatewayRateLimited: MODEL_SLOT_WAIT_SECONDS 안에 자리가 나지 않은 경우.
+        """
+
+        try:
+            async with asyncio.timeout(MODEL_SLOT_WAIT_SECONDS):
+                await self.model_slot.acquire()
+        except TimeoutError:
+            raise GatewayRateLimited("ANSWER_RATE_LIMITED") from None
+
+        try:
+            yield
+        finally:
+            self.model_slot.release()
+
+    async def post_until_answered(self, request: httpx.Request) -> httpx.Response:
+        """
+        요청을 보내고 응답을 받는다. 도중에 취소돼도 응답을 받은 뒤에 취소를 이어 간다.
+
+        끊긴 호출의 자리를 Gateway가 모델이 끝날 때까지 잡고 있으므로, 받고 나서 끝내야 다음 호출이
+        거부되지 않는다. 기다리는 시간은 HTTP 시간 제한(REQUEST_TIMEOUT_SECONDS)을 넘지 않는다.
+
+        :param request: 보낼 chat completions 요청.
+        :return: 받은 응답(본문까지 읽음).
+        :raises httpx.HTTPError: 연결 실패·시간 초과.
+        :raises asyncio.CancelledError: 호출자가 취소한 경우(응답을 받거나 실패한 뒤).
+        """
+
+        sending = asyncio.ensure_future(self.client.send(request))
+        try:
+            return await asyncio.shield(sending)
+        except asyncio.CancelledError:
+            with suppress(httpx.HTTPError):
+                await sending
+            raise
+
+    async def open_stream(self, request: httpx.Request) -> httpx.Response:
+        """
+        스트리밍 요청을 보내 응답 헤더까지 받는다.
+
+        도중에 취소되면 헤더를 받은 뒤 닫고 취소를 이어 간다.
+
+        Gateway는 첫 조각이 나와야 헤더를 보내고, 그 뒤에 끊긴 스트림은 자리를 바로 푼다.
+
+        :param request: 보낼 스트리밍 chat completions 요청.
+        :return: 본문을 아직 읽지 않은 응답. 닫는 책임은 호출자에게 있다.
+        :raises httpx.HTTPError: 연결 실패·시간 초과.
+        :raises asyncio.CancelledError: 호출자가 취소한 경우(헤더를 받아 닫거나 실패한 뒤).
+        """
+
+        sending = asyncio.ensure_future(self.client.send(request, stream=True))
+        try:
+            return await asyncio.shield(sending)
+        except asyncio.CancelledError:
+            with suppress(httpx.HTTPError):
+                response = await sending
+                await response.aclose()
+            raise
 
     async def close(self) -> None:
         """
@@ -262,7 +337,7 @@ class GatewayClient:
         :param model: 부를 Gateway 공개 모델 이름(env 기본 또는 관리자가 고른 custom-chat).
         :param tools: OpenAI 형식 도구 정의. 주면 모델이 도구 호출을 돌려줄 수 있다.
         :return: 응답 문장·Gateway 공개 모델 이름·호출 ID·토큰·추정 비용·지연·도구 호출.
-        :raises GatewayRateLimited: 호출 제한에 걸린 경우(429).
+        :raises GatewayRateLimited: 호출 제한에 걸리거나(429) 앞 호출을 기다리다 시간을 넘긴 경우.
         :raises GatewayUnavailable: 연결 실패·시간 초과·그 밖의 오류 응답.
         """
 
@@ -279,11 +354,14 @@ class GatewayClient:
             if tools:
                 body["tools"] = tools
 
-            response = await self.client.post(
+            request = self.client.build_request(
+                "POST",
                 "/v1/chat/completions",
                 json=body,
                 headers={"x-litellm-spend-logs-metadata": json.dumps(metadata)},
             )
+            async with self.reserved_model_slot():
+                response = await self.post_until_answered(request)
         except httpx.HTTPError:
             raise GatewayUnavailable("ANSWER_MODEL_UNAVAILABLE") from None
 
@@ -333,7 +411,7 @@ class GatewayClient:
         :param model: 부를 Gateway 공개 모델 이름.
         :param on_text: 글자 조각을 받을 비동기 함수(빈 조각은 넘기지 않는다).
         :return: 이어 붙인 응답 문장·사용량·Gateway 호출 ID·지연.
-        :raises GatewayRateLimited: 호출 제한에 걸린 경우(429).
+        :raises GatewayRateLimited: 호출 제한에 걸리거나(429) 앞 호출을 기다리다 시간을 넘긴 경우.
         :raises GatewayUnavailable: 연결 실패·시간 초과·오류 응답·형식이 틀린 스트림.
         """
 
@@ -351,13 +429,20 @@ class GatewayClient:
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
 
-        try:
-            async with self.client.stream(
-                "POST",
-                "/v1/chat/completions",
-                json=body,
-                headers={"x-litellm-spend-logs-metadata": json.dumps(metadata)},
-            ) as response:
+        request = self.client.build_request(
+            "POST",
+            "/v1/chat/completions",
+            json=body,
+            headers={"x-litellm-spend-logs-metadata": json.dumps(metadata)},
+        )
+
+        async with self.reserved_model_slot():
+            try:
+                response = await self.open_stream(request)
+            except httpx.HTTPError:
+                raise GatewayUnavailable("ANSWER_MODEL_UNAVAILABLE") from None
+
+            try:
                 if response.status_code == 429:
                     raise GatewayRateLimited("ANSWER_RATE_LIMITED")
 
@@ -390,8 +475,11 @@ class GatewayClient:
                     if chunk.text:
                         parts.append(chunk.text)
                         await on_text(chunk.text)
-        except httpx.HTTPError:
-            raise GatewayUnavailable("ANSWER_MODEL_UNAVAILABLE") from None
+            except httpx.HTTPError:
+                raise GatewayUnavailable("ANSWER_MODEL_UNAVAILABLE") from None
+            finally:
+                # 멈춤(취소)으로 여기 오면 스트림을 닫아 Gateway가 자리를 바로 풀게 한다.
+                await response.aclose()
 
         return ChatResult(
             content="".join(parts),

@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -30,6 +30,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from starlette.types import Receive, Send
 
 from api.config import Settings
 from api.dependencies.answers import get_optional_gateway_client
@@ -552,6 +553,58 @@ def sse_event(name: str, data: dict[str, Any]) -> str:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+class ClosingStreamingResponse(StreamingResponse):
+    """
+    응답을 끝내면(정상 종료·브라우저 연결 끊김·오류 모두) 이벤트 생성기를 닫는 SSE 응답.
+
+    Starlette(ASGI 2.4)는 연결이 끊기면 다음 조각을 보내다 실패한 자리에서 응답만 끝내고 생성기를
+    닫지 않는다. 그러면 생성기의 finally(답변 작업 취소)가 돌지 않아 모델 호출이 끝까지 이어진다.
+    """
+
+    def __init__(self, events: AsyncGenerator[str], headers: dict[str, str]) -> None:
+        """
+        닫을 이벤트 생성기를 기억하고 text/event-stream 응답을 만든다.
+
+        :param events: 보낼 SSE 이벤트 생성기. 응답이 끝나면 이 클래스가 닫는다.
+        :param headers: 응답 헤더.
+        :return: 없음.
+        """
+
+        super().__init__(events, media_type="text/event-stream", headers=headers)
+        self.events = events
+
+    async def stream_response(self, send: Send) -> None:
+        """
+        이벤트를 보낸 뒤 어떤 경우에도 생성기를 닫는다(생성기의 finally가 답변 작업을 취소한다).
+
+        :param send: ASGI send.
+        :return: 없음.
+        :raises OSError: 브라우저 연결이 끊겨 보내지 못한 경우
+            (Starlette가 ClientDisconnect로 바꾼다).
+        """
+
+        try:
+            await super().stream_response(send)
+        finally:
+            await self.events.aclose()
+
+
+async def wait_for_disconnect(receive: Receive) -> None:
+    """
+    브라우저가 연결을 끊을 때까지 기다린다.
+
+    요청 본문은 이미 읽었으므로 다음 메시지는 연결 종료뿐이다.
+
+    :param receive: 요청의 ASGI receive.
+    :return: 없음(http.disconnect를 받으면 끝난다).
+    """
+
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return
+
+
 async def chat_events(
     engine: AsyncEngine,
     usage_engine: AsyncEngine,
@@ -562,13 +615,16 @@ async def chat_events(
     conversation_id: UUID,
     question: str,
     request_id: UUID,
-) -> AsyncIterator[str]:
+    receive: Receive,
+) -> AsyncGenerator[str]:
     """
     채팅 답변을 SSE 이벤트로 흘려보낸다: 미리 보기 글자는 delta, 저장한 메시지는 done, 실패는 error.
 
     응답을 보내는 동안 요청 세션은 이미 닫혀 있을 수 있어 자체 DB 세션을 연다.
     답변 처리는 별도 task로 돌리고 미리 보기 글자를 queue로 받는다.
-    클라이언트가 연결을 끊으면 task를 취소한다(사용량에는 취소로 남는다).
+    브라우저가 연결을 끊으면(답변 멈춤) 보낼 글자가 없을 때도 바로 알아채 task를 취소한다.
+    그러면 Gateway 호출도 끊겨 다음 질문이 호출 제한(동시 1건)에 걸리지 않는다.
+    사용량에는 취소로 남는다.
     delta는 인용 확인 전 미리 보기이며, 화면은 done의 메시지로 바꿔 보여 줘야 한다.
 
     :param engine: 이 스트림의 DB 세션을 여는 엔진.
@@ -580,10 +636,14 @@ async def chat_events(
     :param conversation_id: 소유를 확인한 대화 ID.
     :param question: 새 질문.
     :param request_id: 요청 ID.
-    :return: SSE 이벤트 문자열을 차례로 내는 비동기 반복자. 끝나면 세션을 닫는다.
+    :param receive: 연결 종료를 알아챌 요청의 ASGI receive.
+    :return: SSE 이벤트 문자열을 차례로 내는 비동기 생성기. 끝나거나 닫히면 답변 작업을 취소하고
+        세션을 닫는다.
     """
 
     previews: asyncio.Queue[str] = asyncio.Queue()
+    disconnected = asyncio.ensure_future(wait_for_disconnect(receive))
+    next_preview: asyncio.Future[str] | None = None
     async with AsyncSession(engine, expire_on_commit=False) as session:
         conversation = await owned_conversation(session, access, conversation_id)
         work = asyncio.create_task(
@@ -603,7 +663,13 @@ async def chat_events(
         try:
             while not work.done() or not previews.empty():
                 next_preview = asyncio.ensure_future(previews.get())
-                await asyncio.wait({work, next_preview}, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(
+                    {work, next_preview, disconnected}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if disconnected.done():
+                    # 답변을 받던 브라우저가 떠났다. finally가 답변 작업을 취소한다.
+                    return
+
                 if next_preview.done():
                     yield sse_event("delta", {"text": next_preview.result()})
                 else:
@@ -618,6 +684,10 @@ async def chat_events(
 
             yield sse_event("done", message_view(message).model_dump(mode="json"))
         finally:
+            disconnected.cancel()
+            if next_preview is not None:
+                next_preview.cancel()
+
             if not work.done():
                 work.cancel()
                 with suppress(asyncio.CancelledError):
@@ -671,10 +741,9 @@ async def stream_message(
         conversation_id,
         payload.question,
         UUID(request.headers["x-request-id"]),
+        request.receive,
     )
 
-    return StreamingResponse(
-        events,
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return ClosingStreamingResponse(
+        events, headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
