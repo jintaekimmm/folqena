@@ -40,6 +40,11 @@ class Document(Base):
             "(deleted_at IS NULL) = (search_data_removed IS NULL)",
             name="documents_deletion_check",
         ),
+        CheckConstraint(
+            "parse_pages_done IS NULL OR (parse_pages_total IS NOT NULL"
+            " AND parse_pages_done BETWEEN 0 AND parse_pages_total)",
+            name="documents_parse_progress_check",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -63,3 +68,6 @@ class Document(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 삭제할 때 사용자가 고른 검색 데이터 처리. True면 chunk를 지우고, False면 삭제 표시만 한다.
     search_data_removed: Mapped[bool | None] = mapped_column(Boolean)
+    # 분석 중인 PDF의 전체 쪽수와 글자 인식을 마친 쪽수. 모르는 형식·분석 전이면 NULL이다.
+    parse_pages_done: Mapped[int | None] = mapped_column(Integer)
+    parse_pages_total: Mapped[int | None] = mapped_column(Integer)

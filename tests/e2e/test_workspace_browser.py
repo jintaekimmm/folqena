@@ -5,6 +5,7 @@
 - Office 출처: 실제 worker가 처리한 합성 PPTX·XLSX의 분석 화면에서 페이지 선택지가
   슬라이드·시트 이름으로 보이는지 본다.
 - 여러 파일 업로드: 한 번에 고른 파일을 차례로 올리고, 크기를 넘는 파일은 이유와 함께 목록에 남긴다.
+- 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
   로그인·보안(실패 잠금 횟수)을 구역별로 저장하면 저장 응답과 화면 값이 바뀌는지 본다
@@ -166,6 +167,57 @@ async def test_browser_uploads_several_files_and_keeps_failures() -> None:
 
         await queue.get_by_role("button", name="large.pdf 빼기").click()
         await expect(queue).to_have_count(0)
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_file_list_shows_page_progress() -> None:
+    """
+    실제 업로드한 문서의 목록 응답을 분석 중·진행 쪽수로 바꿔, 파일 목록에 "3/12쪽"이 보이고
+    모든 쪽을 마치면 "마무리 중"으로 바뀌는지 확인한다. 쪽수 계산·저장은 통합 검사가 맡는다.
+
+    :return: 없음.
+    """
+
+    progress = {"done": 3}
+
+    async def running_list(route: Route) -> None:
+        """
+        실제 목록 응답의 첫 문서를 진행 쪽수가 있는 분석 중 문서로 바꿔 돌려준다.
+
+        :param route: 가로챈 문서 목록 요청.
+        :return: 없음.
+        """
+
+        response = await route.fetch()
+        page = await response.json()
+        if page["items"]:
+            page["items"][0] |= {
+                "status": "running",
+                "parse_pages_done": progress["done"],
+                "parse_pages_total": 12,
+            }
+        await route.fulfill(response=response, json=page)
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.locator("#document-file").set_input_files(
+            {"name": "pages.xlsx", "mimeType": "application/octet-stream", "buffer": make_xlsx()}
+        )
+        await page.get_by_role("button", name="업로드", exact=True).click()
+        await expect(document_row(page, "pages.xlsx")).to_have_count(1)
+
+        await page.route(f"**/api/projects/{project_id}/documents?*", running_list)
+        await page.reload()
+        row = document_row(page, "pages.xlsx")
+        await expect(row).to_contain_text("3/12쪽")
+
+        progress["done"] = 12
+        await expect(row).to_contain_text("12쪽 읽음 · 마무리 중", timeout=10000)
         assert not await page.page_errors()
         await browser.close()
 
