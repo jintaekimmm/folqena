@@ -20,9 +20,14 @@ from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc.document import DoclingDocument
 
 from domain.common.ooxml import InvalidDocument
-from domain.common.system_settings import PARSE_TIMEOUT_SECONDS, PDF_MAX_PAGES
+from domain.common.system_settings import PDF_MAX_PAGES
 from worker.docling_plugin import FolqenaOcrOptions
-from worker.parse_limits import PARSER_CPU_THREADS
+from worker.parse_limits import (
+    DEFAULT_PARSE_LIMITS,
+    PARSER_CPU_THREADS,
+    ParseLimits,
+    parse_timeout_for_pages,
+)
 from worker.parse_pdf import (
     MAX_PAGE_OBJECTS,
     MAX_TEXT_CHARACTERS,
@@ -74,13 +79,13 @@ def verify_structure_models(root: Path) -> None:
             raise InvalidDocument("STRUCTURE_MODEL_CHECKSUM_MISMATCH")
 
 
-def validate_structure_pdf(content: bytes, max_pages: int = PDF_MAX_PAGES.default) -> None:
+def validate_structure_pdf(content: bytes, max_pages: int = PDF_MAX_PAGES.default) -> int:
     """
     모델 로드 전에 페이지·객체·문자·폼 깊이·회전·최소 OCR 해상도(100dpi) 상한을 검사한다.
 
     :param content: API/worker가 파일 크기와 checksum을 확인한 PDF bytes.
     :param max_pages: 분석할 수 있는 최대 쪽수(관리 화면의 문서 분석 설정).
-    :return: 없음.
+    :return: 검사를 통과한 PDF 쪽수.
     :raises InvalidDocument: 페이지·객체·문자·폼 깊이·회전·픽셀 상한을 위반하는 경우.
     """
 
@@ -110,22 +115,25 @@ def validate_structure_pdf(content: bytes, max_pages: int = PDF_MAX_PAGES.defaul
                 # 대형 페이지는 픽셀 상한에 맞춰 해상도를 낮추고, 100dpi 미만이 필요하면 거부한다.
                 page_render_scale(width, height)
 
+        return len(document)
+
 
 def convert_structure_pdf(
     source: Path,
     models: Path,
     evidence: Path,
-    max_pages: int = PDF_MAX_PAGES.default,
-    timeout_seconds: int = PARSE_TIMEOUT_SECONDS.default,
+    limits: ParseLimits = DEFAULT_PARSE_LIMITS,
 ) -> DoclingDocument:
     """
     레이아웃→OCR→표 구조→문서 조립을 CPU에서 실행하고 부분 성공을 거부한다.
 
+    쪽수를 검사한 뒤 PDF_PAGES_COUNTED 진행 이벤트로 부모 worker에 알린다(부모는 그 쪽수로
+    제한 시간과 lease를 늘린다). Docling 문서 시간 제한도 같은 쪽수 기준 제한 시간을 쓴다.
+
     :param source: 작업별 임시 디렉터리의 원본 PDF.
     :param models: 명시적으로 준비한 고정 구조 모델 경로.
     :param evidence: 이 작업만 사용하는 비공개 OCR 근거 경로. 호출자가 삭제한다.
-    :param max_pages: 분석할 수 있는 최대 쪽수.
-    :param timeout_seconds: Docling 문서 시간 제한(분석 제한 시간). 넘으면 부분 결과라 실패한다.
+    :param limits: 최대 쪽수·분석 제한 시간·쪽당 추가 시간. 제한 시간을 넘으면 부분 결과라 실패한다.
     :return: 제목·표/행열/셀·읽기 순서를 포함하는 Docling 문서.
     :raises InvalidDocument: 모델/자원 검사·완전 변환·셀 개수 계약에 실패한 경우.
     """
@@ -133,7 +141,8 @@ def convert_structure_pdf(
     from worker.ruled_table_model import RuledTableOptions
     from worker.tableformer_cache import install_projection_cache
 
-    validate_structure_pdf(source.read_bytes(), max_pages)
+    pages = validate_structure_pdf(source.read_bytes(), limits.pdf_max_pages)
+    report_progress(ParserProgress(event="PDF_PAGES_COUNTED", total_pages=pages))
     verify_structure_models(models)
     options = PdfPipelineOptions(
         artifacts_path=models,
@@ -144,7 +153,7 @@ def convert_structure_pdf(
         do_ocr=True,
         do_table_structure=True,
         generate_page_images=False,
-        document_timeout=timeout_seconds,
+        document_timeout=parse_timeout_for_pages(limits, pages),
         ocr_options=FolqenaOcrOptions(evidence_directory=evidence, replace_broken_text_layer=True),
         table_structure_options=RuledTableOptions(
             mode=TableFormerMode.ACCURATE, evidence_directory=evidence

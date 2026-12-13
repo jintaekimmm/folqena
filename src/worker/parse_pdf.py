@@ -61,6 +61,8 @@ def parse_pdf(
     """
     페이지·객체·문자 상한을 검사하고 실제 텍스트 사각형과 페이지 번호를 보존한다.
 
+    쪽수 상한을 통과하면 PDF_PAGES_COUNTED 진행 이벤트로 쪽수를 부모 worker에 알린다.
+
     PDFium 객체는 성공/실패 모두 닫는다. OCR이 꺼져 있으면 이미지/빈 페이지를 OCR 필요로 거부한다.
 
     :param ocr: 설정한 실행 장치의 RapidOCR adapter. None이면 OCR 필요 파일을 거부한다.
@@ -74,6 +76,9 @@ def parse_pdf(
         with pdfium.PdfDocument(content) as source:
             if not 0 < len(source) <= max_pages:
                 raise InvalidDocument("PDF_PAGE_LIMIT")
+
+            # 부모 worker는 이 쪽수로 분석 제한 시간과 lease를 늘린다.
+            report_progress(ParserProgress(event="PDF_PAGES_COUNTED", total_pages=len(source)))
 
             document = DoclingDocument(name="PDF document")
             total_characters = 0

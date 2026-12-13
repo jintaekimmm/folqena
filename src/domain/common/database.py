@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from domain.common.config import Settings
 
-SCHEMA_REVISION = "0001_initial"
+SCHEMA_REVISION = "0002_parse_timeout_per_page"
 
 
 def create_database_engine(settings: Settings, pool_size: int | None = None) -> AsyncEngine:

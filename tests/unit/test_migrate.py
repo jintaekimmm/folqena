@@ -3,16 +3,20 @@ migration 명령이 DB에 기록된 revision 중 이 코드가 모르는 것을 
 """
 
 from api.migrate import known_revisions, migration_config, unknown_revisions
+from domain.common.database import SCHEMA_REVISION
 
 
-def test_known_revisions_include_initial_revision() -> None:
+def test_known_revisions_include_initial_and_current_revision() -> None:
     """
-    패키지에 든 migration 목록에 첫 revision이 들어 있는지 확인한다.
+    패키지에 든 migration 목록에 첫 revision과 코드가 기대하는 현재 revision이 들어 있는지 확인한다.
 
     :return: 없음.
     """
 
-    assert "0001_initial" in known_revisions(migration_config())
+    known = known_revisions(migration_config())
+
+    assert "0001_initial" in known
+    assert SCHEMA_REVISION in known
 
 
 def test_unknown_revisions_are_empty_for_known_or_empty_database() -> None:

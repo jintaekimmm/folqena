@@ -1,6 +1,7 @@
 """
 worker가 파서 자식 프로세스에 넘기는 분석 범위 상한(PDF 쪽수·PPTX 슬라이드 수·Office 그림 OCR 수)과
-분석 제한 시간이다. 제한 시간은 구조 분석(Docling)의 문서 시간 제한에도 쓴다.
+분석 제한 시간·PDF 쪽당 추가 시간이다. PDF의 실제 제한 시간(parse_timeout_for_pages)은 worker 부모의
+시간 제한과 구조 분석(Docling)의 문서 시간 제한에 같이 쓴다.
 
 worker는 관리 화면의 문서 분석 설정에서 값을 꺼내 임시 폴더의 limits.json으로 쓰고, 파서 자식은
 명령 인자로 받은 그 파일을 이 모델로 검증해 쓴다. 범위는 domain.common.system_settings와 같다.
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from domain.common.system_settings import (
     DEFAULT_SYSTEM_SETTINGS,
     OFFICE_MAX_IMAGES,
+    PARSE_TIMEOUT_PER_PAGE_SECONDS,
     PARSE_TIMEOUT_SECONDS,
     PDF_MAX_PAGES,
     PPTX_MAX_SLIDES,
@@ -38,6 +40,11 @@ class ParseLimits(BaseModel):
     parse_timeout_seconds: int = Field(
         ge=PARSE_TIMEOUT_SECONDS.minimum, le=PARSE_TIMEOUT_SECONDS.maximum, strict=True
     )
+    parse_timeout_per_page_seconds: int = Field(
+        ge=PARSE_TIMEOUT_PER_PAGE_SECONDS.minimum,
+        le=PARSE_TIMEOUT_PER_PAGE_SECONDS.maximum,
+        strict=True,
+    )
     pdf_max_pages: int = Field(ge=PDF_MAX_PAGES.minimum, le=PDF_MAX_PAGES.maximum, strict=True)
     pptx_max_slides: int = Field(
         ge=PPTX_MAX_SLIDES.minimum, le=PPTX_MAX_SLIDES.maximum, strict=True
@@ -57,6 +64,7 @@ def parse_limits_of(documents: DocumentSettings) -> ParseLimits:
 
     return ParseLimits(
         parse_timeout_seconds=documents.parse_timeout_seconds,
+        parse_timeout_per_page_seconds=documents.parse_timeout_per_page_seconds,
         pdf_max_pages=documents.pdf_max_pages,
         pptx_max_slides=documents.pptx_max_slides,
         office_max_images=documents.office_max_images,
@@ -73,6 +81,23 @@ def read_parse_limits(path: Path) -> ParseLimits:
     """
 
     return ParseLimits.model_validate_json(path.read_bytes())
+
+
+def parse_timeout_for_pages(limits: ParseLimits, pages: int) -> int:
+    """
+    PDF 쪽수를 반영한 실제 분석 제한 시간(초)을 계산한다.
+
+    분석 제한 시간 + 쪽당 추가 시간 × 쪽수이고, 분석 제한 시간 설정의 최댓값(3600초)을 넘지 않는다.
+    쪽당 추가 시간이 0이면 쪽수와 관계없이 분석 제한 시간 그대로다.
+
+    :param limits: 문서를 가져갈 때 읽은 분석 범위 상한.
+    :param pages: 파서 자식이 센 PDF 쪽수(1 이상, PDF 최대 쪽수 이하).
+    :return: 실제 분석 제한 시간(초).
+    """
+
+    extended = limits.parse_timeout_seconds + limits.parse_timeout_per_page_seconds * pages
+
+    return min(extended, PARSE_TIMEOUT_SECONDS.maximum)
 
 
 # 기본 문서 분석 설정의 상한. 직접 호출하는 검사·도구가 상한을 따로 주지 않을 때 쓴다.
