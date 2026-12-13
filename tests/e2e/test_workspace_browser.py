@@ -4,6 +4,7 @@
 
 - Office 출처: 실제 worker가 처리한 합성 PPTX·XLSX의 분석 화면에서 페이지 선택지가
   슬라이드·시트 이름으로 보이는지 본다.
+- 여러 파일 업로드: 한 번에 고른 파일을 차례로 올리고, 크기를 넘는 파일은 이유와 함께 목록에 남긴다.
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
   로그인·보안(실패 잠금 횟수)을 구역별로 저장하면 저장 응답과 화면 값이 바뀌는지 본다
@@ -31,12 +32,20 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from playwright.async_api import Page, Request, Route, async_playwright, expect
+from playwright.async_api import (
+    FilePayload,
+    Page,
+    Request,
+    Route,
+    async_playwright,
+    expect,
+)
 
 from domain.common.system_settings import DEFAULT_SYSTEM_SETTINGS
 from tests.e2e.test_documents_browser import (
     WEB,
     browser_login,
+    document_row,
     isolated_browser_target,
     open_project,
     upload_in_browser,
@@ -116,6 +125,47 @@ async def test_browser_office_sources_show_slides_and_sheets() -> None:
             "Quarterly budget review in March"
         )
         await page.screenshot(path="/artifacts/office-sheet-source.png", full_page=True)
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_uploads_several_files_and_keeps_failures() -> None:
+    """
+    파일 화면에서 세 파일을 한 번에 골라 올린다. 두 파일은 목록에 들어가고, 업로드 최대 크기
+    (기본 5MB)를 넘는 파일은 보내지 않고 이유와 함께 업로드 목록에 남으며 빼기로 지울 수 있다.
+
+    :return: 없음.
+    """
+
+    too_large = b"%PDF-1.7\n" + b"0" * (6 * 1024 * 1024)
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await open_project(page)
+
+        binary = "application/octet-stream"
+        files: list[FilePayload] = [
+            {"name": "deck.pptx", "mimeType": binary, "buffer": make_pptx()},
+            {"name": "sheet.xlsx", "mimeType": binary, "buffer": make_xlsx()},
+            {"name": "large.pdf", "mimeType": binary, "buffer": too_large},
+        ]
+        await page.locator("#document-file").set_input_files(files)
+        queue = page.get_by_role("list", name="업로드할 파일")
+        await expect(queue.locator("li")).to_have_count(3)
+
+        await page.get_by_role("button", name="업로드", exact=True).click()
+        await expect(page.get_by_text("2개를 업로드했습니다.")).to_be_visible()
+        await expect(document_row(page, "deck.pptx")).to_have_count(1)
+        await expect(document_row(page, "sheet.xlsx")).to_have_count(1)
+        await expect(document_row(page, "large.pdf")).to_have_count(0)
+        await expect(queue.locator("li")).to_have_count(1)
+        await expect(queue).to_contain_text("UPLOAD_SIZE_LIMIT")
+
+        await queue.get_by_role("button", name="large.pdf 빼기").click()
+        await expect(queue).to_have_count(0)
         assert not await page.page_errors()
         await browser.close()
 
