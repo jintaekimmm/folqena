@@ -5,7 +5,8 @@
 OCR_ENABLED=true일 때만 준비한 로컬 모델로 이미지 OCR을 수행한다.
 stdout의 검증된 진행 이벤트만 부모 worker가 기록하며 stderr 원문은 버린다.
 실패하면 오류 코드(.error 파일)와 함께 예외 종류·호출 경로를 PARSER_FAILED 진행 이벤트로 알린다.
-worker는 --standby로 띄워 모듈을 미리 불러 두게 하고, 처리할 경로는 stdin 한 줄(JSON)로 넘긴다.
+worker는 --standby <작업 폴더>로 띄워 모듈을 미리 불러 두게 하고(구조 분석 설치는 그 폴더를 근거
+경로로 쓰는 변환기와 모델까지 준비한다), 처리할 경로는 stdin 한 줄(JSON)로 넘긴다.
 네이티브 라이브러리가 비정상 종료하면 faulthandler가 Python 호출 위치를 .fault 파일에 남긴다.
 """
 
@@ -20,7 +21,7 @@ import resource
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.document_converter import DocumentConverter
@@ -44,6 +45,9 @@ from worker.parse_office import OfficeResult, feature_issues, parse_office, qual
 from worker.parse_pdf import parse_pdf
 from worker.parser_process import ParserRequest
 from worker.progress import ParserProgress, report_progress
+
+if TYPE_CHECKING:
+    from worker.structure import PreparedStructure
 
 MAX_RESULT_BYTES = 8 * 1024 * 1024
 # OCR을 쓰지 않는 Office 형식(이미지는 읽지 않고 품질 검토 사유로 남긴다).
@@ -75,13 +79,20 @@ STRUCTURE_PRELOAD_MODULES = (
 MAX_REQUEST_BYTES = 4096
 
 
-def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PARSE_LIMITS) -> None:
+def parse(
+    input_path: Path,
+    output_path: Path,
+    limits: ParseLimits = DEFAULT_PARSE_LIMITS,
+    structure: "PreparedStructure | None" = None,
+) -> None:
     """
     원본을 다시 검증하고 텍스트/표가 있는 결과와 품질 진단을 JSON으로 기록한다.
 
     :param input_path: worker가 만든 전용 임시 디렉터리의 원본 경로.
     :param output_path: 같은 임시 디렉터리에 쓸 구조화 결과 경로.
     :param limits: 관리 화면의 문서 분석 설정에서 온 쪽수·슬라이드·그림 상한과 분석 제한 시간.
+    :param structure: 대기 중에 모델을 불러 둔 구조 분석 변환기. None이면 PDF를 받은 뒤
+        결과 경로 옆 structure-evidence를 근거 경로로 새로 만든다.
     :return: 없음.
     :raises ValueError: 부분 성공·빈 결과·출력 상한 초과인 경우.
     """
@@ -109,17 +120,16 @@ def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PAR
             if ocr is None:
                 raise ValueError("STRUCTURE_OCR_REQUIRED")
 
-            from worker.structure import convert_structure_pdf
+            from worker.structure import convert_structure_pdf, prepare_structure
             from worker.structure_result import build_structure_payload
 
-            evidence = output_path.parent / "structure-evidence"
-            document = convert_structure_pdf(
-                input_path,
-                Path(os.environ.get("STRUCTURE_MODELS_PATH", "/structure-models")),
-                evidence,
-                limits,
-            )
-            payload = build_structure_payload(document, content, evidence)
+            if structure is None:
+                structure = prepare_structure(
+                    structure_models_path(), output_path.parent / "structure-evidence"
+                )
+
+            document = convert_structure_pdf(input_path, structure, limits.pdf_max_pages)
+            payload = build_structure_payload(document, content, structure.evidence)
             encoded = json.dumps(payload, ensure_ascii=False).encode()
             if len(encoded) > MAX_RESULT_BYTES:
                 raise ValueError("PARSED_RESULT_SIZE_LIMIT")
@@ -239,7 +249,8 @@ def main() -> None:
     """
     Linux 자원 상한을 설정하고 정해진 경로(원본·결과·limits.json)의 문서 하나만 변환한다.
 
-    경로는 명령 인자 세 개로 받거나, --standby이면 모듈을 미리 불러 둔 뒤 stdin 한 줄로 받는다.
+    경로는 명령 인자 세 개로 받거나, --standby <작업 폴더>이면 모듈(구조 분석 설치는 모델까지)을
+    미리 준비한 뒤 stdin 한 줄로 받는다.
 
     실패하면 오류 코드를 .error 파일에 쓰고, 예외 종류·호출 경로를 PARSER_FAILED 이벤트로 알린다.
     걸리는 시간은 부모 worker의 분석 제한 시간(관리 화면의 시스템 설정, 기본 300초)이 제한한다.
@@ -249,9 +260,11 @@ def main() -> None:
     :raises SystemExit: 변환 실패 또는 잘못된 인자·작업 줄이면 종료 코드 1.
     """
 
-    if sys.argv[1:] == ["--standby"]:
+    structure: PreparedStructure | None = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--standby":
         set_resource_limits()
         preload_modules()
+        structure = prepare_standby_structure(Path(sys.argv[2]))
         request = read_request()
         input_path, output_path, limits_path = (
             request.input_path,
@@ -272,7 +285,7 @@ def main() -> None:
     faulthandler.enable(file=fault_file, all_threads=False)
 
     try:
-        parse(input_path, output_path, read_parse_limits(limits_path))
+        parse(input_path, output_path, read_parse_limits(limits_path), structure)
     except ValueError as error:
         known = {
             "PDF_PARSER_INVALID",
@@ -385,6 +398,48 @@ def preload_modules() -> None:
 
     for name in names:
         importlib.import_module(name)
+
+
+def structure_models_path() -> Path:
+    """
+    구조 모델 경로를 환경 변수(STRUCTURE_MODELS_PATH)에서 읽는다.
+
+    :return: 읽기 전용으로 마운트한 구조 모델 경로. 없으면 /structure-models.
+    """
+
+    return Path(os.environ.get("STRUCTURE_MODELS_PATH", "/structure-models"))
+
+
+def prepare_standby_structure(work_directory: Path) -> "PreparedStructure | None":
+    """
+    구조 분석 설치(PDF_PARSER=docling, OCR_ENABLED=true)면 문서를 받기 전에 변환기·모델을 준비한다.
+
+    근거 경로는 부모 worker가 이 자식에게 준 작업 폴더 안의 structure-evidence다.
+    준비가 실패하면(모델 체크섬 불일치 등) None을 돌려준다. 그러면 parse가 PDF를 받은 뒤 다시
+    준비하면서 같은 오류를 그 문서의 오류 코드로 보고한다(문서 없이 자식이 끝나면 오류가 문서에
+    남지 않는다).
+
+    :param work_directory: 부모가 만들고 정리하는 이 자식 전용 폴더.
+    :return: 준비한 변환기. 구조 분석 설치가 아니거나 준비가 실패하면 None.
+    :raises SystemExit: 작업 폴더가 디렉터리가 아니면 종료 코드 1.
+    """
+
+    if not work_directory.is_dir():
+        raise SystemExit(1)
+
+    structure_install = (
+        os.environ.get("PDF_PARSER") == "docling" and os.environ.get("OCR_ENABLED") == "true"
+    )
+    if not structure_install:
+        return None
+
+    from worker.structure import prepare_structure
+
+    try:
+        return prepare_structure(structure_models_path(), work_directory / "structure-evidence")
+    except Exception:
+        # 오류를 버리지 않는다. parse가 같은 준비를 다시 해 문서 오류 코드로 보고한다.
+        return None
 
 
 def read_request() -> ParserRequest:

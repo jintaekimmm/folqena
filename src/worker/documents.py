@@ -670,9 +670,10 @@ async def run_parser(
         started = time.monotonic()
         loop = asyncio.get_running_loop()
         parse_started = loop.time()
-        process = await standby.start(
+        run = await standby.start(
             ParserRequest(input_path=input_path, output_path=output_path, limits_path=limits_path)
         )
+        process = run.process
         assert process.stdout is not None
         pages_counted: asyncio.Future[int] = loop.create_future()
         deadline_extended = False
@@ -709,6 +710,8 @@ async def run_parser(
             raise ProcessingFailure("PARSE_TIMEOUT") from None
         finally:
             await stop_parser(process)
+            # 자식 작업 폴더(구조 분석 근거)를 지운다. 결과 파일은 문서 임시 폴더에 있다.
+            run.close()
 
             if not progress.done():
                 progress.cancel()
