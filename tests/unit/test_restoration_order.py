@@ -135,3 +135,39 @@ def test_evidence_file_order_preserves_full_payload(tmp_path: Path) -> None:
         assert list(structure["raw_ocr_pages"]) == ["1", "2", "10"]
 
     assert len(set(payloads)) == 1
+
+
+def test_table_runtime_uses_latest_snapshot(tmp_path: Path) -> None:
+    """
+    표 기록 파일 이름순과 처리 순서가 달라도 가장 나중(누적 픽셀 수가 가장 큰) OCR 기록을 쓴다.
+
+    표 모델은 기록마다 OCR 누적값을 찍어 둔다. 6쪽 표보다 7쪽 표를 먼저 처리하면
+    파일 이름순 마지막 기록이 가장 나중 값이 아니게 된다.
+
+    :param tmp_path: Docker 안의 격리 임시 경로.
+    :return: 없음.
+    """
+
+    document, pages = document_and_pages()
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "headers.json").write_text("[]")
+    for page, cells in pages.items():
+        (evidence / f"page-{page}.json").write_text(
+            json.dumps([cell.model_dump(mode="json") for cell in cells])
+        )
+
+    snapshots = {"table-3-4.json": 0, "table-6-6.json": 900, "table-7-19.json": 300}
+    for name, pixels in snapshots.items():
+        providers = ["CPUExecutionProvider"] if pixels else []
+        record = {
+            "page_no": int(name.split("-")[1]),
+            "runtime": {"processed_pixels": pixels, "runtime": {"providers": providers}},
+            "cells": [],
+        }
+        (evidence / name).write_text(json.dumps(record))
+
+    payload = build_structure_payload(document, make_pdf(pages=10), evidence)
+    runtime = payload["ocr"]
+    assert isinstance(runtime, dict)
+    assert runtime["processed_pixels"] == 900

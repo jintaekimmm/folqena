@@ -158,22 +158,16 @@ def update_spacing_targets(document: DoclingDocument, recognition: RecognitionRe
                 item.prov[0].charspan = (0, len(text))
 
 
-def recognize_spacing_line(
-    image: Image,
-    line: RecognitionLine,
-    scale: tuple[float, float],
-    image_path: Path,
-    report: SpacingReport,
-) -> None:
+def spacing_crop_box(
+    image: Image, line: RecognitionLine, scale: tuple[float, float]
+) -> tuple[int, int, int, int] | Literal["empty_region", "region_limit"]:
     """
-    실제 줄 영역 한 장을 독립 인식하고 추가 공백 합의와 호출 실패를 보존한다.
+    실제 줄 영역을 렌더 픽셀 박스로 바꾸고 빈 영역·면적 상한을 검사한다.
 
-    :param image: 현재 페이지의 300dpi RGB 렌더. 호출자가 종료한다.
-    :param line: 기존 선택 줄. 합의한 추가 공백과 사유만 변경한다.
+    :param image: 현재 페이지의 300dpi RGB 렌더.
+    :param line: 기존 선택 줄.
     :param scale: 페이지 포인트를 실제 픽셀로 옮기는 가로/세로 배율.
-    :param image_path: 현재 작업의 임시 PNG. 종료 시 호출자가 디렉터리를 정리한다.
-    :param report: 작업별 실제 호출 수·선택 전 줄·실패를 추가할 보고서.
-    :return: 없음.
+    :return: 잘라낼 (left, top, right, bottom) 박스, 또는 검사에 걸린 실패 코드.
     """
 
     sx, sy = scale
@@ -186,25 +180,38 @@ def recognize_spacing_line(
     )
     width, height = box[2] - box[0], box[3] - box[1]
 
-    if width <= 0 or height <= 0 or width * height > 2_000_000:
-        report.failures.append(
-            SpacingFailure(
-                page_no=line.page_no,
-                line_id=line.id,
-                code="empty_region" if width <= 0 or height <= 0 else "region_limit",
-            )
-        )
-        return
+    if width <= 0 or height <= 0:
+        return "empty_region"
 
-    with image.crop(box) as crop:
-        crop.save(image_path)
+    if width * height > 2_000_000:
+        return "region_limit"
 
-    report.calls += 1
+    return box
+
+
+def run_spacing_batch(
+    image_paths: list[Path], list_path: Path
+) -> list[str] | Literal["timeout", "process_failed"]:
+    """
+    줄 이미지 여러 장을 Tesseract 프로세스 하나로 읽는다.
+
+    프로세스 시작·모델 로드를 줄마다 반복하지 않으려고 이미지 목록 파일을 입력으로 준다.
+    Tesseract는 이미지마다 인식 문구 뒤에 페이지 구분자(\\f)를 붙이므로 그 기준으로 나눈다.
+    제한 시간은 줄당 3초를 합한 값이다.
+
+    :param image_paths: 줄 이미지 경로(읽을 순서).
+    :param list_path: 이미지 목록을 쓸 임시 파일. 호출자의 임시 디렉터리와 함께 지워진다.
+    :return: 이미지 순서와 같은 인식 문구 목록(앞뒤 공백 제거).
+        시간 초과면 timeout, 비정상 종료·출력 개수 불일치면 process_failed.
+    """
+
+    list_path.write_text("".join(f"{path}\n" for path in image_paths), encoding="utf-8")
+
     try:
         result = subprocess.run(
             [
                 str(SPACING_ROOT / "bin/tesseract"),
-                str(image_path),
+                str(list_path),
                 "stdout",
                 "-l",
                 "kor+eng",
@@ -217,22 +224,35 @@ def recognize_spacing_line(
             text=True,
             encoding="utf-8",
             check=True,
-            timeout=3,
+            timeout=3 * len(image_paths),
             env=spacing_environment(),
         )
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-        report.failures.append(
-            SpacingFailure(
-                page_no=line.page_no,
-                line_id=line.id,
-                code="timeout"
-                if isinstance(error, subprocess.TimeoutExpired)
-                else "process_failed",
-            )
-        )
-        return
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except subprocess.CalledProcessError:
+        return "process_failed"
 
-    candidate = result.stdout.strip()
+    texts = result.stdout.split("\f")
+    # 마지막 이미지 뒤의 구분자가 만드는 빈 꼬리를 뺀다.
+    if texts and not texts[-1].strip():
+        texts.pop()
+
+    if len(texts) != len(image_paths):
+        return "process_failed"
+
+    return [text.strip() for text in texts]
+
+
+def apply_spacing_candidate(line: RecognitionLine, candidate: str, report: SpacingReport) -> None:
+    """
+    독립 인식 문구로 추가 공백 합의를 확인하고 합의하면 줄 문구와 사유를 바꾼다.
+
+    :param line: 기존 선택 줄. 합의한 추가 공백과 사유만 변경한다.
+    :param candidate: 같은 줄 영역의 독립 인식 문구.
+    :param report: 선택 전 줄·실패를 추가할 보고서.
+    :return: 없음.
+    """
+
     if not candidate:
         report.failures.append(
             SpacingFailure(page_no=line.page_no, line_id=line.id, code="empty_inference")
@@ -252,14 +272,72 @@ def recognize_spacing_line(
         line.selection_reason = "independent_spacing_consensus"
 
 
+def recognize_spacing_page(
+    image: Image,
+    lines: list[RecognitionLine],
+    scale: tuple[float, float],
+    directory: Path,
+    report: SpacingReport,
+) -> None:
+    """
+    한 페이지에서 고른 줄을 잘라 한 번에 독립 인식하고 줄 순서대로 결과를 반영한다.
+
+    영역 검사 실패·인식 실패·선택은 기존처럼 줄 순서대로 보고서에 남는다.
+    호출 수(report.calls)는 실제로 읽은 줄 수다.
+
+    :param image: 현재 페이지의 300dpi RGB 렌더. 호출자가 종료한다.
+    :param lines: 이 페이지에서 읽을 줄(호출 상한을 이미 적용한 목록).
+    :param scale: 페이지 포인트를 실제 픽셀로 옮기는 가로/세로 배율.
+    :param directory: 줄 이미지와 목록 파일을 쓸 작업별 임시 디렉터리.
+    :param report: 작업별 호출 수·선택 전 줄·실패를 추가할 보고서.
+    :return: 없음.
+    """
+
+    boxes: list[tuple[int, int, int, int] | Literal["empty_region", "region_limit"]] = []
+    image_paths: list[Path] = []
+    for index, line in enumerate(lines):
+        box = spacing_crop_box(image, line, scale)
+        boxes.append(box)
+        if isinstance(box, str):
+            continue
+
+        image_path = directory / f"line-{index}.png"
+        with image.crop(box) as crop:
+            crop.save(image_path)
+
+        image_paths.append(image_path)
+
+    results: list[str] | Literal["timeout", "process_failed"] = []
+    if image_paths:
+        report.calls += len(image_paths)
+        results = run_spacing_batch(image_paths, directory / "lines.txt")
+
+    read_index = 0
+    for line, box in zip(lines, boxes, strict=True):
+        if isinstance(box, str):
+            report.failures.append(SpacingFailure(page_no=line.page_no, line_id=line.id, code=box))
+            continue
+
+        if isinstance(results, str):
+            report.failures.append(
+                SpacingFailure(page_no=line.page_no, line_id=line.id, code=results)
+            )
+            continue
+
+        apply_spacing_candidate(line, results[read_index], report)
+        read_index += 1
+
+
 def improve_word_spacing(
     content: bytes, document: DoclingDocument, recognition: RecognitionResult, temporary_root: Path
 ) -> SpacingReport:
     """
     한글 6자 이상인 실제 OCR 줄에만 독립 인식을 적용해 추가 공백 합의를 선택한다.
 
-    페이지 64회·문서 128회·전체 30초를 넘으면 남은 줄은 원래 문구로 유지한다.
-    한 호출은 3초로 제한하며 실패는 빈 성공으로 바꾸지 않고 보고서에 남긴다.
+    페이지 64줄·문서 128줄을 넘거나 페이지를 시작할 때 전체 30초가 지났으면
+    남은 줄은 원래 문구로 유지한다.
+    페이지마다 고른 줄을 Tesseract 한 번(줄당 3초를 합한 제한 시간)으로 읽는다.
+    실패는 빈 성공으로 바꾸지 않고 보고서에 남긴다.
     기존 내장 문자·미연결 문구에는 새 모델/박스를 적용하지 않는다.
 
     :param content: 현재 원본 PDF bytes. 평가 정답 위치를 사용하지 않는다.
@@ -295,7 +373,6 @@ def improve_word_spacing(
         TemporaryDirectory(prefix="word-spacing-", dir=temporary_root) as temporary,
         pdfium.PdfDocument(content) as pdf,
     ):
-        image_path = Path(temporary) / "line.png"
         for page_no, lines in sorted(pages.items()):
             if (
                 report.calls >= MAX_DOCUMENT_CALLS
@@ -320,18 +397,13 @@ def improve_word_spacing(
                     closing(page.render(scale=300 / 72, fill_color=(255, 255, 255, 255))) as bitmap,
                     bitmap.to_pil().convert("RGB") as image,
                 ):
-                    sx, sy = image.width / size.width, image.height / size.height
-                    for index, line in enumerate(lines):
-                        if (
-                            index >= MAX_PAGE_CALLS
-                            or report.calls >= MAX_DOCUMENT_CALLS
-                            or time.monotonic() - started >= MAX_SPACING_SECONDS
-                        ):
-                            report.limited = True
-                            report.limited_pages.append(page_no)
-                            break
+                    scale = (image.width / size.width, image.height / size.height)
+                    allowed = min(MAX_PAGE_CALLS, MAX_DOCUMENT_CALLS - report.calls)
+                    if len(lines) > allowed:
+                        report.limited = True
+                        report.limited_pages.append(page_no)
 
-                        recognize_spacing_line(image, line, (sx, sy), image_path, report)
+                    recognize_spacing_page(image, lines[:allowed], scale, Path(temporary), report)
 
     update_spacing_targets(document, recognition)
     recognition.validate_document(document)

@@ -22,6 +22,7 @@ from docling_core.types.doc.document import DoclingDocument
 from domain.common.ooxml import InvalidDocument
 from domain.common.system_settings import PARSE_TIMEOUT_SECONDS, PDF_MAX_PAGES
 from worker.docling_plugin import FolqenaOcrOptions
+from worker.parse_limits import PARSER_CPU_THREADS
 from worker.parse_pdf import (
     MAX_PAGE_OBJECTS,
     MAX_TEXT_CHARACTERS,
@@ -130,12 +131,15 @@ def convert_structure_pdf(
     """
 
     from worker.ruled_table_model import RuledTableOptions
+    from worker.tableformer_cache import install_projection_cache
 
     validate_structure_pdf(source.read_bytes(), max_pages)
     verify_structure_models(models)
     options = PdfPipelineOptions(
         artifacts_path=models,
-        accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU, num_threads=2),
+        accelerator_options=AcceleratorOptions(
+            device=AcceleratorDevice.CPU, num_threads=PARSER_CPU_THREADS
+        ),
         allow_external_plugins=True,
         do_ocr=True,
         do_table_structure=True,
@@ -150,6 +154,8 @@ def convert_structure_pdf(
         allowed_formats=[InputFormat.PDF],
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
     )
+    # 표 구조 모델(TableFormer)의 반복 projection을 재사용한다. 결과는 같고 표 단계 시간만 줄어든다.
+    install_projection_cache()
     report_progress(ParserProgress(event="STRUCTURE_STARTED"))
     result = converter.convert(source, raises_on_error=False)
 

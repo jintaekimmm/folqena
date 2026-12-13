@@ -42,7 +42,7 @@ from domain.common.system_settings import (
 from domain.models import Document, SearchIndexJob
 from domain.search.chunk_index import CHUNK_INDEX_GENERATION
 from worker.loop_guard import TRANSIENT_ERRORS, TransientFailures
-from worker.parse_limits import parse_limits_of
+from worker.parse_limits import PARSER_CPU_THREADS, parse_limits_of
 from worker.progress import PREFIX, ParserProgress
 
 logger = logging.getLogger("folqena.worker.documents")
@@ -550,7 +550,7 @@ async def run_parser(
             "OCR_MAX_SIDE": os.environ.get("OCR_MAX_SIDE", "3072"),
             "XDG_CACHE_HOME": "/tmp/cache",
             "OPENBLAS_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": str(PARSER_CPU_THREADS),
             "LOG_EXCEPTION_MESSAGES": os.environ.get("LOG_EXCEPTION_MESSAGES", "false"),
         }
         oom_kills_before = cgroup_oom_kills()

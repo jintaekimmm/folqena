@@ -49,6 +49,8 @@ def build_structure_payload(
     runtime: dict[str, object] = (
         json.loads(runtime_path.read_bytes()) if runtime_path.exists() else {}
     )
+    latest_table_runtime: dict[str, object] | None = None
+    latest_table_pixels = -1
 
     for path in sorted(evidence.glob("table-*.json")):
         record = json.loads(path.read_text())
@@ -61,13 +63,23 @@ def build_structure_payload(
                 }
             )
 
-        if record["runtime"].get("runtime", {}).get("providers"):
-            runtime = record["runtime"]
+        # 표 기록의 runtime은 표 모델 OCR 누적값을 기록 시점에 찍어 둔 것이다.
+        # 표 처리 순서는 실행마다 바뀔 수 있으므로 파일 이름순 마지막이 아니라
+        # 누적 픽셀 수가 가장 큰(가장 나중) 값을 쓴다.
+        table_runtime = record["runtime"]
+        table_pixels = table_runtime["processed_pixels"]
+        has_providers = bool(table_runtime.get("runtime", {}).get("providers"))
+        if has_providers and table_pixels > latest_table_pixels:
+            latest_table_runtime = table_runtime
+            latest_table_pixels = table_pixels
 
         for cell in record["cells"]:
             box = BoundingBox.model_validate(cell["bbox"])
             key = tuple(round(v, 3) for v in (box.l, box.t, box.r, box.b))
             scores[(record["page_no"], key)] = cell
+
+    if latest_table_runtime is not None:
+        runtime = latest_table_runtime
 
     raw_pages: dict[int, list[TextCell]] = {}
     for path in evidence.glob("page-*.json"):
