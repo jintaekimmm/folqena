@@ -27,6 +27,7 @@ from worker.documents import (
     publish_result,
     recover_upload,
 )
+from worker.parser_process import ParserStandby
 
 # 기본 문서 분석 설정(lease 300초 + 여유 60초)에 자동 재시도를 켠 설정과 끈 설정(기본).
 RETRY_POLICY = DEFAULT_SYSTEM_SETTINGS.documents.model_copy(update={"auto_retry": True})
@@ -136,7 +137,7 @@ async def test_claim_lease_cancellation_retry_limit_and_upload_recovery() -> Non
             assert state.one() == ("needs_review", "OCR_REVIEW_REQUIRED")
 
         # 존재하지 않는 원본에 실제 GET을 보내며 세 번 안에서 실패해야 한다.
-        await process_document(engine, storage, second, settings, RETRY_POLICY)
+        await process_document(engine, storage, second, settings, RETRY_POLICY, ParserStandby())
 
         for attempt in (2, 3):
             async with engine.begin() as connection:
@@ -146,7 +147,7 @@ async def test_claim_lease_cancellation_retry_limit_and_upload_recovery() -> Non
 
             retry = await claim_document(engine, RETRY_POLICY)
             assert retry is not None and retry.id == second.id and retry.attempts == attempt
-            await process_document(engine, storage, retry, settings, RETRY_POLICY)
+            await process_document(engine, storage, retry, settings, RETRY_POLICY, ParserStandby())
 
         async with engine.connect() as connection:
             status = await connection.execute(
@@ -234,7 +235,9 @@ async def test_failures_are_final_without_auto_retry() -> None:
 
         storage_failure = await claim_document(engine, NO_RETRY_POLICY)
         assert storage_failure is not None and storage_failure.id == ids[1]
-        await process_document(engine, storage, storage_failure, settings, NO_RETRY_POLICY)
+        await process_document(
+            engine, storage, storage_failure, settings, NO_RETRY_POLICY, ParserStandby()
+        )
 
         async with engine.connect() as connection:
             rows = (

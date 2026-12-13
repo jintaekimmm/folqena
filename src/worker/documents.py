@@ -10,11 +10,9 @@ lease/token이 다른 작업과 취소한 작업에는 늦은 결과를 게시�
 import asyncio
 import hashlib
 import logging
-import os
 import re
 import resource
 import signal
-import sys
 import time
 from datetime import timedelta
 from pathlib import Path, PurePath
@@ -42,7 +40,8 @@ from domain.common.system_settings import (
 from domain.models import Document, SearchIndexJob
 from domain.search.chunk_index import CHUNK_INDEX_GENERATION
 from worker.loop_guard import TRANSIENT_ERRORS, TransientFailures
-from worker.parse_limits import PARSER_CPU_THREADS, parse_limits_of
+from worker.parse_limits import parse_limits_of
+from worker.parser_process import ParserRequest, ParserStandby, stop_parser
 from worker.progress import PREFIX, ParserProgress
 
 logger = logging.getLogger("folqena.worker.documents")
@@ -423,6 +422,7 @@ def children_cpu_seconds() -> float:
     이 프로세스가 기다려 끝난 자식 프로세스들의 누적 CPU 시간(사용자+시스템)을 초로 돌려준다.
 
     파서는 한 번에 하나만 돌므로 실행 전후 차이가 그 파서의 CPU 시간이다.
+    미리 띄운 자식이면 문서를 받기 전 모듈 준비에 쓴 CPU 시간도 포함한다.
 
     :return: 누적 CPU 초.
     """
@@ -512,6 +512,7 @@ async def run_parser(
     content: bytes,
     settings: Settings,
     policy: DocumentSettings,
+    standby: ParserStandby,
 ) -> bytes:
     """
     별도 프로세스로 DOCX/PPTX/XLSX/PDF/이미지를 변환하며 취소·lease 상실·시간 초과 시 자식
@@ -523,6 +524,7 @@ async def run_parser(
     :param settings: 결과 크기 상한 등 실행 설정.
     :param policy: 가져갈 때 읽은 문서 분석 설정. 분석 제한 시간(넘으면 PARSE_TIMEOUT)과
         분석 범위 상한(파서 자식에 limits.json으로 넘김)을 쓴다.
+    :param standby: 미리 띄운 파서 자식을 넘겨받을 곳. 없으면 새 자식을 띄운다.
     :return: 완전 성공한 구조화 JSON bytes.
     :raises ProcessingFailure: 변환 실패·시간/출력 상한 초과.
     :raises ClaimLost: 취소 또는 lease/token 상실.
@@ -537,36 +539,11 @@ async def run_parser(
         await asyncio.to_thread(
             limits_path.write_text, parse_limits_of(policy).model_dump_json(), "utf-8"
         )
-        environment = {
-            "PDF_PARSER": os.environ.get("PDF_PARSER", "pdfium"),
-            "STRUCTURE_MODELS_PATH": os.environ.get("STRUCTURE_MODELS_PATH", "/structure-models"),
-            "OCR_ENABLED": os.environ.get("OCR_ENABLED", "false"),
-            "HOME": "/tmp",
-            "LANG": "C.UTF-8",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "HF_HUB_OFFLINE": "1",
-            "TRANSFORMERS_OFFLINE": "1",
-            "OCR_DEVICE": os.environ.get("OCR_DEVICE", "cpu"),
-            "OCR_MAX_SIDE": os.environ.get("OCR_MAX_SIDE", "3072"),
-            "XDG_CACHE_HOME": "/tmp/cache",
-            "OPENBLAS_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": str(PARSER_CPU_THREADS),
-            "LOG_EXCEPTION_MESSAGES": os.environ.get("LOG_EXCEPTION_MESSAGES", "false"),
-        }
         oom_kills_before = cgroup_oom_kills()
         cpu_before = children_cpu_seconds()
         started = time.monotonic()
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "worker.parse_document",
-            str(input_path),
-            str(output_path),
-            str(limits_path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=environment,
-            limit=8192,
+        process = await standby.start(
+            ParserRequest(input_path=input_path, output_path=output_path, limits_path=limits_path)
         )
         assert process.stdout is not None
         progress = asyncio.create_task(read_parser_progress(process.stdout, document))
@@ -587,14 +564,7 @@ async def run_parser(
         except TimeoutError:
             raise ProcessingFailure("PARSE_TIMEOUT") from None
         finally:
-            if process.returncode is None:
-                process.terminate()
-
-                try:
-                    await asyncio.wait_for(process.wait(), timeout=2)
-                except TimeoutError:
-                    process.kill()
-                    await process.wait()
+            await stop_parser(process)
 
             if not progress.done():
                 progress.cancel()
@@ -765,6 +735,7 @@ async def process_document(
     document: Document,
     settings: Settings,
     policy: DocumentSettings,
+    standby: ParserStandby,
 ) -> None:
     """
     원본을 검증해 파싱하고 이번 시도 결과만 저장한 뒤 token 조건으로 공개한다.
@@ -775,6 +746,7 @@ async def process_document(
     :param settings: 자원 제한.
     :param policy: 이 작업을 가져갈 때 읽은 문서 분석 설정(제한 시간·자동 재시도·분석 범위).
         lease도 이 값으로 정했다.
+    :param standby: 미리 띄운 파서 자식을 넘겨받을 곳(run_parser로 넘긴다).
     :return: 없음.
     """
 
@@ -813,7 +785,7 @@ async def process_document(
                 bytes=len(content),
             )
 
-            result = await run_parser(engine, document, content, settings, policy)
+            result = await run_parser(engine, document, content, settings, policy, standby)
             try:
                 gate = ParsedResultGate.model_validate_json(result)
             except ValidationError:
@@ -912,6 +884,8 @@ async def run_documents(engine: AsyncEngine, settings: Settings, stop: asyncio.E
     """
     한 번에 작업 하나만 처리하고 종료 신호를 받으면 반복을 멈춘다.
 
+    처리할 문서가 없으면 다음 문서용 파서 자식을 하나 미리 띄워 두고, 끝날 때 정리한다.
+
     :param engine: heartbeat와 공유하는 DB 엔진.
     :param settings: 문서/S3 실행 설정.
     :param stop: 프로세스 종료 신호.
@@ -921,31 +895,40 @@ async def run_documents(engine: AsyncEngine, settings: Settings, stop: asyncio.E
     storage = ObjectStorage(settings)
     last_idle = 0.0
     failures = TransientFailures("documents")
+    # 기다리는 동안 다음 문서용 파서 자식을 미리 띄워 둔다. 종료할 때 정리한다.
+    standby = ParserStandby()
 
-    while not stop.is_set():
-        # DB·Garage가 잠깐 응답하지 않으면(백업·복원·재부팅 중) worker를 멈추지 않고 다시 시도한다.
-        try:
-            await recover_upload(engine, storage)
-            # 가져갈 때 읽은 설정 하나로 lease·분석 제한 시간·자동 재시도를 함께 정한다.
-            # 관리 화면에서 바꾼 값은 다음에 가져가는 문서부터 적용된다.
-            policy = await load_document_policy(engine)
-            document = await claim_document(engine, policy)
+    try:
+        while not stop.is_set():
+            # DB·Garage가 잠깐 응답하지 않으면(백업·복원·재부팅 중)
+            # worker를 멈추지 않고 다시 시도한다.
+            try:
+                await recover_upload(engine, storage)
+                # 가져갈 때 읽은 설정 하나로 lease·분석 제한 시간·자동 재시도를 함께 정한다.
+                # 관리 화면에서 바꾼 값은 다음에 가져가는 문서부터 적용된다.
+                policy = await load_document_policy(engine)
+                document = await claim_document(engine, policy)
+                if document is not None:
+                    await process_document(engine, storage, document, settings, policy, standby)
+            except TRANSIENT_ERRORS as error:
+                await failures.record_failure(error, stop)
+                continue
+
+            failures.record_success()
+
             if document is not None:
-                await process_document(engine, storage, document, settings, policy)
-        except TRANSIENT_ERRORS as error:
-            await failures.record_failure(error, stop)
-            continue
+                continue
 
-        failures.record_success()
+            # 처리할 문서가 없을 때만 띄운다. 처리 중인 파서와 메모리·CPU를 나눠 쓰지 않는다.
+            await standby.prepare()
 
-        if document is not None:
-            continue
+            if time.monotonic() - last_idle >= 60:
+                log_event(logger, "WORKER_IDLE", stage="waiting_for_job")
+                last_idle = time.monotonic()
 
-        if time.monotonic() - last_idle >= 60:
-            log_event(logger, "WORKER_IDLE", stage="waiting_for_job")
-            last_idle = time.monotonic()
-
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=1)
-        except TimeoutError:
-            pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=1)
+            except TimeoutError:
+                pass
+    finally:
+        await standby.close()
