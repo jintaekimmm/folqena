@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
@@ -32,6 +33,7 @@ from worker.documents import (
     process_document,
     publish_result,
     recover_upload,
+    save_page_progress,
 )
 from worker.parser_process import ParserStandby
 
@@ -336,6 +338,107 @@ async def test_lease_extension_only_grows_and_requires_current_claim() -> None:
             )
 
         assert not await extend_lease(engine, claimed, 3600)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                delete(Document).where(Document.id == document_id, Document.project_id == project)
+            )
+
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_page_progress_needs_current_claim_and_resets_on_next_claim() -> None:
+    """
+    진행 쪽수는 현재 claim에서만 쓰이고, 다른 claim·범위 밖 값은 거부되며, 다음 시도를 가져가면
+    지워지는지 검증한다.
+
+    :return: 없음.
+    :raises RuntimeError: 고정된 문서 테스트 대상이 아닌 경우.
+    """
+
+    settings = load_settings()
+
+    if settings.db_name != "folqena_documents_test" or settings.db_host != "postgres-test":
+        raise RuntimeError("DOCUMENT_QUEUE_TEST_TARGET_REFUSED")
+
+    engine = create_database_engine(settings)
+    project = await insert_project(engine)
+    document_id = uuid4()
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                insert(Document).values(
+                    id=document_id,
+                    job_id=uuid4(),
+                    project_id=project,
+                    idempotency_key=uuid4(),
+                    filename="pages.pdf",
+                    checksum="0" * 64,
+                    size_bytes=1,
+                    object_key=f"projects/{project}/documents/{document_id}/original.pdf",
+                    status="queued",
+                    attempts=0,
+                    created_at=old,
+                    updated_at=old,
+                )
+            )
+
+        claimed = await claim_document(engine, NO_RETRY_POLICY)
+        assert claimed is not None and claimed.id == document_id
+
+        await save_page_progress(engine, claimed, 3, 12)
+        async with engine.connect() as connection:
+            saved = (
+                await connection.execute(
+                    select(Document.parse_pages_done, Document.parse_pages_total).where(
+                        Document.id == document_id
+                    )
+                )
+            ).one()
+
+        assert tuple(saved) == (3, 12)
+
+        # 마친 쪽수가 전체 쪽수를 넘으면 DB CHECK 제약이 거부한다.
+        with pytest.raises(IntegrityError):
+            await save_page_progress(engine, claimed, 13, 12)
+
+        # 다른 worker가 가져간 뒤(토큰이 바뀜)에는 쓰지 않는다.
+        async with engine.begin() as connection:
+            await connection.execute(
+                update(Document).where(Document.id == document_id).values(claim_token=uuid4())
+            )
+
+        await save_page_progress(engine, claimed, 5, 12)
+        async with engine.connect() as connection:
+            unchanged = await connection.scalar(
+                select(Document.parse_pages_done).where(Document.id == document_id)
+            )
+
+        assert unchanged == 3
+
+        # 다음 시도를 가져가면 이전 시도의 진행 쪽수를 지운다.
+        async with engine.begin() as connection:
+            await connection.execute(
+                update(Document)
+                .where(Document.id == document_id)
+                .values(status="queued", lease_until=None, next_attempt_at=old)
+            )
+
+        again = await claim_document(engine, NO_RETRY_POLICY)
+        assert again is not None and again.id == document_id
+        async with engine.connect() as connection:
+            reset = (
+                await connection.execute(
+                    select(Document.parse_pages_done, Document.parse_pages_total).where(
+                        Document.id == document_id
+                    )
+                )
+            ).one()
+
+        assert tuple(reset) == (None, None)
     finally:
         async with engine.begin() as connection:
             await connection.execute(

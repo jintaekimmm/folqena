@@ -20,7 +20,7 @@ from api.request_logging import RequestLoggingMiddleware
 from domain.common.logging import EventFormatter, log_event
 from domain.models import Document
 from tests.fixtures.pdf import make_pdf
-from worker.documents import ProcessingFailure, read_parser_progress
+from worker.documents import PageProgress, ProcessingFailure, read_parser_progress
 from worker.parse_pdf import parse_pdf
 from worker.progress import PREFIX, ParserProgress, report_progress
 
@@ -148,7 +148,7 @@ async def test_parser_progress_is_validated_and_connected_to_job(events: StringI
     stream.feed_data(PREFIX + tile.model_dump_json(exclude_none=True).encode() + b"\n")
     stream.feed_eof()
     pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
-    await read_parser_progress(stream, document, pages_counted, max_pages=50)
+    await read_parser_progress(stream, document, pages_counted, 50, PageProgress())
 
     assert not pages_counted.done()
     assert "secret" not in events.getvalue()
@@ -182,7 +182,7 @@ async def test_invalid_progress_stream_is_rejected(line: bytes) -> None:
     pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
     with pytest.raises(ProcessingFailure, match="PARSE_PROGRESS_INVALID"):
-        await read_parser_progress(stream, document, pages_counted, max_pages=50)
+        await read_parser_progress(stream, document, pages_counted, 50, PageProgress())
 
 
 async def test_pdf_page_count_is_passed_to_parent() -> None:
@@ -199,7 +199,7 @@ async def test_pdf_page_count_is_passed_to_parent() -> None:
     document = Document(id=uuid4(), job_id=uuid4(), attempts=1)
     pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
-    await read_parser_progress(stream, document, pages_counted, max_pages=50)
+    await read_parser_progress(stream, document, pages_counted, 50, PageProgress())
 
     assert pages_counted.result() == 12
 
@@ -232,7 +232,38 @@ async def test_invalid_pdf_page_count_is_rejected(lines: list[bytes]) -> None:
     pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
     with pytest.raises(ProcessingFailure, match="PARSE_PROGRESS_INVALID"):
-        await read_parser_progress(stream, document, pages_counted, max_pages=50)
+        await read_parser_progress(stream, document, pages_counted, 50, PageProgress())
+
+
+async def test_page_progress_counts_finished_pages_within_the_page_count() -> None:
+    """
+    전체 쪽수를 받은 뒤의 PAGE_FINISHED만 세고, 같은 쪽 반복·범위 밖 쪽 번호는 세지 않는다.
+
+    :return: 없음.
+    """
+
+    lines = [
+        b'{"event":"PAGE_FINISHED","page_no":1}',
+        b'{"event":"PDF_PAGES_COUNTED","total_pages":3}',
+        b'{"event":"PAGE_STARTED","page_no":1}',
+        b'{"event":"PAGE_FINISHED","page_no":1}',
+        b'{"event":"PAGE_FINISHED","page_no":1}',
+        b'{"event":"PAGE_FINISHED","page_no":3}',
+        b'{"event":"PAGE_FINISHED","page_no":4}',
+    ]
+    stream = asyncio.StreamReader(limit=8192)
+    for line in lines:
+        stream.feed_data(PREFIX + line + b"\n")
+    stream.feed_eof()
+    document = Document(id=uuid4(), job_id=uuid4(), attempts=1)
+    pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    page_progress = PageProgress()
+
+    await read_parser_progress(stream, document, pages_counted, 50, page_progress)
+
+    assert page_progress.total == 3
+    assert page_progress.finished_pages == {1, 3}
+    assert page_progress.done == 2
 
 
 def test_formatter_drops_unknown_fields_and_exception_text(events: StringIO) -> None:

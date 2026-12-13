@@ -55,6 +55,20 @@ interface UploadSummary {
     failures: {filename: string; message: string}[];
 }
 
+// 분석 중인 PDF의 진행 글: 쪽마다 글자 인식이 끝나면 "3/12쪽", 모든 쪽이 끝나면 표·구조를 정리하는
+// 마지막 단계라 "마무리 중". 쪽수를 모르면(DOCX 등·쪽수 세기 전) null.
+function pageProgressLabel(item: DocumentStatus): string | null {
+    const total = item.parse_pages_total;
+    const done = item.parse_pages_done;
+    if (item.status !== 'running' || total === null || done === null) {
+        return null;
+    }
+    if (done >= total) {
+        return `${total}쪽 읽음 · 마무리 중`;
+    }
+    return `${done}/${total}쪽`;
+}
+
 // 화면에서 보내기 전에 막은 업로드(크기 초과). 메시지는 화면에 그대로 보인다.
 class UploadRejected extends Error {}
 
@@ -501,6 +515,9 @@ export default function FilesPage() {
                                         <Td>
                                             <div className="flex flex-col items-start gap-1">
                                                 <StatusBadge status={item.status} />
+                                                {pageProgressLabel(item) && (
+                                                    <span className="text-xs text-slate-500 tabular-nums">{pageProgressLabel(item)}</span>
+                                                )}
                                                 {item.error_code && PROBLEM_STATES.has(item.status) && (
                                                     <span className="text-xs text-red-600">{item.error_code}</span>
                                                 )}

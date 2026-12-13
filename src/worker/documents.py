@@ -15,6 +15,7 @@ import re
 import resource
 import signal
 import time
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path, PurePath
 from tempfile import TemporaryDirectory
@@ -54,6 +55,8 @@ DOCUMENT_TRANSFER_SECONDS = 25
 # worker가 비정상 종료하면 lease가 끝난 뒤 다른 worker가 그 문서를 다시 가져간다.
 DOCUMENT_LEASE_MARGIN_SECONDS = 60
 UPLOAD_RECOVERY_SECONDS = 30
+# 분석 진행 쪽수를 DB에 쓰는 최소 간격(초). 쪽이 빨리 끝나도 이보다 자주 쓰지 않는다.
+PARSE_PROGRESS_SAVE_SECONDS = 1.0
 # cgroup v2 메모리 이벤트 파일.
 # oom_kill 수가 늘면 컨테이너 메모리 한도로 프로세스가 강제 종료된 것이다.
 MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
@@ -146,22 +149,60 @@ class ClaimLost(Exception):
     """
 
 
+@dataclass
+class PageProgress:
+    """
+    파서 자식이 알려 온 PDF 분석 진행: 전체 쪽수와 글자 인식(PAGE_FINISHED)을 마친 쪽 번호.
+
+    read_parser_progress가 채우고 run_parser가 바뀐 값만 DB에 쓴다. 쪽수를 모르면 total은 None이다.
+    """
+
+    total: int | None = None
+    finished_pages: set[int] = field(default_factory=set)
+
+    @property
+    def done(self) -> int:
+        """
+        마친 쪽 수를 센다.
+
+        :return: 서로 다른 마친 쪽 번호의 수.
+        """
+
+        return len(self.finished_pages)
+
+    def record_finished(self, page_no: int | None) -> None:
+        """
+        마친 쪽 번호를 더한다. 전체 쪽수를 아직 모르거나 1~전체 쪽수 밖의 번호는 무시한다.
+
+        :param page_no: PAGE_FINISHED 이벤트의 쪽 번호.
+        :return: 없음.
+        """
+
+        if self.total is None or page_no is None:
+            return
+        if 1 <= page_no <= self.total:
+            self.finished_pages.add(page_no)
+
+
 async def read_parser_progress(
     stream: asyncio.StreamReader,
     document: Document,
     pages_counted: asyncio.Future[int],
     max_pages: int,
+    page_progress: PageProgress,
 ) -> None:
     """
     자식 stdout에서 접두사와 스키마를 통과한 진행 수치만 작업 ID와 연결해 기록한다.
 
     그 밖의 라이브러리 출력은 버리며 긴 줄·잘못된 진행 JSON은 고정 오류로 처리한다.
     PDF_PAGES_COUNTED 이벤트의 쪽수는 pages_counted에 넣는다(부모가 제한 시간을 늘리는 데 쓴다).
+    전체 쪽수와 PAGE_FINISHED 쪽 번호는 page_progress에 모은다(부모가 화면용 진행으로 DB에 쓴다).
 
     :param stream: 크기가 제한된 자식 표준 출력 스트림.
     :param document: 로그에 연결할 현재 문서·작업·시도 ID.
     :param pages_counted: 자식이 센 PDF 쪽수를 받을 Future. 한 번만 채운다.
     :param max_pages: 문서를 가져갈 때 읽은 PDF 최대 쪽수. 이를 넘는 쪽수 보고는 거부한다.
+    :param page_progress: 전체 쪽수와 마친 쪽 번호를 모을 곳.
     :return: 없음.
     :raises ProcessingFailure: 진행 이벤트 형식·출력 건수 상한을 위반하거나, 쪽수 보고가 두 번이거나
         범위(1~max_pages)를 벗어난 경우.
@@ -193,6 +234,10 @@ async def read_parser_progress(
 
         if event.event == "PDF_PAGES_COUNTED":
             record_page_count(event, pages_counted, max_pages)
+            page_progress.total = pages_counted.result()
+
+        if event.event == "PAGE_FINISHED":
+            page_progress.record_finished(event.page_no)
 
         if event.page_no is not None:
             page_no = event.page_no
@@ -271,6 +316,33 @@ async def extend_lease(engine: AsyncEngine, document: Document, seconds: float) 
             .returning(Document.id)
         )
         return result.scalar_one_or_none() is not None
+
+
+async def save_page_progress(
+    engine: AsyncEngine, document: Document, done: int, total: int
+) -> None:
+    """
+    현재 소유권이 유지된 분석 중 문서에 진행 쪽수를 쓴다. 소유권을 잃었으면 아무것도 바꾸지 않는다.
+
+    소유권 상실은 run_parser의 owns_claim 확인이 따로 처리하므로 여기서는 결과를 돌려주지 않는다.
+
+    :param engine: 비동기 DB 엔진.
+    :param document: 현재 claim.
+    :param done: 글자 인식을 마친 쪽 수(0~total).
+    :param total: 전체 쪽수.
+    :return: 없음.
+    """
+
+    async with engine.begin() as connection:
+        await connection.execute(
+            update(Document)
+            .where(
+                Document.id == document.id,
+                Document.status == "running",
+                Document.claim_token == document.claim_token,
+            )
+            .values(parse_pages_done=done, parse_pages_total=total)
+        )
 
 
 async def extend_parse_deadline(
@@ -490,6 +562,9 @@ async def claim_document(engine: AsyncEngine, policy: DocumentSettings) -> Docum
             document.status = "running"
             document.attempts += 1
             document.claim_token = uuid4()
+            # 이전 시도의 진행 쪽수는 새 시도와 섞이지 않게 지운다.
+            document.parse_pages_done = None
+            document.parse_pages_total = None
             document.lease_until = await session.scalar(
                 select(func.clock_timestamp() + timedelta(seconds=document_lease_seconds(policy)))
             )
@@ -677,8 +752,13 @@ async def run_parser(
         assert process.stdout is not None
         pages_counted: asyncio.Future[int] = loop.create_future()
         deadline_extended = False
+        page_progress = PageProgress()
+        saved_progress: tuple[int, int] | None = None
+        progress_saved_at = 0.0
         progress = asyncio.create_task(
-            read_parser_progress(process.stdout, document, pages_counted, policy.pdf_max_pages)
+            read_parser_progress(
+                process.stdout, document, pages_counted, policy.pdf_max_pages, page_progress
+            )
         )
 
         try:
@@ -698,6 +778,19 @@ async def run_parser(
                             document_deadline,
                             parse_started,
                         )
+
+                    # 진행 쪽수가 바뀌었고 마지막 저장에서 충분히 지났으면 화면용으로 DB에 쓴다.
+                    current_progress = (
+                        (page_progress.done, page_progress.total)
+                        if page_progress.total is not None
+                        else None
+                    )
+                    progress_changed = current_progress != saved_progress
+                    save_due = loop.time() - progress_saved_at >= PARSE_PROGRESS_SAVE_SECONDS
+                    if current_progress is not None and progress_changed and save_due:
+                        await save_page_progress(engine, document, *current_progress)
+                        saved_progress = current_progress
+                        progress_saved_at = loop.time()
 
                     try:
                         await asyncio.wait_for(process.wait(), timeout=0.5)

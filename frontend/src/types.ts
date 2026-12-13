@@ -83,6 +83,9 @@ export interface DocumentStatus {
     created_at: string;
     deleted_at: string | null;
     search_data_removed: boolean | null;
+    // 분석 중인 PDF의 글자 인식을 마친 쪽 수와 전체 쪽수. 분석 중이 아니거나 모르면 null.
+    parse_pages_done: number | null;
+    parse_pages_total: number | null;
 }
 
 export interface Page<Item> {

@@ -14,7 +14,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi import Path as PathParameter
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +68,23 @@ class DocumentStatus(BaseModel):
     created_at: datetime
     deleted_at: datetime | None
     search_data_removed: bool | None
+    # 분석 중인 PDF의 글자 인식을 마친 쪽 수와 전체 쪽수. 분석 중이 아니거나 모르면 None이다.
+    parse_pages_done: int | None
+    parse_pages_total: int | None
+
+    @model_validator(mode="after")
+    def hide_stale_progress(self) -> "DocumentStatus":
+        """
+        분석 중(running)이 아닌 문서의 진행 쪽수를 지운다(끝난 시도의 값이 DB에 남아 있을 수 있다).
+
+        :return: 진행 쪽수를 정리한 같은 모델.
+        """
+
+        if self.status != "running":
+            self.parse_pages_done = None
+            self.parse_pages_total = None
+
+        return self
 
 
 StateGroup = Literal["done", "processing", "problem"]
