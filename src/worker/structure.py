@@ -7,6 +7,7 @@ CPU 후보 경로에서만 사용하며 모델 다운로드와 기존 결과 덮
 import hashlib
 import importlib.metadata
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -20,14 +21,9 @@ from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc.document import DoclingDocument
 
 from domain.common.ooxml import InvalidDocument
-from domain.common.system_settings import PDF_MAX_PAGES
+from domain.common.system_settings import PARSE_TIMEOUT_SECONDS, PDF_MAX_PAGES
 from worker.docling_plugin import FolqenaOcrOptions
-from worker.parse_limits import (
-    DEFAULT_PARSE_LIMITS,
-    PARSER_CPU_THREADS,
-    ParseLimits,
-    parse_timeout_for_pages,
-)
+from worker.parse_limits import PARSER_CPU_THREADS
 from worker.parse_pdf import (
     MAX_PAGE_OBJECTS,
     MAX_TEXT_CHARACTERS,
@@ -118,31 +114,35 @@ def validate_structure_pdf(content: bytes, max_pages: int = PDF_MAX_PAGES.defaul
         return len(document)
 
 
-def convert_structure_pdf(
-    source: Path,
-    models: Path,
-    evidence: Path,
-    limits: ParseLimits = DEFAULT_PARSE_LIMITS,
-) -> DoclingDocument:
+@dataclass(frozen=True)
+class PreparedStructure:
     """
-    레이아웃→OCR→표 구조→문서 조립을 CPU에서 실행하고 부분 성공을 거부한다.
+    모델을 불러 둔 구조 분석 변환기와 그 변환기가 OCR·표 근거를 쓰는 경로다.
 
-    쪽수를 검사한 뒤 PDF_PAGES_COUNTED 진행 이벤트로 부모 worker에 알린다(부모는 그 쪽수로
-    제한 시간과 lease를 늘린다). Docling 문서 시간 제한도 같은 쪽수 기준 제한 시간을 쓴다.
+    변환기 하나로 문서 하나만 변환한다(파서 자식이 문서마다 새로 뜬다).
+    """
 
-    :param source: 작업별 임시 디렉터리의 원본 PDF.
+    converter: DocumentConverter
+    evidence: Path
+
+
+def prepare_structure(models: Path, evidence: Path) -> PreparedStructure:
+    """
+    구조 모델을 검사하고 레이아웃·OCR·표 모델을 불러 둔 변환기를 만든다.
+
+    대기 중인 파서 자식이 문서를 받기 전에 부르면 문서마다 걸리던 모델 준비 시간이 줄어든다.
+    Docling 문서 시간 제한은 분석 제한 시간 설정의 최댓값(3600초)으로 둔다. 실제 제한은 부모
+    worker가 쪽수를 반영해 자식을 끝내는 것으로 지킨다(부모의 시간 측정이 자식보다 먼저 시작한다).
+
     :param models: 명시적으로 준비한 고정 구조 모델 경로.
-    :param evidence: 이 작업만 사용하는 비공개 OCR 근거 경로. 호출자가 삭제한다.
-    :param limits: 최대 쪽수·분석 제한 시간·쪽당 추가 시간. 제한 시간을 넘으면 부분 결과라 실패한다.
-    :return: 제목·표/행열/셀·읽기 순서를 포함하는 Docling 문서.
-    :raises InvalidDocument: 모델/자원 검사·완전 변환·셀 개수 계약에 실패한 경우.
+    :param evidence: 이 변환기가 OCR·표 근거를 쓸 비공개 경로. 호출자가 삭제한다.
+    :return: 모델을 불러 둔 변환기와 근거 경로.
+    :raises InvalidDocument: 모델 버전·파일·체크섬 검사에 실패한 경우.
     """
 
     from worker.ruled_table_model import RuledTableOptions
     from worker.tableformer_cache import install_projection_cache
 
-    pages = validate_structure_pdf(source.read_bytes(), limits.pdf_max_pages)
-    report_progress(ParserProgress(event="PDF_PAGES_COUNTED", total_pages=pages))
     verify_structure_models(models)
     options = PdfPipelineOptions(
         artifacts_path=models,
@@ -153,7 +153,7 @@ def convert_structure_pdf(
         do_ocr=True,
         do_table_structure=True,
         generate_page_images=False,
-        document_timeout=parse_timeout_for_pages(limits, pages),
+        document_timeout=PARSE_TIMEOUT_SECONDS.maximum,
         ocr_options=FolqenaOcrOptions(evidence_directory=evidence, replace_broken_text_layer=True),
         table_structure_options=RuledTableOptions(
             mode=TableFormerMode.ACCURATE, evidence_directory=evidence
@@ -163,10 +163,35 @@ def convert_structure_pdf(
         allowed_formats=[InputFormat.PDF],
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
     )
+    converter.initialize_pipeline(InputFormat.PDF)
     # 표 구조 모델(TableFormer)의 반복 projection을 재사용한다. 결과는 같고 표 단계 시간만 줄어든다.
     install_projection_cache()
+
+    return PreparedStructure(converter=converter, evidence=evidence)
+
+
+def convert_structure_pdf(
+    source: Path,
+    structure: PreparedStructure,
+    max_pages: int = PDF_MAX_PAGES.default,
+) -> DoclingDocument:
+    """
+    레이아웃→OCR→표 구조→문서 조립을 CPU에서 실행하고 부분 성공을 거부한다.
+
+    쪽수를 검사한 뒤 PDF_PAGES_COUNTED 진행 이벤트로 부모 worker에 알린다(부모는 그 쪽수로
+    제한 시간과 lease를 늘린다).
+
+    :param source: 작업별 임시 디렉터리의 원본 PDF.
+    :param structure: prepare_structure로 만든 변환기와 근거 경로. 문서 하나에만 쓴다.
+    :param max_pages: 분석할 수 있는 최대 쪽수.
+    :return: 제목·표/행열/셀·읽기 순서를 포함하는 Docling 문서.
+    :raises InvalidDocument: 자원 검사·완전 변환·셀 개수 계약에 실패한 경우.
+    """
+
+    pages = validate_structure_pdf(source.read_bytes(), max_pages)
+    report_progress(ParserProgress(event="PDF_PAGES_COUNTED", total_pages=pages))
     report_progress(ParserProgress(event="STRUCTURE_STARTED"))
-    result = converter.convert(source, raises_on_error=False)
+    result = structure.converter.convert(source, raises_on_error=False)
 
     if result.status != ConversionStatus.SUCCESS:
         if any("STRUCTURE_CELL_OCR_LIMIT" in error.error_message for error in result.errors):
@@ -177,7 +202,7 @@ def convert_structure_pdf(
     if sum(len(table.data.table_cells) for table in result.document.tables) > 5000:
         raise InvalidDocument("DOCUMENT_STRUCTURE_CELL_LIMIT")
 
-    refine_structured_headers(result.document, source, evidence)
+    refine_structured_headers(result.document, source, structure.evidence)
 
     return result.document
 
