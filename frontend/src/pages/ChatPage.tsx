@@ -1,7 +1,9 @@
 // 채팅 화면: 왼쪽은 내 대화 목록, 오른쪽은 질문·답변과 인용 출처. 이어서 물으면 서버가 이전 대화를
 // 참고해 검색용 질문을 만든다. 답변·문서 이름은 텍스트로만 표시한다(HTML로 해석하지 않음).
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
-import {type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+// 답변은 간단한 Markdown으로 그리고 본문의 [S1]을 누르면 그 출처를 연다. 답변마다 복사, 마지막 답변에는
+// 다시 묻기가 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
+import {type FormEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
@@ -9,8 +11,9 @@ import {useAuth} from '../auth';
 import {ApiError, explain, getJson, postEventStream, sendJson} from '../api';
 import {pageNumbersLabel} from '../sourceLabels';
 import {useToast} from '../components/toast';
+import AnswerText from '../components/AnswerText';
 import DocumentDrawer from '../components/DocumentDrawer';
-import {ChatIcon, ChevronRightIcon, CloseIcon, FileIcon, MenuIcon, PlusIcon, SendIcon} from '../components/icons';
+import {ChatIcon, ChevronRightIcon, CloseIcon, CopyIcon, FileIcon, MenuIcon, PlusIcon, RefreshIcon, SendIcon, StopIcon} from '../components/icons';
 import {useOpenAppMenu} from '../components/Layout';
 import {ConfirmDialog} from '../components/overlay';
 import {MODE_LABELS, Notice, Tag, formatTime, linkButtonClass} from '../components/ui';
@@ -156,18 +159,36 @@ const ANSWER_TONES: Record<Message['status'], string> = {
     conversation: 'text-slate-900',
 };
 
+// 답변 아래 작은 글자 버튼(복사·다시 묻기).
+const TURN_ACTION = 'inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900';
+
 // 질문과 답변 한 쌍을 보여 준다. 모델 없이 근거 문단만 있으면 출처를 한 줄에 하나씩 발췌와 함께 보여 준다.
-function Turn({message, onOpen}: {message: Message; onOpen: (source: SourceView) => void}) {
+// onAskAgain이 있으면(마지막 답변, 질문할 수 있는 상태) 같은 질문을 다시 보내는 버튼을 보인다.
+function Turn({message, onOpen, onCopy, onAskAgain}: {
+    message: Message;
+    onOpen: (source: SourceView) => void;
+    onCopy: (text: string) => void;
+    onAskAgain?: (question: string) => void;
+}) {
     const sourcesOnly = message.status === 'sources_only';
     // 답변 방식(RAG·Agentic) 표시는 문서를 근거로 답한 경우에만 붙인다.
     const showMode = !sourcesOnly && message.status !== 'conversation';
+
+    // 본문의 [S1]을 누르면 같은 번호의 인용 출처를 연다. 인용 목록에 없는 번호는 무시한다.
+    function openCited(sourceId: string) {
+        const source = message.citations.find((item) => item.source_id === sourceId);
+        if (source) {
+            onOpen(source);
+        }
+    }
+
     return (
         <div className="space-y-6">
             <Question text={message.question} />
             {/* 답변은 아이콘 없이 기둥 왼쪽 끝(입력창 왼쪽 끝)에서 시작한다. */}
             <div>
                 <div className="min-w-0 space-y-3">
-                    <p className={`text-[15px] leading-7 whitespace-pre-wrap ${ANSWER_TONES[message.status]}`}>{message.answer}</p>
+                    <AnswerText text={message.answer} className={ANSWER_TONES[message.status]} onCite={openCited} />
                     {message.citations.length > 0 && (
                         <ul className={sourcesOnly ? 'grid gap-1.5' : 'grid gap-1.5 sm:grid-cols-2'}>
                             {message.citations.map((source) => (
@@ -181,6 +202,18 @@ function Turn({message, onOpen}: {message: Message; onOpen: (source: SourceView)
                         {message.search_question && <span title="이전 대화를 참고해 다시 쓴 검색어">· 검색어: {message.search_question}</span>}
                         {message.searches.length > 0 && <span>· 추가 검색: {message.searches.join(' / ')}</span>}
                         {message.expanded_terms?.length > 0 && <span title="동의어 사전·검색어 확장으로 함께 찾은 말">· 함께 찾은 말: {message.expanded_terms.join(', ')}</span>}
+                        <span className="ml-auto flex items-center gap-0.5">
+                            <button type="button" className={TURN_ACTION} onClick={() => onCopy(message.answer)} aria-label="답변 복사">
+                                <CopyIcon size={13} />
+                                복사
+                            </button>
+                            {onAskAgain && (
+                                <button type="button" className={TURN_ACTION} onClick={() => onAskAgain(message.question)} aria-label="같은 질문 다시 묻기">
+                                    <RefreshIcon size={13} />
+                                    다시 묻기
+                                </button>
+                            )}
+                        </span>
                     </div>
                 </div>
             </div>
@@ -190,7 +223,7 @@ function Turn({message, onOpen}: {message: Message; onOpen: (source: SourceView)
 
 // 질문을 스트림 API로 보내고 미리 보기 글자를 onPreview로 넘긴 뒤, 저장된 최종 메시지를 돌려준다.
 // 미리 보기는 인용 확인 전 글자라서 화면은 최종 메시지로 바꿔 보여 준다.
-async function streamAnswer(path: string, question: string, onPreview: (text: string) => void): Promise<Message> {
+async function streamAnswer(path: string, question: string, onPreview: (text: string) => void, signal: AbortSignal): Promise<Message> {
     let finalMessage: Message | null = null;
     let failure: ApiError | null = null;
     await postEventStream(path, {question}, (event) => {
@@ -202,7 +235,7 @@ async function streamAnswer(path: string, question: string, onPreview: (text: st
             const detail = event.data as {code: string | null; status: number};
             failure = new ApiError(detail.code ?? `HTTP_${detail.status}`, detail.status);
         }
-    });
+    }, signal);
     if (failure) {
         throw failure;
     }
@@ -212,12 +245,12 @@ async function streamAnswer(path: string, question: string, onPreview: (text: st
     return finalMessage;
 }
 
-// 답이 오는 동안 받은 미리 보기 글자를 보여 준다(인용 확인 전).
+// 답이 오는 동안 받은 미리 보기 글자를 보여 준다(인용 확인 전이라 출처 표시는 누를 수 없다).
 function StreamingAnswer({text}: {text: string}) {
     return (
         <div>
             <div className="min-w-0">
-                <p className="text-[15px] leading-7 whitespace-pre-wrap text-slate-900">{text}</p>
+                <AnswerText text={text} className="text-slate-900" />
                 <p className="mt-1.5 text-xs text-slate-500">답변을 받는 중입니다. 끝나면 인용을 확인해 다시 표시합니다.</p>
             </div>
         </div>
@@ -255,6 +288,8 @@ export default function ChatPage() {
     const [pending, setPending] = useState<string | null>(null);
     // 답을 받는 중인 질문을 보낸 대화(새 대화 화면에서 보냈으면 null). 그 대화를 보고 있을 때만 받는 중 표시를 그린다.
     const [pendingOrigin, setPendingOrigin] = useState<string | null>(null);
+    // 받는 중인 답변 요청을 멈출 때 쓴다.
+    const answerAbort = useRef<AbortController | null>(null);
     const [preview, setPreview] = useState('');
     const [error, setError] = useState('');
     const [opened, setOpened] = useState<SourceView | null>(null);
@@ -371,6 +406,8 @@ export default function ChatPage() {
             return;
         }
         const origin = conversationId ?? null;
+        const abort = new AbortController();
+        answerAbort.current = abort;
         setError('');
         setPending(trimmed);
         setPendingOrigin(origin);
@@ -382,7 +419,7 @@ export default function ChatPage() {
                 const created = await sendJson<Conversation>('POST', base);
                 targetId = created.id;
             }
-            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text));
+            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text), abort.signal);
             const stillViewingOrigin = viewedConversation.current === origin;
             if (stillViewingOrigin && origin !== null) {
                 // 목록 새로 읽기를 기다리지 않는다. 기다리면 그동안 저장된 메시지와 받는 중 표시가
@@ -396,11 +433,18 @@ export default function ChatPage() {
                 await loadList();
             }
         } catch (failure) {
-            setError(explain(failure));
+            if (abort.signal.aborted) {
+                // 멈춘 질문은 서버에 저장되지 않는다. 고쳐 보낼 수 있게 질문을 입력창에 되돌린다.
+                toast('info', '답변 받기를 멈췄습니다.');
+                void loadList();
+            } else {
+                setError(explain(failure));
+            }
             if (viewedConversation.current === origin) {
                 setQuestion(trimmed);
             }
         } finally {
+            answerAbort.current = null;
             setPending(null);
             setPendingOrigin(null);
             setPreview('');
@@ -419,6 +463,23 @@ export default function ChatPage() {
         ask(state.ask);
         // 화면이 처음 열릴 때 한 번만 본다(이후 state·대화 변화에는 다시 보내지 않는다).
     }, []);
+
+    // 받는 중인 답변 요청을 끊는다. 서버는 연결 종료로 보고 답변 처리를 취소한다.
+    // 멈추면 같은 자리에 보내기 버튼이 나타나므로, 이 클릭이 폼 제출로 이어지지 않게 기본 동작을 막는다.
+    function stopAnswer(event: MouseEvent<HTMLButtonElement>) {
+        event.preventDefault();
+        answerAbort.current?.abort();
+    }
+
+    // 답변을 클립보드에 복사한다. 복사하지 못하면(권한 거부 등) 오류 안내를 띄운다.
+    async function copyAnswer(text: string) {
+        try {
+            await navigator.clipboard.writeText(text);
+            toast('success', '답변을 복사했습니다.');
+        } catch {
+            toast('error', '답변을 복사하지 못했습니다. 브라우저의 클립보드 권한을 확인하세요.');
+        }
+    }
 
     // 폼 제출을 질문 보내기로 처리한다.
     function submit(event: FormEvent) {
@@ -582,8 +643,14 @@ export default function ChatPage() {
                                 </div>
                             </div>
                         )}
-                        {messages.map((message) => (
-                            <Turn key={message.id} message={message} onOpen={setOpened} />
+                        {messages.map((message, index) => (
+                            <Turn
+                                key={message.id}
+                                message={message}
+                                onOpen={setOpened}
+                                onCopy={copyAnswer}
+                                onAskAgain={index === messages.length - 1 && pending === null && project.archived_at === null ? ask : undefined}
+                            />
                         ))}
                         {pending && pendingHere && (
                             <div className="space-y-6">
@@ -613,14 +680,30 @@ export default function ChatPage() {
                             placeholder={project.archived_at !== null ? '보관한 프로젝트에서는 질문할 수 없습니다' : '질문을 입력하세요'}
                             className="max-h-48 min-h-[2.75rem] flex-1 resize-none border-0 bg-transparent px-2.5 py-2.5 text-[15px] focus:outline-none"
                         />
-                        <button
-                            type="submit"
-                            aria-label="보내기"
-                            disabled={!question.trim() || pending !== null || project.archived_at !== null}
-                            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                        >
-                            <SendIcon size={17} />
-                        </button>
+                        {/* 멈춤·보내기 버튼은 key로 다른 요소로 그린다. 같은 요소를 재사용하면 멈춤 클릭 도중
+                            type이 submit으로 바뀌어 같은 질문이 다시 보내질 수 있다. */}
+                        {pendingHere ? (
+                            <button
+                                key="stop"
+                                type="button"
+                                aria-label="답변 멈추기"
+                                title="답변 멈추기"
+                                onClick={stopAnswer}
+                                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800"
+                            >
+                                <StopIcon size={15} weight="fill" />
+                            </button>
+                        ) : (
+                            <button
+                                key="send"
+                                type="submit"
+                                aria-label="보내기"
+                                disabled={!question.trim() || pending !== null || project.archived_at !== null}
+                                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                            >
+                                <SendIcon size={17} />
+                            </button>
+                        )}
                     </div>
                     <p className="text-center text-[11.5px] text-slate-400">Enter 보내기 · Shift+Enter 줄바꿈 · 답변은 문서 근거로 만들며 출처를 눌러 확인할 수 있습니다.</p>
                 </form>

@@ -11,6 +11,7 @@ import {
     ChartBar,
     ChatCircleText,
     Check,
+    Copy,
     Cpu,
     DownloadSimple,
     FileText,
@@ -31,6 +32,7 @@ import {
     Sparkle,
     SquaresFour,
     Star,
+    Stop,
     Tag,
     Trash,
     UploadSimple,
@@ -215,4 +217,14 @@ export function TrendDownIcon(props: IconProps) {
 // 맥박(시스템 상태).
 export function PulseIcon(props: IconProps) {
     return draw(Pulse, props);
+}
+
+// 겹친 사각형(답변 복사).
+export function CopyIcon(props: IconProps) {
+    return draw(Copy, props);
+}
+
+// 채운 사각형(답변 받기 멈춤).
+export function StopIcon(props: IconProps) {
+    return draw(Stop, props);
 }

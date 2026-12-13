@@ -101,11 +101,13 @@ function parseEventBlock(block: string): StreamEvent | null {
 }
 
 // JSON 본문으로 POST하고 SSE 응답을 이벤트마다 onEvent로 넘긴다. 스트림을 열기 전 오류는 ApiError로 던진다.
-export async function postEventStream(path: string, body: unknown, onEvent: (event: StreamEvent) => void): Promise<void> {
+// signal로 멈추면 fetch·읽기가 AbortError(DOMException)로 끝나고, 서버는 연결 종료로 보고 답변 처리를 취소한다.
+export async function postEventStream(path: string, body: unknown, onEvent: (event: StreamEvent) => void, signal?: AbortSignal): Promise<void> {
     const response = await request(path, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', Accept: 'text/event-stream'},
         body: JSON.stringify(body),
+        signal,
     });
     if (!response.body) {
         throw new ApiError('STREAM_UNSUPPORTED', response.status);
