@@ -24,6 +24,7 @@ class ParserProgress(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     event: Literal[
         "PARSER_STARTED",
+        "PDF_PAGES_COUNTED",
         "STRUCTURE_STARTED",
         "TABLE_STARTED",
         "TABLE_PROGRESS",

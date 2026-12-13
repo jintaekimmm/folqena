@@ -216,9 +216,15 @@ export default function SystemSettingsPage() {
                 <form onSubmit={saveDocuments}>
                     <NumberRow
                         title="분석 제한 시간"
-                        description="문서 하나를 분석(텍스트 추출·OCR)하는 데 쓸 수 있는 최대 시간입니다. 넘으면 PARSE_TIMEOUT으로 실패합니다."
+                        description="문서 하나를 분석(텍스트 추출·OCR)하는 데 쓸 수 있는 기본 시간입니다. PDF는 아래 쪽당 추가 시간을 더합니다. 넘으면 PARSE_TIMEOUT으로 실패합니다."
                         field="parse_timeout_seconds" unit="분" draft={documents} onChange={setDocuments}
                         range={ranges.documents.parse_timeout_seconds} defaults={defaults.documents} disabled={locked}
+                    />
+                    <NumberRow
+                        title="PDF 쪽당 추가 시간"
+                        description="PDF는 분석 제한 시간에 이 시간 × 쪽수를 더합니다(최대 60분). 쪽이 많은 스캔 PDF가 느린 CPU에서 시간 초과로 실패하지 않게 합니다. 0이면 쪽수와 관계없이 분석 제한 시간만 씁니다."
+                        field="parse_timeout_per_page_seconds" unit="초" draft={documents} onChange={setDocuments}
+                        range={ranges.documents.parse_timeout_per_page_seconds} defaults={defaults.documents} disabled={locked}
                     />
                     <NumberRow
                         title="PDF 최대 쪽수"

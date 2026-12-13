@@ -147,8 +147,10 @@ async def test_parser_progress_is_validated_and_connected_to_job(events: StringI
     stream.feed_data(PREFIX + page.model_dump_json(exclude_none=True).encode() + b"\n")
     stream.feed_data(PREFIX + tile.model_dump_json(exclude_none=True).encode() + b"\n")
     stream.feed_eof()
-    await read_parser_progress(stream, document)
+    pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    await read_parser_progress(stream, document, pages_counted, max_pages=50)
 
+    assert not pages_counted.done()
     assert "secret" not in events.getvalue()
     records = [json.loads(line) for line in events.getvalue().splitlines()]
     assert records[1]["job_id"] == str(document.job_id)
@@ -177,9 +179,60 @@ async def test_invalid_progress_stream_is_rejected(line: bytes) -> None:
     stream.feed_data(line)
     stream.feed_eof()
     document = Document(id=uuid4(), job_id=uuid4(), attempts=1)
+    pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
 
     with pytest.raises(ProcessingFailure, match="PARSE_PROGRESS_INVALID"):
-        await read_parser_progress(stream, document)
+        await read_parser_progress(stream, document, pages_counted, max_pages=50)
+
+
+async def test_pdf_page_count_is_passed_to_parent() -> None:
+    """
+    PDF_PAGES_COUNTED 이벤트의 쪽수를 Future로 넘기는지 확인한다.
+
+    :return: 없음.
+    """
+
+    stream = asyncio.StreamReader(limit=8192)
+    counted = ParserProgress(event="PDF_PAGES_COUNTED", total_pages=12)
+    stream.feed_data(PREFIX + counted.model_dump_json(exclude_none=True).encode() + b"\n")
+    stream.feed_eof()
+    document = Document(id=uuid4(), job_id=uuid4(), attempts=1)
+    pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+    await read_parser_progress(stream, document, pages_counted, max_pages=50)
+
+    assert pages_counted.result() == 12
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [
+            b'{"event":"PDF_PAGES_COUNTED","total_pages":2}',
+            b'{"event":"PDF_PAGES_COUNTED","total_pages":3}',
+        ],
+        [b'{"event":"PDF_PAGES_COUNTED","total_pages":51}'],
+        [b'{"event":"PDF_PAGES_COUNTED","total_pages":0}'],
+        [b'{"event":"PDF_PAGES_COUNTED"}'],
+    ],
+)
+async def test_invalid_pdf_page_count_is_rejected(lines: list[bytes]) -> None:
+    """
+    쪽수 보고가 두 번이거나, 최대 쪽수를 넘거나, 0이거나, 쪽수가 없으면 고정 오류로 거부한다.
+
+    :param lines: 접두사를 뺀 진행 JSON 줄들.
+    :return: 없음.
+    """
+
+    stream = asyncio.StreamReader(limit=8192)
+    for line in lines:
+        stream.feed_data(PREFIX + line + b"\n")
+    stream.feed_eof()
+    document = Document(id=uuid4(), job_id=uuid4(), attempts=1)
+    pages_counted: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+    with pytest.raises(ProcessingFailure, match="PARSE_PROGRESS_INVALID"):
+        await read_parser_progress(stream, document, pages_counted, max_pages=50)
 
 
 def test_formatter_drops_unknown_fields_and_exception_text(events: StringIO) -> None:
@@ -203,7 +256,7 @@ def test_formatter_drops_unknown_fields_and_exception_text(events: StringIO) -> 
 
 def test_pdf_emits_page_progress_without_document_text(capsys: pytest.CaptureFixture[str]) -> None:
     """
-    실제 합성 PDF 파싱이 본문 대신 페이지 시작·완료 수치만 내보내는지 확인한다.
+    실제 합성 PDF 파싱이 본문 대신 쪽수와 페이지 시작·완료 수치만 내보내는지 확인한다.
 
     :param capsys: 파서 표준 출력을 수집하는 pytest fixture.
     :return: 없음.
@@ -212,9 +265,12 @@ def test_pdf_emits_page_progress_without_document_text(capsys: pytest.CaptureFix
     document = parse_pdf(make_pdf())
     lines = capsys.readouterr().out.splitlines()
     events = [ParserProgress.model_validate_json(line[len(PREFIX) :]) for line in lines]
-    assert [event.event for event in events] == ["PAGE_STARTED", "PAGE_FINISHED"] * len(
-        document.pages
-    )
+    pages = len(document.pages)
+    assert [event.event for event in events] == ["PDF_PAGES_COUNTED"] + [
+        "PAGE_STARTED",
+        "PAGE_FINISHED",
+    ] * pages
+    assert events[0].total_pages == pages
     assert events[-1].completed == len(document.pages)
 
 

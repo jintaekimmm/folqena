@@ -346,6 +346,7 @@ export interface ModelConfig {
 // 시스템 설정의 문서 분석 구역(서버 단위: 초·바이트).
 export interface DocumentSettings {
     parse_timeout_seconds: number;
+    parse_timeout_per_page_seconds: number;
     auto_retry: boolean;
     max_upload_bytes: number;
     pdf_max_pages: number;
@@ -382,7 +383,7 @@ export interface SystemSettings {
     current: SystemSettingsValues;
     defaults: SystemSettingsValues;
     ranges: {
-        documents: Record<'parse_timeout_seconds' | 'max_upload_bytes' | 'pdf_max_pages' | 'pptx_max_slides' | 'office_max_images', SettingRange>;
+        documents: Record<'parse_timeout_seconds' | 'parse_timeout_per_page_seconds' | 'max_upload_bytes' | 'pdf_max_pages' | 'pptx_max_slides' | 'office_max_images', SettingRange>;
         usage: Record<'retention_days', SettingRange>;
         security: Record<'login_max_failures' | 'login_lock_minutes' | 'session_idle_hours' | 'session_max_days', SettingRange>;
     };

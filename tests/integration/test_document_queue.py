@@ -6,8 +6,11 @@
 
 import asyncio
 import hashlib
+import json
+import logging
 import os
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from uuid import uuid4
 
 import pytest
@@ -16,13 +19,16 @@ from sqlalchemy.dialects.postgresql import insert
 
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
+from domain.common.logging import EventFormatter
 from domain.common.storage import ObjectStorage
 from domain.common.system_settings import DEFAULT_SYSTEM_SETTINGS
 from domain.models import Document
 from tests.fixtures.accounts import insert_project
 from tests.fixtures.documents import make_docx
+from tests.fixtures.pdf import make_pdf
 from worker.documents import (
     claim_document,
+    extend_lease,
     process_document,
     publish_result,
     recover_upload,
@@ -257,6 +263,181 @@ async def test_failures_are_final_without_auto_retry() -> None:
         async with engine.begin() as connection:
             await connection.execute(
                 delete(Document).where(Document.id.in_(ids), Document.project_id == project)
+            )
+
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_lease_extension_only_grows_and_requires_current_claim() -> None:
+    """
+    쪽수 보고 뒤 lease 연장이 현재 claim에서만 되고, 더 짧은 연장은 lease를 줄이지 않는지 검증한다.
+
+    :return: 없음.
+    :raises RuntimeError: 고정된 문서 테스트 대상이 아닌 경우.
+    """
+
+    settings = load_settings()
+
+    if settings.db_name != "folqena_documents_test" or settings.db_host != "postgres-test":
+        raise RuntimeError("DOCUMENT_QUEUE_TEST_TARGET_REFUSED")
+
+    engine = create_database_engine(settings)
+    project = await insert_project(engine)
+    document_id = uuid4()
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                insert(Document).values(
+                    id=document_id,
+                    job_id=uuid4(),
+                    project_id=project,
+                    idempotency_key=uuid4(),
+                    filename="pages.pdf",
+                    checksum="0" * 64,
+                    size_bytes=1,
+                    object_key=f"projects/{project}/documents/{document_id}/original.pdf",
+                    status="queued",
+                    attempts=0,
+                    created_at=old,
+                    updated_at=old,
+                )
+            )
+
+        claimed = await claim_document(engine, NO_RETRY_POLICY)
+        assert claimed is not None and claimed.id == document_id
+        assert claimed.lease_until is not None
+        first_lease = claimed.lease_until
+
+        assert await extend_lease(engine, claimed, 3600)
+        async with engine.connect() as connection:
+            extended = await connection.scalar(
+                select(Document.lease_until).where(Document.id == document_id)
+            )
+
+        assert extended is not None
+        assert extended - first_lease > timedelta(seconds=3000)
+
+        # 더 짧은 연장은 이미 늘린 lease를 줄이지 않는다.
+        assert await extend_lease(engine, claimed, 10)
+        async with engine.connect() as connection:
+            unchanged = await connection.scalar(
+                select(Document.lease_until).where(Document.id == document_id)
+            )
+
+        assert unchanged == extended
+
+        # 다른 worker가 가져간 뒤(토큰이 바뀜)에는 늘리지 않는다.
+        async with engine.begin() as connection:
+            await connection.execute(
+                update(Document).where(Document.id == document_id).values(claim_token=uuid4())
+            )
+
+        assert not await extend_lease(engine, claimed, 3600)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                delete(Document).where(Document.id == document_id, Document.project_id == project)
+            )
+
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_parser_reports_pdf_page_count_to_worker() -> None:
+    """
+    실제 파서 자식이 3쪽 PDF의 쪽수를 PDF_PAGES_COUNTED로 알리고,
+    worker가 받아 문서를 정상 게시하는지 검증한다.
+
+    이 PDF는 0.5초 안에 끝나 worker의 확인 주기 전에 자식이 끝나므로 제한 시간 연장은 일어나지
+    않을 수 있다(끝난 문서는 늘릴 필요가 없다). 연장 계산은 단위 검사(test_parse_deadline)가 맡는다.
+
+    :return: 없음.
+    :raises RuntimeError: 고정된 문서 테스트 대상이 아닌 경우.
+    """
+
+    settings = load_settings()
+
+    if (
+        settings.db_name != "folqena_documents_test"
+        or settings.db_host != "postgres-test"
+        or settings.s3_bucket != "folqena-documents-test"
+    ):
+        raise RuntimeError("DOCUMENT_QUEUE_TEST_TARGET_REFUSED")
+
+    policy = NO_RETRY_POLICY.model_copy(
+        update={"parse_timeout_seconds": 60, "parse_timeout_per_page_seconds": 30}
+    )
+    engine = create_database_engine(settings)
+    storage = ObjectStorage(settings)
+    project = await insert_project(engine)
+    document_id = uuid4()
+    content = make_pdf(pages=3)
+    object_key = f"projects/{project}/documents/{document_id}/original.pdf"
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    stream = StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(EventFormatter())
+    logger = logging.getLogger("folqena")
+    original_level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+
+    try:
+        await storage.request("PUT", object_key, content)
+        async with engine.begin() as connection:
+            await connection.execute(
+                insert(Document).values(
+                    id=document_id,
+                    job_id=uuid4(),
+                    project_id=project,
+                    idempotency_key=uuid4(),
+                    filename="pages.pdf",
+                    checksum=hashlib.sha256(content).hexdigest(),
+                    size_bytes=len(content),
+                    object_key=object_key,
+                    status="queued",
+                    attempts=0,
+                    created_at=old,
+                    updated_at=old,
+                )
+            )
+
+        claimed = await claim_document(engine, policy)
+        assert claimed is not None and claimed.id == document_id
+        await process_document(engine, storage, claimed, settings, policy, ParserStandby())
+
+        async with engine.connect() as connection:
+            row = (
+                await connection.execute(
+                    select(Document.status, Document.result_key).where(Document.id == document_id)
+                )
+            ).one()
+
+        assert row.status == "succeeded"
+        records = [json.loads(line) for line in stream.getvalue().splitlines()]
+        counted = [record for record in records if record["event"] == "PDF_PAGES_COUNTED"]
+        assert len(counted) == 1
+        assert counted[0]["total_pages"] == 3
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(original_level)
+        handler.close()
+        await storage.request("DELETE", object_key)
+
+        async with engine.connect() as connection:
+            result_key = await connection.scalar(
+                select(Document.result_key).where(Document.id == document_id)
+            )
+
+        if result_key is not None:
+            await storage.request("DELETE", result_key)
+
+        async with engine.begin() as connection:
+            await connection.execute(
+                delete(Document).where(Document.id == document_id, Document.project_id == project)
             )
 
         await engine.dispose()

@@ -14,13 +14,13 @@ from domain.common.system_settings import (
     UsageSettings,
 )
 from worker.documents import DOCUMENT_LEASE_MARGIN_SECONDS, document_lease_seconds
-from worker.parse_limits import DEFAULT_PARSE_LIMITS, parse_limits_of
+from worker.parse_limits import DEFAULT_PARSE_LIMITS, parse_limits_of, parse_timeout_for_pages
 
 
 def test_defaults_match_previous_fixed_values() -> None:
     """
     기본값이 이전 고정값(5분·자동 재시도 안 함·5MB·PDF 50쪽·PPTX 300장·그림 64개·보관 무기한·
-    5번/15분 잠금·8시간/7일 세션)과 같은지 확인한다.
+    5번/15분 잠금·8시간/7일 세션)과 같고, 새 PDF 쪽당 추가 시간 기본값이 30초인지 확인한다.
 
     :return: 없음.
     """
@@ -28,6 +28,7 @@ def test_defaults_match_previous_fixed_values() -> None:
     documents = DEFAULT_SYSTEM_SETTINGS.documents
     assert documents.model_dump() == {
         "parse_timeout_seconds": 300,
+        "parse_timeout_per_page_seconds": 30,
         "auto_retry": False,
         "max_upload_bytes": 5 * MEGABYTE,
         "pdf_max_pages": 50,
@@ -51,6 +52,9 @@ def test_defaults_match_previous_fixed_values() -> None:
         {"max_upload_bytes": 11 * MEGABYTE},
         {"office_max_images": -1},
         {"parse_timeout_seconds": "300"},
+        {"parse_timeout_per_page_seconds": -1},
+        {"parse_timeout_per_page_seconds": 601},
+        {"parse_timeout_per_page_seconds": 30.0},
         {"auto_retry": "false"},
         {"unknown": 1},
     ],
@@ -108,3 +112,32 @@ def test_worker_lease_and_parser_limits_follow_document_settings() -> None:
         0,
     )
     assert DEFAULT_PARSE_LIMITS.pdf_max_pages == 50
+
+
+@pytest.mark.parametrize(
+    ("base", "per_page", "pages", "expected"),
+    [
+        (300, 30, 12, 660),
+        (300, 0, 12, 300),
+        (300, 30, 1, 330),
+        (3000, 600, 50, 3600),
+    ],
+)
+def test_parse_timeout_grows_with_pdf_pages_up_to_maximum(
+    base: int, per_page: int, pages: int, expected: int
+) -> None:
+    """
+    실제 분석 제한 시간이 기본 시간 + 쪽당 시간 × 쪽수이고, 0이면 그대로, 최대 3600초인지 확인한다.
+
+    :param base: 분석 제한 시간(초).
+    :param per_page: 쪽당 추가 시간(초).
+    :param pages: PDF 쪽수.
+    :param expected: 기대하는 실제 제한 시간(초).
+    :return: 없음.
+    """
+
+    documents = DEFAULT_SYSTEM_SETTINGS.documents.model_copy(
+        update={"parse_timeout_seconds": base, "parse_timeout_per_page_seconds": per_page}
+    )
+
+    assert parse_timeout_for_pages(parse_limits_of(documents), pages) == expected

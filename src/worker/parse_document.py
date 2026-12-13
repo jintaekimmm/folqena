@@ -117,8 +117,7 @@ def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PAR
                 input_path,
                 Path(os.environ.get("STRUCTURE_MODELS_PATH", "/structure-models")),
                 evidence,
-                limits.pdf_max_pages,
-                limits.parse_timeout_seconds,
+                limits,
             )
             payload = build_structure_payload(document, content, evidence)
             encoded = json.dumps(payload, ensure_ascii=False).encode()

@@ -164,6 +164,6 @@ docker/setup LOCAL
 | OpenSearch가 시작하지 않음(Linux) | `sudo sysctl -w vm.max_map_count=262144`를 실행하고 `/etc/sysctl.conf`에도 넣는다 |
 | 검색이 `SEARCH_UNAVAILABLE` | 재시작·복원 직후면 1~2분 기다린다. 계속되면 `docker/doctor LOCAL`을 본다 |
 | 디스크 부족, 검색 모델 등록 실패 | OpenSearch는 디스크 90%를 넘으면 쓰기를 막는다. 디스크를 비운다 |
-| 문서가 `failed` | `docker/compose LOCAL logs worker`에서 문서 ID로 `PARSER_FAILED`·`PARSER_EXITED` 줄을 찾는다. `PARSE_TIMEOUT`은 분석 제한 시간 초과(웹의 시스템 설정, 기본 5분), `WORKER_INTERRUPTED`는 분석 도중 worker가 멈춘 것(자동 재시도를 켜면 다시 처리), `PDF_PAGE_LIMIT`·`PPTX_SLIDE_LIMIT`은 시스템 설정의 분석 범위 초과, `PARSE_MEMORY_LIMIT`은 `WORKER_MEM_LIMIT`, `PARSE_KILLED`·`PARSE_CRASHED`는 강제·비정상 종료다. 원인을 고친 뒤 파일 화면에서 다시 처리한다 |
+| 문서가 `failed` | `docker/compose LOCAL logs worker`에서 문서 ID로 `PARSER_FAILED`·`PARSER_EXITED` 줄을 찾는다. `PARSE_TIMEOUT`은 분석 제한 시간 초과(웹의 시스템 설정, 기본 5분 + PDF 쪽당 30초, 로그의 `PARSE_TIMEOUT_EXTENDED` 줄에 PDF 쪽수와 늘린 제한 시간이 있다), `WORKER_INTERRUPTED`는 분석 도중 worker가 멈춘 것(자동 재시도를 켜면 다시 처리), `PDF_PAGE_LIMIT`·`PPTX_SLIDE_LIMIT`은 시스템 설정의 분석 범위 초과, `PARSE_MEMORY_LIMIT`은 `WORKER_MEM_LIMIT`, `PARSE_KILLED`·`PARSE_CRASHED`는 강제·비정상 종료다. 원인을 고친 뒤 파일 화면에서 다시 처리한다 |
 | 컨테이너가 반복 재시작 | `docker/doctor LOCAL`의 재시작 횟수를 본다. 메모리 부족이면 `.env.local`의 `*_MEM_LIMIT`을 올린다 |
 | 답변이 시간 초과 | 답변 모델을 GPU 장비나 외부 제공자로 옮긴다([답변 모델](answer-models.md)) |

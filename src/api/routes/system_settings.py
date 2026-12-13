@@ -83,6 +83,7 @@ def range_view(setting: policy.SettingRange) -> SettingRangeView:
 RANGES = {
     "documents": {
         "parse_timeout_seconds": range_view(policy.PARSE_TIMEOUT_SECONDS),
+        "parse_timeout_per_page_seconds": range_view(policy.PARSE_TIMEOUT_PER_PAGE_SECONDS),
         "max_upload_bytes": range_view(policy.MAX_UPLOAD_BYTES),
         "pdf_max_pages": range_view(policy.PDF_MAX_PAGES),
         "pptx_max_slides": range_view(policy.PPTX_MAX_SLIDES),

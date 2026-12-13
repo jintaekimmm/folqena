@@ -2,7 +2,8 @@
 PostgreSQL 작업을 SKIP LOCKED로 가져와 원본 검증·Docling 격리 실행·결과 게시를 비동기로 처리한다.
 
 분석 제한 시간과 실패 문서 자동 재시도 여부는 관리 화면의 시스템 설정(system_settings)을 문서를
-가져갈 때마다 읽어 정한다. 자동 재시도를 켜면 일시 오류·worker 중단으로 끊긴 문서를 최대 3번까지
+가져갈 때마다 읽어 정한다. PDF는 파서 자식이 쪽수를 알려 오면 쪽당 추가 시간만큼 제한 시간과
+lease를 한 번 늘린다. 자동 재시도를 켜면 일시 오류·worker 중단으로 끊긴 문서를 최대 3번까지
 다시 처리하고, 끄면(기본) 그 문서를 바로 실패로 남긴다.
 lease/token이 다른 작업과 취소한 작업에는 늦은 결과를 게시하지 않는다.
 """
@@ -40,7 +41,7 @@ from domain.common.system_settings import (
 from domain.models import Document, SearchIndexJob
 from domain.search.chunk_index import CHUNK_INDEX_GENERATION
 from worker.loop_guard import TRANSIENT_ERRORS, TransientFailures
-from worker.parse_limits import parse_limits_of
+from worker.parse_limits import parse_limits_of, parse_timeout_for_pages
 from worker.parser_process import ParserRequest, ParserStandby, stop_parser
 from worker.progress import PREFIX, ParserProgress
 
@@ -62,7 +63,9 @@ FAULT_FRAME = re.compile(r'File "([^"]+)", line (\d+) in ([A-Za-z0-9_<>.]+)')
 
 def document_lease_seconds(policy: DocumentSettings) -> int:
     """
-    문서 하나를 worker가 점유하는 lease 시간(초)을 계산한다.
+    문서 하나를 worker가 처음 점유하는 lease 시간(초)을 계산한다.
+
+    PDF는 파서 자식이 쪽수를 알려 오면 extend_parse_deadline이 쪽수만큼 늘린다.
 
     :param policy: 그 문서를 가져갈 때 읽은 문서 분석 설정.
     :return: 분석 제한 시간 + DOCUMENT_LEASE_MARGIN_SECONDS.
@@ -143,16 +146,25 @@ class ClaimLost(Exception):
     """
 
 
-async def read_parser_progress(stream: asyncio.StreamReader, document: Document) -> None:
+async def read_parser_progress(
+    stream: asyncio.StreamReader,
+    document: Document,
+    pages_counted: asyncio.Future[int],
+    max_pages: int,
+) -> None:
     """
     자식 stdout에서 접두사와 스키마를 통과한 진행 수치만 작업 ID와 연결해 기록한다.
 
     그 밖의 라이브러리 출력은 버리며 긴 줄·잘못된 진행 JSON은 고정 오류로 처리한다.
+    PDF_PAGES_COUNTED 이벤트의 쪽수는 pages_counted에 넣는다(부모가 제한 시간을 늘리는 데 쓴다).
 
     :param stream: 크기가 제한된 자식 표준 출력 스트림.
     :param document: 로그에 연결할 현재 문서·작업·시도 ID.
+    :param pages_counted: 자식이 센 PDF 쪽수를 받을 Future. 한 번만 채운다.
+    :param max_pages: 문서를 가져갈 때 읽은 PDF 최대 쪽수. 이를 넘는 쪽수 보고는 거부한다.
     :return: 없음.
-    :raises ProcessingFailure: 진행 이벤트 형식 또는 출력 건수 상한을 위반한 경우.
+    :raises ProcessingFailure: 진행 이벤트 형식·출력 건수 상한을 위반하거나, 쪽수 보고가 두 번이거나
+        범위(1~max_pages)를 벗어난 경우.
     """
 
     page_no = None
@@ -179,6 +191,9 @@ async def read_parser_progress(stream: asyncio.StreamReader, document: Document)
         except ValidationError:
             raise ProcessingFailure("PARSE_PROGRESS_INVALID") from None
 
+        if event.event == "PDF_PAGES_COUNTED":
+            record_page_count(event, pages_counted, max_pages)
+
         if event.page_no is not None:
             page_no = event.page_no
 
@@ -203,6 +218,113 @@ async def read_parser_progress(stream: asyncio.StreamReader, document: Document)
             cause_type=event.cause_type,
             exception_message=event.exception_message,
         )
+
+
+def record_page_count(
+    event: ParserProgress, pages_counted: asyncio.Future[int], max_pages: int
+) -> None:
+    """
+    PDF_PAGES_COUNTED 이벤트의 쪽수를 검증해 Future에 넣는다.
+
+    :param event: 검증한 PDF_PAGES_COUNTED 진행 이벤트.
+    :param pages_counted: 쪽수를 받을 Future.
+    :param max_pages: 문서를 가져갈 때 읽은 PDF 최대 쪽수.
+    :return: 없음.
+    :raises ProcessingFailure: 이미 쪽수를 받았거나 쪽수가 없거나 1~max_pages 밖이면
+        PARSE_PROGRESS_INVALID.
+    """
+
+    pages = event.total_pages
+    already_counted = pages_counted.done()
+    out_of_range = pages is None or not 1 <= pages <= max_pages
+
+    if already_counted or out_of_range or pages is None:
+        raise ProcessingFailure("PARSE_PROGRESS_INVALID")
+
+    pages_counted.set_result(pages)
+
+
+async def extend_lease(engine: AsyncEngine, document: Document, seconds: float) -> bool:
+    """
+    현재 소유권이 유지된 작업의 lease를 지금부터 seconds초 뒤까지 늘린다. 이미 더 길면 그대로 둔다.
+
+    :param engine: 비동기 DB 엔진.
+    :param document: 현재 claim.
+    :param seconds: 남은 분석 시간 + lease 여유(초).
+    :return: 바꿨으면 True. 취소·만료·인계로 소유권을 잃었으면 False.
+    """
+
+    async with engine.begin() as connection:
+        result = await connection.execute(
+            update(Document)
+            .where(
+                Document.id == document.id,
+                Document.status == "running",
+                Document.claim_token == document.claim_token,
+                Document.lease_until > func.clock_timestamp(),
+            )
+            .values(
+                lease_until=func.greatest(
+                    Document.lease_until, func.clock_timestamp() + timedelta(seconds=seconds)
+                )
+            )
+            .returning(Document.id)
+        )
+        return result.scalar_one_or_none() is not None
+
+
+async def extend_parse_deadline(
+    engine: AsyncEngine,
+    document: Document,
+    policy: DocumentSettings,
+    pages: int,
+    parse_deadline: asyncio.Timeout,
+    document_deadline: asyncio.Timeout,
+    parse_started: float,
+) -> None:
+    """
+    PDF 쪽수에 맞춰 분석 제한 시간·문서 전체 제한 시간·lease를 함께 늘린다.
+
+    늘어나는 시간이 없으면(쪽당 추가 시간 0) 아무것도 바꾸지 않는다.
+
+    :param engine: 비동기 DB 엔진.
+    :param document: 현재 claim.
+    :param policy: 문서를 가져갈 때 읽은 문서 분석 설정.
+    :param pages: 파서 자식이 센 PDF 쪽수.
+    :param parse_deadline: 파서 자식 실행을 감싼 시간 제한.
+    :param document_deadline: 내려받기·분석·게시 전체를 감싼 시간 제한.
+    :param parse_started: 파서 자식을 시작한 event loop 시각.
+    :return: 없음.
+    :raises ClaimLost: lease를 늘리기 전에 소유권을 잃은 경우.
+    """
+
+    timeout_seconds = parse_timeout_for_pages(parse_limits_of(policy), pages)
+    added_seconds = timeout_seconds - policy.parse_timeout_seconds
+    if added_seconds <= 0:
+        return
+
+    loop = asyncio.get_running_loop()
+    remaining_seconds = parse_started + timeout_seconds - loop.time()
+    lease_seconds = remaining_seconds + DOCUMENT_LEASE_MARGIN_SECONDS
+
+    if not await extend_lease(engine, document, lease_seconds):
+        raise ClaimLost
+
+    parse_deadline.reschedule(parse_started + timeout_seconds)
+
+    document_when = document_deadline.when()
+    if document_when is not None:
+        document_deadline.reschedule(document_when + added_seconds)
+
+    log_event(
+        logger,
+        "PARSE_TIMEOUT_EXTENDED",
+        document_id=document.id,
+        job_id=document.job_id,
+        attempt=document.attempts,
+        total_pages=pages,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 async def recover_upload(engine: AsyncEngine, storage: ObjectStorage) -> None:
@@ -513,10 +635,13 @@ async def run_parser(
     settings: Settings,
     policy: DocumentSettings,
     standby: ParserStandby,
+    document_deadline: asyncio.Timeout,
 ) -> bytes:
     """
     별도 프로세스로 DOCX/PPTX/XLSX/PDF/이미지를 변환하며 취소·lease 상실·시간 초과 시 자식
     프로세스를 정리한다.
+
+    PDF는 자식이 쪽수를 알려 오면 extend_parse_deadline으로 제한 시간과 lease를 한 번 늘린다.
 
     :param engine: 소유권 확인에 사용할 엔진.
     :param document: 현재 claim.
@@ -525,6 +650,7 @@ async def run_parser(
     :param policy: 가져갈 때 읽은 문서 분석 설정. 분석 제한 시간(넘으면 PARSE_TIMEOUT)과
         분석 범위 상한(파서 자식에 limits.json으로 넘김)을 쓴다.
     :param standby: 미리 띄운 파서 자식을 넘겨받을 곳. 없으면 새 자식을 띄운다.
+    :param document_deadline: 호출자의 문서 전체 시간 제한. 분석 제한 시간을 늘리면 같이 늘린다.
     :return: 완전 성공한 구조화 JSON bytes.
     :raises ProcessingFailure: 변환 실패·시간/출력 상한 초과.
     :raises ClaimLost: 취소 또는 lease/token 상실.
@@ -542,17 +668,35 @@ async def run_parser(
         oom_kills_before = cgroup_oom_kills()
         cpu_before = children_cpu_seconds()
         started = time.monotonic()
+        loop = asyncio.get_running_loop()
+        parse_started = loop.time()
         process = await standby.start(
             ParserRequest(input_path=input_path, output_path=output_path, limits_path=limits_path)
         )
         assert process.stdout is not None
-        progress = asyncio.create_task(read_parser_progress(process.stdout, document))
+        pages_counted: asyncio.Future[int] = loop.create_future()
+        deadline_extended = False
+        progress = asyncio.create_task(
+            read_parser_progress(process.stdout, document, pages_counted, policy.pdf_max_pages)
+        )
 
         try:
-            async with asyncio.timeout(policy.parse_timeout_seconds):
+            async with asyncio.timeout(policy.parse_timeout_seconds) as parse_deadline:
                 while process.returncode is None:
                     if progress.done():
                         await progress
+
+                    if pages_counted.done() and not deadline_extended:
+                        deadline_extended = True
+                        await extend_parse_deadline(
+                            engine,
+                            document,
+                            policy,
+                            pages_counted.result(),
+                            parse_deadline,
+                            document_deadline,
+                            parse_started,
+                        )
 
                     try:
                         await asyncio.wait_for(process.wait(), timeout=0.5)
@@ -770,7 +914,9 @@ async def process_document(
     )
 
     try:
-        async with asyncio.timeout(policy.parse_timeout_seconds + DOCUMENT_TRANSFER_SECONDS):
+        # PDF 쪽수를 알게 되면 run_parser가 이 제한도 분석 제한 시간과 같이 늘린다.
+        document_timeout = policy.parse_timeout_seconds + DOCUMENT_TRANSFER_SECONDS
+        async with asyncio.timeout(document_timeout) as document_deadline:
             content = await storage.request("GET", document.object_key)
 
             if hashlib.sha256(content).hexdigest() != document.checksum:
@@ -785,7 +931,9 @@ async def process_document(
                 bytes=len(content),
             )
 
-            result = await run_parser(engine, document, content, settings, policy, standby)
+            result = await run_parser(
+                engine, document, content, settings, policy, standby, document_deadline
+            )
             try:
                 gate = ParsedResultGate.model_validate_json(result)
             except ValidationError:

@@ -21,7 +21,8 @@ MEGABYTE = 1024 * 1024
 @dataclass(frozen=True)
 class SettingRange:
     """
-    정수 설정 하나의 허용 범위와 기본값이다. DB CHECK 제약도 같은 범위다(migration 0001_initial).
+    정수 설정 하나의 허용 범위와 기본값이다.
+    DB CHECK 제약도 같은 범위다(migration 0001_initial·0002).
     """
 
     minimum: int
@@ -31,6 +32,9 @@ class SettingRange:
 
 # 문서 하나의 분석 제한 시간(파서 자식 프로세스의 실제 경과 시간, 초). 넘으면 PARSE_TIMEOUT.
 PARSE_TIMEOUT_SECONDS = SettingRange(60, 3600, 300)
+# PDF 한 쪽마다 분석 제한 시간에 더하는 시간(초). 0이면 쪽수와 관계없이 위 제한 시간만 쓴다.
+# 실제 제한 시간은 worker.parse_limits.parse_timeout_for_pages로 계산한다(최대 3600초).
+PARSE_TIMEOUT_PER_PAGE_SECONDS = SettingRange(0, 600, 30)
 # 올릴 수 있는 파일 크기(바이트). 프록시(nginx)가 11MB보다 큰 요청을 먼저 막으므로 최대 10MB.
 MAX_UPLOAD_BYTES = SettingRange(1 * MEGABYTE, 10 * MEGABYTE, 5 * MEGABYTE)
 # 분석할 수 있는 PDF 쪽수. 넘으면 PDF_PAGE_LIMIT. 쪽이 많을수록 분석 시간·결과 크기가 늘어난다.
@@ -66,6 +70,11 @@ class DocumentSettings(BaseModel):
 
     parse_timeout_seconds: int = Field(
         ge=PARSE_TIMEOUT_SECONDS.minimum, le=PARSE_TIMEOUT_SECONDS.maximum, strict=True
+    )
+    parse_timeout_per_page_seconds: int = Field(
+        ge=PARSE_TIMEOUT_PER_PAGE_SECONDS.minimum,
+        le=PARSE_TIMEOUT_PER_PAGE_SECONDS.maximum,
+        strict=True,
     )
     auto_retry: bool = Field(strict=True)
     max_upload_bytes: int = Field(
@@ -129,6 +138,7 @@ class SystemSettingsValues(BaseModel):
 DEFAULT_SYSTEM_SETTINGS = SystemSettingsValues(
     documents=DocumentSettings(
         parse_timeout_seconds=PARSE_TIMEOUT_SECONDS.default,
+        parse_timeout_per_page_seconds=PARSE_TIMEOUT_PER_PAGE_SECONDS.default,
         auto_retry=DEFAULT_DOCUMENT_AUTO_RETRY,
         max_upload_bytes=MAX_UPLOAD_BYTES.default,
         pdf_max_pages=PDF_MAX_PAGES.default,
@@ -148,6 +158,7 @@ DEFAULT_SYSTEM_SETTINGS = SystemSettingsValues(
 # 각 구역 필드와 system_settings 열 이름의 대응.
 DOCUMENT_COLUMNS = {
     "parse_timeout_seconds": "document_parse_timeout_seconds",
+    "parse_timeout_per_page_seconds": "document_parse_timeout_per_page_seconds",
     "auto_retry": "document_auto_retry",
     "max_upload_bytes": "document_max_upload_bytes",
     "pdf_max_pages": "document_pdf_max_pages",
