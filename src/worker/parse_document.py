@@ -5,11 +5,13 @@
 OCR_ENABLED=true일 때만 준비한 로컬 모델로 이미지 OCR을 수행한다.
 stdout의 검증된 진행 이벤트만 부모 worker가 기록하며 stderr 원문은 버린다.
 실패하면 오류 코드(.error 파일)와 함께 예외 종류·호출 경로를 PARSER_FAILED 진행 이벤트로 알린다.
+worker는 --standby로 띄워 모듈을 미리 불러 두게 하고, 처리할 경로는 stdin 한 줄(JSON)로 넘긴다.
 네이티브 라이브러리가 비정상 종료하면 faulthandler가 Python 호출 위치를 .fault 파일에 남긴다.
 """
 
 import faulthandler
 import hashlib
+import importlib
 import importlib.metadata
 import json
 import os
@@ -22,6 +24,7 @@ from typing import Any
 
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.document_converter import DocumentConverter
+from pydantic import ValidationError
 
 from domain.common.logging import exception_fields
 from domain.common.ooxml import validate_docx
@@ -39,11 +42,37 @@ from worker.parse_image import parse_image
 from worker.parse_limits import DEFAULT_PARSE_LIMITS, ParseLimits, read_parse_limits
 from worker.parse_office import OfficeResult, feature_issues, parse_office, quality_of
 from worker.parse_pdf import parse_pdf
+from worker.parser_process import ParserRequest
 from worker.progress import ParserProgress, report_progress
 
 MAX_RESULT_BYTES = 8 * 1024 * 1024
 # OCR을 쓰지 않는 Office 형식(이미지는 읽지 않고 품질 검토 사유로 남긴다).
 OFFICE_SUFFIXES = (".pptx", ".xlsx")
+# 대기 모드에서 문서를 받기 전에 미리 불러 둘 모듈. 처리 중 함수 안에서 늦게 불러
+# 문서마다 시간이 걸리던 모듈이다. OCR을 켠 설치(OCR_ENABLED=true)만 OCR 모듈을,
+# 구조 분석 설치(PDF_PARSER=docling)만 구조 모듈을 부른다(다른 이미지에는 없는 패키지가 있다).
+OCR_PRELOAD_MODULES = (
+    "onnxruntime",
+    "rapidocr",
+    "rapidocr.cal_rec_boxes",
+    "worker.ocr_reconcile",
+    "worker.recognition_result",
+)
+STRUCTURE_PRELOAD_MODULES = (
+    "transformers",
+    "transformers.image_processing_utils",
+    "docling.models.stages.layout.layout_model",
+    "docling_ibm_models.tableformer.data_management.tf_predictor",
+    "worker.structure",
+    "worker.structure_result",
+    "worker.ruled_table_model",
+    "worker.docling_plugin",
+    "worker.tableformer_cache",
+    "worker.spacing_recognition",
+    "worker.structure_quality",
+)
+# 대기 모드에서 stdin으로 받는 작업 한 줄(경로 세 개의 JSON)의 최대 길이.
+MAX_REQUEST_BYTES = 4096
 
 
 def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PARSE_LIMITS) -> None:
@@ -209,28 +238,39 @@ def parse(input_path: Path, output_path: Path, limits: ParseLimits = DEFAULT_PAR
 
 def main() -> None:
     """
-    Linux 자원 상한을 설정하고 고정 인자(원본·결과·limits.json 경로)만 변환한다.
+    Linux 자원 상한을 설정하고 정해진 경로(원본·결과·limits.json)의 문서 하나만 변환한다.
+
+    경로는 명령 인자 세 개로 받거나, --standby이면 모듈을 미리 불러 둔 뒤 stdin 한 줄로 받는다.
 
     실패하면 오류 코드를 .error 파일에 쓰고, 예외 종류·호출 경로를 PARSER_FAILED 이벤트로 알린다.
     걸리는 시간은 부모 worker의 분석 제한 시간(관리 화면의 시스템 설정, 기본 300초)이 제한한다.
     CPU 시간 제한은 두지 않는다(OCR이 여러 스레드를 쓰면 벽시계보다 빨리 쌓여 정상 문서도 끊긴다).
 
     :return: 없음.
-    :raises SystemExit: 변환 실패 또는 잘못된 인자이면 종료 코드 1.
+    :raises SystemExit: 변환 실패 또는 잘못된 인자·작업 줄이면 종료 코드 1.
     """
 
-    if len(sys.argv) != 4:
+    if sys.argv[1:] == ["--standby"]:
+        set_resource_limits()
+        preload_modules()
+        request = read_request()
+        input_path, output_path, limits_path = (
+            request.input_path,
+            request.output_path,
+            request.limits_path,
+        )
+    elif len(sys.argv) == 4:
+        input_path, output_path, limits_path = (
+            Path(sys.argv[1]),
+            Path(sys.argv[2]),
+            Path(sys.argv[3]),
+        )
+        set_resource_limits()
+    else:
         raise SystemExit(1)
 
-    input_path, output_path, limits_path = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     fault_file = output_path.with_suffix(".fault").open("w", encoding="utf-8")
     faulthandler.enable(file=fault_file, all_threads=False)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_RESULT_BYTES))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
-
-    if sys.platform == "linux":
-        address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3
-        resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
 
     try:
         parse(input_path, output_path, read_parse_limits(limits_path))
@@ -310,6 +350,59 @@ def main() -> None:
     except Exception as error:
         # 정해 둔 코드가 없는 라이브러리 예외(KeyError·RuntimeError 등)도 종류와 위치를 남긴다.
         report_failure(output_path, "DOCUMENT_PARSE_FAILED", error)
+        raise SystemExit(1) from None
+
+
+def set_resource_limits() -> None:
+    """
+    결과 파일 크기·열린 파일 수·(Linux) 주소 공간 상한을 이 프로세스에 건다.
+
+    :return: 없음.
+    """
+
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_RESULT_BYTES))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+
+    if sys.platform == "linux":
+        address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3
+        resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
+
+
+def preload_modules() -> None:
+    """
+    설치 종류(OCR_ENABLED·PDF_PARSER)에 맞는 분석 모듈을 문서를 받기 전에 불러 둔다.
+
+    모델은 불러오지 않는다(문서마다 새로 만든다). import가 실패하면 그대로 예외로 끝난다.
+
+    :return: 없음.
+    """
+
+    names: list[str] = []
+    if os.environ.get("OCR_ENABLED") == "true":
+        names.extend(OCR_PRELOAD_MODULES)
+
+    if os.environ.get("PDF_PARSER") == "docling":
+        names.extend(STRUCTURE_PRELOAD_MODULES)
+
+    for name in names:
+        importlib.import_module(name)
+
+
+def read_request() -> ParserRequest:
+    """
+    stdin에서 작업 한 줄(JSON)을 읽어 검증한다.
+
+    :return: 원본·결과·limits.json 경로.
+    :raises SystemExit: 줄이 없거나 길이 상한을 넘거나 형식이 틀리면 종료 코드 1.
+    """
+
+    line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
+    if not line.endswith(b"\n") or len(line) > MAX_REQUEST_BYTES:
+        raise SystemExit(1)
+
+    try:
+        return ParserRequest.model_validate_json(line)
+    except ValidationError:
         raise SystemExit(1) from None
 
 

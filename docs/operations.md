@@ -60,6 +60,7 @@ docker/setup LOCAL
 - worker를 늘리면 쌓인 문서 전체를 처리하는 시간이 줄지만 worker 수에 비례하지는 않는다. 동시에 분석하는 문서는 하나만 분석할 때보다 각각 조금 느려진다. 문서 하나의 처리 시간은 줄지 않는다.
 - worker마다 `WORKER_MEM_LIMIT`(기본 6GB)과 `WORKER_CPUS`(OCR을 켠 설치의 기본 2)를 따로 받는다. 한 문서가 메모리 한도를 넘으면 그 worker의 문서만 `PARSE_MEMORY_LIMIT`으로 실패한다.
 - 문서 분석은 worker 하나에 CPU 2개를 쓰도록 맞춰져 있다. `WORKER_CPUS`를 2보다 낮추면 문서 하나의 처리 시간이 늘어난다.
+- worker는 처리할 문서가 없으면 다음 문서용 분석 프로세스를 하나 미리 띄워 둔다. 그래서 쉬던 worker에 올라온 문서는 문서마다 몇 초 빨리 끝난다. 미리 띄운 프로세스는 쉬는 동안 worker 메모리 한도 안에서 약 0.6GB(구조 분석 설치 기준)를 쓴다. 문서를 처리하는 동안에는 띄우지 않는다.
 - 큰 스캔 PDF를 분석하는 worker는 수 GB를 쓴다. worker 수는 (서버 메모리 − OpenSearch 6GB − 나머지 서비스 약 3GB) ÷ `WORKER_MEM_LIMIT`을 넘지 않게 정한다. 16GB 서버는 1로 둔다.
 - worker마다 검색 색인 작업도 함께 처리하므로 OpenSearch의 CPU 사용도 늘어난다.
 - 늘린 worker는 `docker/doctor LOCAL`에 `service worker #1`, `#2`처럼 따로 나오고, 웹의 **시스템 관리 > 시스템 상태**에도 응답 중인 worker로 나온다.
