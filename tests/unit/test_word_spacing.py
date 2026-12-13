@@ -106,7 +106,7 @@ def mock_verification() -> None:
     """
 
 
-@pytest.mark.parametrize("failure", ["none", "timeout", "empty", "different"])
+@pytest.mark.parametrize("failure", ["none", "timeout", "empty", "different", "count"])
 def test_spacing_keeps_real_geometry_and_records_failure(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -117,7 +117,7 @@ def test_spacing_keeps_real_geometry_and_records_failure(
     실제 PDF 렌더와 합성 독립 응답으로 원래 관찰·좌표·기존점수/전문구 이력과 실패를 확인한다.
 
     :param monkeypatch: 모델 호출/버전만 격리하는 테스트 도구.
-    :param failure: 합의·시간초과·빈인식·다른 글자 응답 조건.
+    :param failure: 합의·시간초과·빈인식·다른 글자·출력 개수 불일치 응답 조건.
     :param tmp_path: 부모가 소유하는 합성 작업 디렉터리.
     :param capsys: 진행 출력에 문구가 포함되지 않는지 확인할 캡처 도구.
     :return: 없음.
@@ -129,18 +129,22 @@ def test_spacing_keeps_real_geometry_and_records_failure(
 
     def predict(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         """
-        실제 PNG가 준비됐는지 확인하고 품질 검사와 구분되는 합성 응답을 반환한다.
+        이미지 목록 파일과 실제 PNG가 준비됐는지 확인하고 품질 검사와 구분되는 합성 응답을 반환한다.
 
-        :param args: 셸 없이 전달된 실행 파일/이미지/언어 인자.
+        :param args: 셸 없이 전달된 실행 파일/이미지 목록/언어 인자.
         :param kwargs: 시간/출력 캡처/인코딩 정책.
-        :return: 합성 독립 인식 응답.
+        :return: 이미지마다 페이지 구분자(\\f)를 붙인 합성 독립 인식 응답.
         :raises subprocess.TimeoutExpired: 시간초과 조건.
         """
-        assert Path(args[0]).name == "tesseract" and Path(args[1]).read_bytes().startswith(
-            b"\x89PNG"
-        )
-        assert kwargs["timeout"] == 3
-        assert Path(args[1]).is_relative_to(tmp_path)
+        listing = Path(args[1])
+        assert Path(args[0]).name == "tesseract" and listing.is_relative_to(tmp_path)
+        images = [Path(line) for line in listing.read_text(encoding="utf-8").splitlines()]
+        assert images
+        for image in images:
+            assert image.is_relative_to(tmp_path)
+            assert image.read_bytes().startswith(b"\x89PNG")
+
+        assert kwargs["timeout"] == 3 * len(images)
 
         if failure == "timeout":
             raise subprocess.TimeoutExpired(args, 3)
@@ -149,9 +153,10 @@ def test_spacing_keeps_real_geometry_and_records_failure(
             "none": "한국어 문서 인식 확인\n",
             "empty": "",
             "different": "한국어 문셔 인식 확인",
+            "count": "한국어 문서 인식 확인\n\f한국어\n",
         }[failure]
 
-        return subprocess.CompletedProcess(args, 0, text, "")
+        return subprocess.CompletedProcess(args, 0, "".join(text + "\f" for _ in images), "")
 
     monkeypatch.setattr("worker.spacing_recognition.subprocess.run", predict)
     report = improve_word_spacing(make_pdf(pages=2), document, recognition, tmp_path)
@@ -173,6 +178,6 @@ def test_spacing_keeps_real_geometry_and_records_failure(
     else:
         assert not report.choices
         assert recognition == previous
-        assert len(report.failures) == (failure in ("timeout", "empty"))
+        assert len(report.failures) == (failure in ("timeout", "empty", "count"))
 
     recognition.validate_document(document)

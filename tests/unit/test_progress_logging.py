@@ -5,6 +5,8 @@
 import asyncio
 import json
 import logging
+import sys
+import threading
 from collections.abc import Iterator
 from io import StringIO
 from uuid import UUID, uuid4
@@ -20,7 +22,7 @@ from domain.models import Document
 from tests.fixtures.pdf import make_pdf
 from worker.documents import ProcessingFailure, read_parser_progress
 from worker.parse_pdf import parse_pdf
-from worker.progress import PREFIX, ParserProgress
+from worker.progress import PREFIX, ParserProgress, report_progress
 
 
 @pytest.fixture
@@ -214,3 +216,80 @@ def test_pdf_emits_page_progress_without_document_text(capsys: pytest.CaptureFix
         document.pages
     )
     assert events[-1].completed == len(document.pages)
+
+
+class RecordingStdout:
+    """
+    write 호출 하나하나를 따로 기록하는 표준 출력 대역이다.
+    """
+
+    def __init__(self) -> None:
+        """
+        빈 write 기록 목록을 준비한다.
+
+        :return: 없음.
+        """
+
+        self.writes: list[str] = []
+
+    def write(self, text: str) -> int:
+        """
+        write 한 번에 받은 문자열을 그대로 기록한다.
+
+        :param text: 진행 출력이 넘긴 문자열.
+        :return: 기록한 글자 수.
+        """
+
+        self.writes.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        """
+        기록만 하는 대역이라 할 일이 없다.
+
+        :return: 없음.
+        """
+
+
+def test_concurrent_progress_lines_are_written_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    여러 스레드가 동시에 진행을 보내도 write 한 번이 줄바꿈을 포함한 완전한 한 줄이다.
+
+    Docling은 OCR·표 단계를 다른 스레드에서 돌린다. 본문과 줄바꿈을 따로 쓰면
+    두 진행 줄이 한 줄로 섞여 부모가 PARSE_PROGRESS_INVALID로 실패시킨다.
+
+    :param monkeypatch: sys.stdout을 기록 대역으로 바꾸는 pytest fixture.
+    :return: 없음.
+    """
+
+    stdout = RecordingStdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    def send_progress(page_no: int) -> None:
+        """
+        한 스레드에서 같은 쪽의 표 진행을 여러 번 보낸다.
+
+        :param page_no: 이 스레드가 보낼 쪽 번호.
+        :return: 없음.
+        """
+
+        for completed in range(200):
+            report_progress(
+                ParserProgress(
+                    event="TABLE_PROGRESS", page_no=page_no, completed=completed, total=200
+                )
+            )
+
+    threads = [threading.Thread(target=send_progress, args=(page,)) for page in range(1, 5)]
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join()
+
+    assert len(stdout.writes) == 800
+    for text in stdout.writes:
+        assert text.startswith(PREFIX.decode())
+        assert text.endswith("\n")
+        assert text.count("\n") == 1
+        ParserProgress.model_validate_json(text[len(PREFIX) : -1])

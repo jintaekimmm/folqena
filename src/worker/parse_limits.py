@@ -19,6 +19,13 @@ from domain.common.system_settings import (
     DocumentSettings,
 )
 
+# 파서 자식의 모델 추론 스레드 수. OMP_NUM_THREADS와 Docling num_threads에 같이 쓴다.
+# Docling은 레이아웃·표 모델을 작업 스레드에서 돌리는데, 그 스레드의 torch는
+# OMP_NUM_THREADS를 따른다(1이면 CPU 하나만 쓴다).
+# worker 컨테이너의 기본 CPU 한도(WORKER_CPUS 2.0)와 같다.
+# OCR(ONNX Runtime)은 domain.common.ocr에서 따로 2를 쓴다.
+PARSER_CPU_THREADS = 2
+
 
 class ParseLimits(BaseModel):
     """

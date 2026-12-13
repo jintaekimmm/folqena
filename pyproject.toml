@@ -87,7 +87,8 @@ dev = [
 
 [[tool.mypy.overrides]]
 # asyncpg는 py.typed/stub 없이 배포되어 라이브러리 내부 분석만 제외한다.
-module = ["cv2", "cv2.*", "asyncpg", "yaml", "pypdfium2", "pypdfium2.*", "rapidocr", "rapidocr.*", "onnxruntime", "onnxruntime.*"]
+# torch는 structure extra에만 있어 정적 검사 이미지(docker/tools)에 설치되지 않는다.
+module = ["cv2", "cv2.*", "asyncpg", "yaml", "pypdfium2", "pypdfium2.*", "rapidocr", "rapidocr.*", "onnxruntime", "onnxruntime.*", "torch", "torch.*"]
 ignore_missing_imports = true
 
 [tool.uv]
