@@ -13,6 +13,8 @@
 - 답변 모델 안내: 답변 기능이 꺼진 스택의 채팅 화면 안내와 닫기(이 탭)·다시 보지 않기(이 브라우저).
 - 채팅 대화 옮기기: 느린 답을 기다리는 동안 다른 대화로 옮겨도 그 화면에 답이 붙지 않고, 원래 대화로
   돌아가면 답이 보이는지 본다. 여러 줄 질문에서 입력창 높이가 늘어나는지도 본다.
+- 채팅 답변 도구: Markdown 목록·굵게 표시(태그는 글자 그대로), 본문 [S1]로 출처 서랍 열기, 복사,
+  마지막 답변 다시 묻기, 느린 답 멈추기(질문이 입력창으로 돌아오고 답은 붙지 않음).
 - 채팅: 이 검사 환경에는 검색·답변 모델이 없으므로 대화 API(`…/conversations…`)만 브라우저
   안에서 고정 응답으로 바꾼다(SSE 형식 포함). 서버의 판정·스트리밍 규칙은 단위 검사가 맡고,
   여기서는 상태별 화면 표시만 확인한다.
@@ -62,6 +64,11 @@ SLOW_QUESTION = "천천히 답하는 질문"
 SLOW_ANSWER_SECONDS = 3
 # 답변 본문에 넣은 HTML이 태그로 해석되지 않고 글자로 보이는지 확인한다.
 INJECTED_HTML = "<img src=x onerror=alert(1)>"
+# Markdown 목록·굵게·출처 표시가 섞인 답을 돌려주는 질문.
+MARKDOWN_QUESTION = "목록으로 정리해 줘"
+MARKDOWN_ANSWER = (
+    f"**요약**\n- 제출 기한은 다음 달 말입니다 [S1]\n- 예산은 1200입니다 {INJECTED_HTML}"
+)
 
 
 def api_client() -> httpx.AsyncClient:
@@ -217,7 +224,13 @@ def stub_message(question: str, position: int) -> dict[str, object] | None:
         "created_at": now,
     }
 
-    if question == SLOW_QUESTION:
+    if question == MARKDOWN_QUESTION:
+        message |= {
+            "status": "answered",
+            "answer": MARKDOWN_ANSWER,
+            "citations": [source("plan.pptx", 2)],
+        }
+    elif question == SLOW_QUESTION:
         message |= {"status": "answered", "answer": "느린 답변입니다 [S1].", "citations": []}
     elif question == ANSWERED_QUESTION:
         second = source("budget.xlsx", 1) | {"source_id": "S2"}
@@ -380,7 +393,8 @@ async def test_browser_chat_shows_each_answer_status() -> None:
         greeting = page.locator("div.space-y-6").filter(has_text=GREETING_QUESTION)
         await expect(greeting).to_contain_text("문서에 대해 궁금한 점을 물어보세요")
         await expect(greeting).to_contain_text("대화 응답 · 인용 없음")
-        await expect(greeting.get_by_role("button")).to_have_count(0)
+        # 대화 응답에는 인용 출처 버튼이 없다(복사·다시 묻기 버튼만 있다).
+        await expect(greeting.locator("li button")).to_have_count(0)
 
         await ask(page, SOURCES_ONLY_QUESTION)
         sources_only = page.locator("div.space-y-6").filter(has_text=SOURCES_ONLY_QUESTION)
@@ -458,6 +472,59 @@ async def test_browser_chat_answer_stays_in_its_conversation() -> None:
 
         await conversation_list.locator(f'a[href="{second_path}"]').click()
         await expect(page.get_by_text("느린 답변입니다")).to_be_visible()
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_chat_answer_tools() -> None:
+    """
+    답변 Markdown 표시와 출처 표시 누르기, 복사, 다시 묻기, 답변 멈추기를 확인한다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        await context.grant_permissions(["clipboard-read", "clipboard-write"], origin=WEB)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+
+        await ask(page, MARKDOWN_QUESTION)
+        turn = page.locator("div.space-y-6").filter(has_text=MARKDOWN_QUESTION)
+        await expect(turn.locator("strong")).to_have_text("요약")
+        await expect(turn.locator("ul.list-disc > li")).to_have_count(2)
+        await expect(turn.locator("ul.list-disc > li").nth(1)).to_contain_text(INJECTED_HTML)
+        assert await page.locator("img[src=x]").count() == 0
+
+        await turn.get_by_role("button", name="S1", exact=True).click()
+        drawer = page.get_by_role("dialog")
+        await expect(drawer).to_contain_text("plan.pptx")
+        await drawer.get_by_role("button", name="패널 닫기").last.click()
+        await expect(drawer).to_have_count(0)
+
+        await turn.get_by_role("button", name="답변 복사").click()
+        copied = await page.evaluate("navigator.clipboard.readText()")
+        assert copied == MARKDOWN_ANSWER
+
+        await turn.get_by_role("button", name="같은 질문 다시 묻기").click()
+        same_question = page.locator("div.space-y-6").filter(has_text=MARKDOWN_QUESTION)
+        await expect(same_question).to_have_count(2)
+        # 다시 묻기는 마지막 답변에만 있다.
+        await expect(page.get_by_role("button", name="같은 질문 다시 묻기")).to_have_count(1)
+
+        await ask(page, SLOW_QUESTION)
+        await page.get_by_role("button", name="답변 멈추기").click()
+        await expect(page.get_by_text("답변 받기를 멈췄습니다.")).to_be_visible()
+        await expect(page.get_by_label("질문", exact=True)).to_have_value(SLOW_QUESTION)
+        await expect(page.get_by_role("button", name="보내기")).to_be_visible()
+        await page.wait_for_timeout((SLOW_ANSWER_SECONDS + 1) * 1000)
+        await expect(page.get_by_text("느린 답변입니다")).to_have_count(0)
         assert not await page.page_errors()
         await browser.close()
 
