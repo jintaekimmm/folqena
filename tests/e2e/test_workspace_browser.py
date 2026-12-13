@@ -11,11 +11,14 @@
 - 시스템 상태: 시스템 관리자가 사이드바의 시스템 상태 화면에서 worker·문서 분석·검색 색인·
   검색 엔진 카드를 보고, 새로 고침이 상태 API를 다시 부르는지 본다.
 - 답변 모델 안내: 답변 기능이 꺼진 스택의 채팅 화면 안내와 닫기(이 탭)·다시 보지 않기(이 브라우저).
+- 채팅 대화 옮기기: 느린 답을 기다리는 동안 다른 대화로 옮겨도 그 화면에 답이 붙지 않고, 원래 대화로
+  돌아가면 답이 보이는지 본다. 여러 줄 질문에서 입력창 높이가 늘어나는지도 본다.
 - 채팅: 이 검사 환경에는 검색·답변 모델이 없으므로 대화 API(`…/conversations…`)만 브라우저
   안에서 고정 응답으로 바꾼다(SSE 형식 포함). 서버의 판정·스트리밍 규칙은 단위 검사가 맡고,
   여기서는 상태별 화면 표시만 확인한다.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -54,6 +57,9 @@ ANSWERED_QUESTION = "분기 계획 제출 기한과 예산을 알려 줘"
 GREETING_QUESTION = "안녕하세요"
 SOURCES_ONLY_QUESTION = "장비 예산은?"
 FAILING_QUESTION = "모델이 꺼졌을 때 질문"
+# 고정 응답이 늦게 오는 질문(받는 중에 다른 대화로 옮기는 검사용)과 그 지연 시간(초).
+SLOW_QUESTION = "천천히 답하는 질문"
+SLOW_ANSWER_SECONDS = 3
 # 답변 본문에 넣은 HTML이 태그로 해석되지 않고 글자로 보이는지 확인한다.
 INJECTED_HTML = "<img src=x onerror=alert(1)>"
 
@@ -211,7 +217,9 @@ def stub_message(question: str, position: int) -> dict[str, object] | None:
         "created_at": now,
     }
 
-    if question == ANSWERED_QUESTION:
+    if question == SLOW_QUESTION:
+        message |= {"status": "answered", "answer": "느린 답변입니다 [S1].", "citations": []}
+    elif question == ANSWERED_QUESTION:
         second = source("budget.xlsx", 1) | {"source_id": "S2"}
         message |= {
             "status": "answered",
@@ -296,6 +304,8 @@ def conversation_stub(
         elif path.endswith("/messages/stream") and request.method == "POST":
             conversation_id = path.removeprefix(f"{base}/").removesuffix("/messages/stream")
             question = json.loads(request.post_data or "{}")["question"]
+            if question == SLOW_QUESTION:
+                await asyncio.sleep(SLOW_ANSWER_SECONDS)
             message = stub_message(question, len(messages[conversation_id]) + 1)
             if message is None:
                 error = {"code": "ANSWER_MODEL_UNAVAILABLE", "status": 502}
@@ -386,6 +396,68 @@ async def test_browser_chat_shows_each_answer_status() -> None:
         await page.reload()
         await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
         await expect(page.get_by_text("인용 2개 · 검색 결과 5개")).to_be_visible()
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_chat_answer_stays_in_its_conversation() -> None:
+    """
+    느린 답을 기다리는 동안 다른 대화로 옮기면 그 대화에는 답·받는 중 표시가 보이지 않고
+    안내 한 줄만 보이며, 원래 대화로 돌아가면 저장된 답이 보이는지 확인한다.
+    여러 줄 질문의 입력창 높이도 본다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+
+        question_box = page.get_by_label("질문", exact=True)
+        single_line_height = await question_box.evaluate("element => element.offsetHeight")
+        await question_box.fill("첫째 줄\n둘째 줄\n셋째 줄")
+        multi_line_height = await question_box.evaluate("element => element.offsetHeight")
+        assert multi_line_height > single_line_height
+
+        # 넓은 화면의 왼쪽 대화 목록. 대화 사이 이동은 화면 안 링크로 한다
+        # (페이지를 새로 읽으면 받는 중인 답이 끊긴다).
+        conversation_list = (
+            page.locator("aside").filter(has=page.locator('ul[aria-label="내 대화"]')).first
+        )
+        chat_path = f"/projects/{project_id}/chat"
+
+        await ask(page, GREETING_QUESTION)
+        await expect(page).to_have_url(re.compile(rf"{chat_path}/[0-9a-f-]{{36}}$"))
+        await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
+        first_path = httpx.URL(page.url).path
+
+        await conversation_list.locator(f'a[href="{chat_path}"]').click()
+        await ask(page, GREETING_QUESTION)
+        await expect(page).to_have_url(re.compile(rf"{chat_path}/[0-9a-f-]{{36}}$"))
+        await expect(page).not_to_have_url(re.compile(f"{first_path}$"))
+        await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
+        second_path = httpx.URL(page.url).path
+
+        await ask(page, SLOW_QUESTION)
+        await expect(page.get_by_text(SLOW_QUESTION)).to_be_visible()
+        await conversation_list.locator(f'a[href="{first_path}"]').click()
+        await expect(page).to_have_url(re.compile(f"{first_path}$"))
+        await expect(page.get_by_text("다른 대화에서 답변을 받는 중입니다")).to_be_visible()
+        await page.wait_for_timeout((SLOW_ANSWER_SECONDS + 1) * 1000)
+        await expect(page.get_by_text("다른 대화에서 답변을 받는 중입니다")).to_have_count(0)
+        await expect(page.get_by_text(SLOW_QUESTION)).to_have_count(0)
+        await expect(page.get_by_text("느린 답변입니다")).to_have_count(0)
+        await expect(page).to_have_url(re.compile(f"{first_path}$"))
+
+        await conversation_list.locator(f'a[href="{second_path}"]').click()
+        await expect(page.get_by_text("느린 답변입니다")).to_be_visible()
         assert not await page.page_errors()
         await browser.close()
 

@@ -17,8 +17,11 @@ import {projectApi, useProject} from './ProjectLayout';
 const DEFAULT_UPLOAD_BYTES = 5 * 1024 * 1024;
 // 서버 값을 받기 전 기본값(시스템 설정의 PDF 최대 쪽수 기본 50쪽).
 const DEFAULT_PDF_PAGES = 50;
-const POLL_INTERVAL_MS = 2000;
-const MAX_POLLS = 180;
+// 처리 중 문서가 있으면 처음 2분은 2초마다, 그 뒤로는 10초마다 다시 읽는다.
+// 긴 문서는 분석에 수십 분 걸릴 수 있어(쪽수 비례 제한 시간) 조회를 멈추지 않고 간격만 늘린다.
+const FAST_POLL_INTERVAL_MS = 2000;
+const SLOW_POLL_INTERVAL_MS = 10000;
+const FAST_POLLS = 60;
 const PAGE_SIZE = 20;
 const ACTIVE_STATES = new Set(['uploading', 'queued', 'running']);
 const FINISHED_STATES = new Set(['succeeded', 'needs_review', 'failed', 'cancelled']);
@@ -104,7 +107,7 @@ export default function FilesPage() {
 
     const documents = page?.items ?? null;
 
-    // 지금 쪽을 다시 읽는다. 처리 중 문서가 있으면 일정 횟수까지 자동으로 다시 읽는다.
+    // 지금 쪽을 다시 읽는다. 처리 중 문서가 있으면 끝날 때까지 자동으로 다시 읽는다.
     // 지우기 등으로 지금 쪽이 비었으면 앞 쪽으로 옮긴다.
     const load = useCallback(async () => {
         const params = new URLSearchParams({deleted: String(showDeleted), offset: String(offset), limit: String(PAGE_SIZE)});
@@ -141,15 +144,12 @@ export default function FilesPage() {
         if (!hasActive) {
             return;
         }
-        if (polls.current >= MAX_POLLS) {
-            setNotice({kind: 'info', text: '처리 중인 문서가 있습니다. 자동 조회 시간이 끝났으니 새로고침으로 확인하세요.'});
-            return;
-        }
-        // 처리 중 문서의 상태를 2초 뒤 다시 읽는다.
+        // 처리 중 문서의 상태를 잠시 뒤 다시 읽는다(오래 걸리면 간격을 늘린다).
+        const delay = polls.current < FAST_POLLS ? FAST_POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
         const timer = window.setTimeout(() => {
             polls.current += 1;
             load();
-        }, POLL_INTERVAL_MS);
+        }, delay);
         return () => window.clearTimeout(timer);
     }, [documents, hasActive, load]);
 
@@ -230,7 +230,7 @@ export default function FilesPage() {
         }
     }
 
-    // 사용자가 직접 새로고침하면 자동 조회 횟수를 다시 센다.
+    // 사용자가 직접 새로고침하면 자동 조회 횟수를 다시 센다(다시 2초 간격부터).
     function refreshList() {
         polls.current = 0;
         load();
