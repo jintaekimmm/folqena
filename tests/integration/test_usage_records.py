@@ -6,6 +6,7 @@ OpenSearch·Gateway·Garage에 접속하지 않는다. 별도 문서 테스트 D
 테스트용 프로젝트 ID를 새로 만들어 집계가 다른 테스트 행과 섞이지 않게 하고, 끝나면 그 행만 지운다.
 """
 
+import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -17,6 +18,7 @@ from sqlalchemy import delete, select, update
 
 from api.services.gateway import ChatResult
 from api.services.usage import (
+    CANCELLED_ERROR_CODE,
     daily_kind_summary,
     daily_summary,
     model_summary,
@@ -209,4 +211,55 @@ async def test_retention_deletes_only_runs_older_than_the_period_with_their_call
         async with engine.begin() as connection:
             await connection.execute(delete(UsageRun).where(UsageRun.project_id == project))
 
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_is_recorded_as_cancelled() -> None:
+    """
+    처리 중에 취소된 실행(답변 멈춤)도 지금까지의 모델 호출과 함께 취소 코드로 저장되는지 확인한다.
+
+    :return: 없음.
+    """
+
+    settings = load_settings()
+    engine = create_database_engine(settings)
+    project = await insert_project(engine)
+    run_id = uuid4()
+    started = asyncio.Event()
+
+    async def answer_until_cancelled() -> None:
+        """
+        모델 호출 하나를 더한 뒤 취소될 때까지 기다리는 답변 흉내.
+
+        :return: 없음.
+        :raises asyncio.CancelledError: 취소될 때.
+        """
+
+        async with track_run(engine, project, run_id, "chat", None) as run:
+            run.add_call(chat_result(10, 2, Decimal(0)))
+            started.set()
+            await asyncio.Event().wait()
+
+    try:
+        work = asyncio.create_task(answer_until_cancelled())
+        await started.wait()
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+
+        async with engine.connect() as connection:
+            saved = (await connection.execute(select(UsageRun).where(UsageRun.id == run_id))).one()
+            calls = (
+                await connection.execute(
+                    select(UsageModelCall).where(UsageModelCall.run_id == run_id)
+                )
+            ).all()
+
+        assert saved.status == "failed"
+        assert saved.error_code == CANCELLED_ERROR_CODE
+        assert len(calls) == 1
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(delete(UsageRun).where(UsageRun.project_id == project))
         await engine.dispose()

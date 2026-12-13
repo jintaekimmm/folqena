@@ -6,6 +6,7 @@
 스트림 호출은 고정 응답을 돌려주는 httpx MockTransport로 대신한다.
 """
 
+import asyncio
 import json
 from uuid import UUID
 
@@ -95,6 +96,7 @@ def fake_gateway(handler: httpx.MockTransport) -> GatewayClient:
 
     gateway = GatewayClient.__new__(GatewayClient)
     gateway.client = httpx.AsyncClient(base_url="http://gateway", transport=handler)
+    gateway.model_slot = asyncio.Lock()
 
     return gateway
 
