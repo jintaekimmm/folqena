@@ -1,7 +1,7 @@
 // 채팅 화면: 왼쪽은 내 대화 목록, 오른쪽은 질문·답변과 인용 출처. 이어서 물으면 서버가 이전 대화를
 // 참고해 검색용 질문을 만든다. 답변·문서 이름은 텍스트로만 표시한다(HTML로 해석하지 않음).
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
-import {type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState} from 'react';
+import {type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
@@ -253,6 +253,8 @@ export default function ChatPage() {
     const [messages, setMessages] = useState<Message[]>([]);
     const [question, setQuestion] = useState('');
     const [pending, setPending] = useState<string | null>(null);
+    // 답을 받는 중인 질문을 보낸 대화(새 대화 화면에서 보냈으면 null). 그 대화를 보고 있을 때만 받는 중 표시를 그린다.
+    const [pendingOrigin, setPendingOrigin] = useState<string | null>(null);
     const [preview, setPreview] = useState('');
     const [error, setError] = useState('');
     const [opened, setOpened] = useState<SourceView | null>(null);
@@ -262,6 +264,12 @@ export default function ChatPage() {
     const openAppMenu = useOpenAppMenu();
     const toast = useToast();
     const bottomRef = useRef<HTMLDivElement>(null);
+    const questionRef = useRef<HTMLTextAreaElement>(null);
+    // 지금 화면에 보이는 대화. 답이 끝났을 때 사용자가 다른 대화로 옮겼는지 확인한다(질문 당시 값과 비교).
+    const viewedConversation = useRef<string | null>(conversationId ?? null);
+    useEffect(() => {
+        viewedConversation.current = conversationId ?? null;
+    }, [conversationId]);
     const closeDrawer = useCallback(() => setOpened(null), []);
     const location = useLocation();
     const handedOver = useRef(false);
@@ -345,37 +353,56 @@ export default function ChatPage() {
         bottomRef.current?.scrollIntoView({block: 'end'});
     }, [messages, pending, preview]);
 
-    // 질문을 보낸다. 대화가 없으면 먼저 만들고 그 대화로 이동한다.
+    // 질문 입력창 높이를 글 줄 수에 맞춘다(최대 높이는 max-h 클래스가 막고 그 뒤로는 스크롤).
+    useLayoutEffect(() => {
+        const textarea = questionRef.current;
+        if (!textarea) {
+            return;
+        }
+        textarea.style.height = 'auto';
+        textarea.style.height = `${textarea.scrollHeight}px`;
+    }, [question]);
+
+    // 질문을 보낸다. 대화가 없으면 먼저 만들고, 답이 끝났을 때 아직 새 대화 화면이면 그 대화로 이동한다.
+    // 답을 받는 사이 다른 대화로 옮겼으면 그 화면에 답을 붙이지 않는다(답은 서버의 원래 대화에 저장된다).
     async function ask(text: string) {
         const trimmed = text.trim();
         if (!trimmed || pending) {
             return;
         }
+        const origin = conversationId ?? null;
         setError('');
         setPending(trimmed);
+        setPendingOrigin(origin);
         setPreview('');
         setQuestion('');
         try {
-            let targetId = conversationId;
+            let targetId = origin;
             if (!targetId) {
                 const created = await sendJson<Conversation>('POST', base);
                 targetId = created.id;
             }
             const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text));
-            if (targetId === conversationId) {
+            const stillViewingOrigin = viewedConversation.current === origin;
+            if (stillViewingOrigin && origin !== null) {
                 // 목록 새로 읽기를 기다리지 않는다. 기다리면 그동안 저장된 메시지와 받는 중 표시가
                 // 함께 보여 같은 질문·답이 두 번 보인다. 붙이기와 표시 지우기(finally)는 한 번에 그려진다.
                 setMessages((previous) => [...previous, message]);
                 void loadList();
-            } else {
+            } else if (stillViewingOrigin) {
                 navigate(`/projects/${project.id}/chat/${targetId}`);
+                await loadList();
+            } else {
                 await loadList();
             }
         } catch (failure) {
             setError(explain(failure));
-            setQuestion(trimmed);
+            if (viewedConversation.current === origin) {
+                setQuestion(trimmed);
+            }
         } finally {
             setPending(null);
+            setPendingOrigin(null);
             setPreview('');
         }
     }
@@ -427,6 +454,8 @@ export default function ChatPage() {
     }
 
     const currentTitle = conversations.find((item) => item.id === conversationId)?.title ?? '새 대화';
+    // 받는 중인 답이 지금 보는 대화의 것인지. 다른 대화의 것이면 받는 중 표시 대신 안내 한 줄만 보인다.
+    const pendingHere = pending !== null && pendingOrigin === (conversationId ?? null);
 
     // 대화 목록(넓은 화면은 왼쪽 패널, 좁은 화면은 위 막대 버튼으로 여는 덮개).
     const conversationList = (
@@ -530,7 +559,7 @@ export default function ChatPage() {
                         {answerStatus && user && (
                             <AnswerModelNotice key={answerStatus.reason ?? 'ready'} status={answerStatus} userId={user.id} isSystemAdmin={user.is_system_admin} />
                         )}
-                        {messages.length === 0 && !pending && (
+                        {messages.length === 0 && !pendingHere && (
                             <div className="flex flex-col items-center pt-[12vh] text-center">
                                 <span className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700">
                                     <ChatIcon size={22} />
@@ -556,7 +585,7 @@ export default function ChatPage() {
                         {messages.map((message) => (
                             <Turn key={message.id} message={message} onOpen={setOpened} />
                         ))}
-                        {pending && (
+                        {pending && pendingHere && (
                             <div className="space-y-6">
                                 <Question text={pending} pending />
                                 {preview ? <StreamingAnswer text={preview} /> : <Typing />}
@@ -567,8 +596,12 @@ export default function ChatPage() {
                 </div>
                 <form onSubmit={submit} className="mx-auto w-full max-w-[49rem] space-y-2 px-4 pb-5 sm:px-6">
                     <Notice kind="error">{error}</Notice>
+                    {pending !== null && !pendingHere && (
+                        <p role="status" className="text-center text-[12.5px] text-slate-500">다른 대화에서 답변을 받는 중입니다. 끝나면 질문할 수 있습니다.</p>
+                    )}
                     <div className="flex items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-3 shadow-[0_2px_8px_-2px_rgb(9_9_11/.08)] focus-within:border-slate-400 focus-within:shadow-[0_0_0_3px_rgb(9_9_11/.06)]">
                         <textarea
+                            ref={questionRef}
                             id="question"
                             aria-label="질문"
                             rows={1}
