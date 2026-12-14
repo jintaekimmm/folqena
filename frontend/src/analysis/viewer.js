@@ -358,7 +358,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
                 appendReadingTable(section, sources[0]);
             } else if (block.kind === 'picture') {
                 const figure = document.createElement('p');
-                figure.textContent = '그림 · 원본에서 확인';
+                figure.textContent = '그림 영역(사진·로고·도장 등) · 글자로 옮기지 않았습니다. 왼쪽 원본 이미지에서 확인하세요.';
                 section.append(figure);
             } else if (readingMode.value === 'lines') {
                 for (const source of sources) {
@@ -399,6 +399,8 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     // 권한이 확인된 JSON과 PNG만 사용해 페이지별 본문·표·출처를 표시한다. HTML 문자열은 삽입하지 않는다.
     const preview = byId('preview');
     const pageSelect = byId('page-select');
+    const previousPage = byId('page-prev');
+    const nextPage = byId('page-next');
     const previewStatus = byId('preview-status');
     const itemsPanel = byId('extracted-items');
     const viewer = root.querySelector('.viewer');
@@ -928,6 +930,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     // 페이지 변경 때만 인증 PNG를 불러오고 늦게 도착한 이전 페이지 응답은 버린다.
     async function renderSelectedPage() {
         const version = ++previewVersion;
+        updatePageButtons();
         const item = selectedDocument;
         const pageNo = Number(pageSelect.value);
         const size = selectedPayload?.document.pages?.[pageNo]?.size;
@@ -968,8 +971,26 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
     }
 
+    // 이전·다음 버튼을 지금 쪽 위치에 맞춰 켜고 끈다(첫 쪽에서는 이전, 끝 쪽에서는 다음을 끈다).
+    function updatePageButtons() {
+        previousPage.disabled = pageSelect.selectedIndex <= 0;
+        nextPage.disabled = pageSelect.selectedIndex < 0 || pageSelect.selectedIndex >= pageSelect.options.length - 1;
+    }
+
+    // 쪽 목록에서 step만큼 앞뒤 쪽으로 옮긴다. 목록 끝을 넘으면 옮기지 않는다.
+    function movePage(step) {
+        const target = pageSelect.selectedIndex + step;
+        if (target < 0 || target >= pageSelect.options.length) {
+            return;
+        }
+        pageSelect.selectedIndex = target;
+        renderSelectedPage();
+    }
+
     // 페이지 선택을 바꾸면 현재 선택에 속한 데이터만 다시 표시한다.
     pageSelect.addEventListener('change', renderSelectedPage);
+    previousPage.addEventListener('click', () => movePage(-1));
+    nextPage.addEventListener('click', () => movePage(1));
     // 보기 전환은 같은 이미지와 저장된 JSON을 재사용한다.
     previewMode.addEventListener('change', renderPageItems);
 

@@ -1,5 +1,6 @@
 // 파일 화면: 끌어다 놓기·선택 업로드(구성원 이상, 한 번에 여러 파일), 처리 상태 자동 조회, 원본 받기, 분석 결과 열기,
 // 취소·다시 처리(구성원 이상), 삭제·복원(관리자). 파일 이름·오류 코드는 텍스트로만 표시한다.
+// 관리자는 지금 쪽에서 여러 파일을 골라 한 번에 삭제할 수 있다(화면이 한 파일씩 차례로 삭제 요청을 보낸다).
 // 목록은 서버에서 20개씩 쪽을 나눠 읽고, 파일 이름 검색·상태 거르기도 서버가 한다.
 // 위쪽 숫자 칸은 검색·거르기와 상관없는 프로젝트 전체 상태별 수(counts)다.
 import {type DragEvent, useCallback, useEffect, useRef, useState} from 'react';
@@ -151,8 +152,12 @@ export default function FilesPage() {
     const [dragging, setDragging] = useState(false);
     const fileInput = useRef<HTMLInputElement>(null);
     const polls = useRef(0);
-    const [removing, setRemoving] = useState<DocumentStatus | null>(null);
+    // 삭제 확인 대화상자에 올린 파일들(비어 있으면 닫힘). 한 파일 삭제와 여러 파일 삭제가 같이 쓴다.
+    const [removing, setRemoving] = useState<DocumentStatus[]>([]);
     const [removeSearchData, setRemoveSearchData] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    // 지금 쪽에서 고른 파일 ID. 쪽·보기·검색어·거르기가 바뀌면 비운다.
+    const [selected, setSelected] = useState<Set<string>>(new Set());
     const toast = useToast();
 
     const documents = page?.items ?? null;
@@ -188,6 +193,11 @@ export default function FilesPage() {
     useEffect(() => {
         setOffset(0);
     }, [showDeleted, searchText, stateFilter]);
+
+    // 다른 쪽·보기로 옮기면 고른 파일을 비운다(보이지 않는 파일이 함께 삭제되지 않게).
+    useEffect(() => {
+        setSelected(new Set());
+    }, [showDeleted, searchText, stateFilter, offset]);
 
     const hasActive = documents?.some((item) => ACTIVE_STATES.has(item.status)) ?? false;
     useEffect(() => {
@@ -350,35 +360,90 @@ export default function FilesPage() {
         load();
     }
 
-    // 확인 대화상자에서 고른 문서를 삭제한다. 검색 데이터 삭제 여부는 대화상자의 선택을 따른다.
-    function remove() {
-        const item = removing;
-        if (!item) {
+    // 확인 대화상자에 올린 파일을 차례로 삭제한다. 검색 데이터 삭제 여부는 대화상자의 선택을 따른다.
+    // 실패한 파일이 있어도 나머지는 계속 삭제하고, 끝나면 삭제 수와 실패한 파일 이름·이유를 알린다.
+    async function remove() {
+        const items = removing;
+        if (items.length === 0) {
             return;
         }
-        setRemoving(null);
-        act('DELETE', `${base}/documents/${item.id}?remove_search_data=${removeSearchData}`, `'${item.filename}'을(를) 삭제했습니다.`);
+        setDeleting(true);
+        const failures: string[] = [];
+        let deleted = 0;
+        for (const item of items) {
+            try {
+                await sendJson('DELETE', `${base}/documents/${item.id}?remove_search_data=${removeSearchData}`);
+                deleted += 1;
+            } catch (failure) {
+                failures.push(`${item.filename}: ${explain(failure)}`);
+            }
+        }
+        setDeleting(false);
+        setRemoving([]);
+        setSelected(new Set());
+        reportRemoved(items, deleted, failures);
+        polls.current = 0;
+        await load();
+    }
+
+    // 삭제 결과를 알린다. 한 파일이면 이름으로, 여러 파일이면 수로 알리고 실패는 목록 위 안내로 남긴다.
+    function reportRemoved(items: DocumentStatus[], deleted: number, failures: string[]) {
+        if (failures.length === 0) {
+            setNotice(null);
+            toast('success', items.length === 1 ? `'${items[0].filename}'을(를) 삭제했습니다.` : `파일 ${deleted}개를 삭제했습니다.`);
+            return;
+        }
+        const summary = deleted > 0 ? `파일 ${deleted}개를 삭제했고 ${failures.length}개는 삭제하지 못했습니다.` : '파일을 삭제하지 못했습니다.';
+        setNotice({kind: 'error', text: `${summary} ${failures.join(' / ')}`});
     }
 
     // 삭제 확인 대화상자를 연다. 검색 데이터 삭제는 기본으로 끈다.
-    function askRemove(item: DocumentStatus) {
+    function askRemove(items: DocumentStatus[]) {
         setRemoveSearchData(false);
-        setRemoving(item);
+        setRemoving(items);
+    }
+
+    // 파일 하나의 선택을 켜거나 끈다.
+    function toggleSelected(id: string) {
+        setSelected((previous) => {
+            const next = new Set(previous);
+            if (next.has(id)) {
+                next.delete(id);
+            } else {
+                next.add(id);
+            }
+            return next;
+        });
+    }
+
+    // 지금 쪽의 파일을 모두 고르거나 모두 푼다.
+    function toggleAllSelected() {
+        const ids = documents?.map((item) => item.id) ?? [];
+        const allSelected = ids.length > 0 && ids.every((id) => selected.has(id));
+        setSelected(allSelected ? new Set() : new Set(ids));
     }
 
     const counts = page?.counts;
     const filtering = searchText !== '' || stateFilter !== '';
+    // 여러 파일 고르기는 삭제 권한이 있는 관리자의 일반 목록에서만 보인다.
+    const selectable = isAdmin && !showDeleted;
+    const selectedItems = documents?.filter((item) => selected.has(item.id)) ?? [];
+    const allSelected = documents !== null && documents.length > 0 && selectedItems.length === documents.length;
+    const removeDescription = removing.length === 1
+        ? `'${removing[0].filename}'이(가) 목록과 검색·채팅에서 빠집니다. 원본과 분석 결과는 보존되어 관리자가 복원할 수 있습니다.`
+        : `고른 파일 ${removing.length}개가 목록과 검색·채팅에서 빠집니다. 원본과 분석 결과는 보존되어 관리자가 복원할 수 있습니다.`;
 
     return (
         <div className="space-y-5">
             <ConfirmDialog
-                open={removing !== null}
-                title="파일을 삭제할까요?"
-                description={`'${removing?.filename ?? ''}'이(가) 목록과 검색·채팅에서 빠집니다. 원본과 분석 결과는 보존되어 관리자가 복원할 수 있습니다.`}
-                confirmLabel="삭제"
+                open={removing.length > 0}
+                title={removing.length > 1 ? `파일 ${removing.length}개를 삭제할까요?` : '파일을 삭제할까요?'}
+                description={removeDescription}
+                confirmLabel={deleting ? '삭제하는 중…' : '삭제'}
                 danger
+                busy={deleting}
                 onConfirm={remove}
-                onClose={() => setRemoving(null)}
+                onClose={() => setRemoving([])}
             >
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 text-sm">
                     <input
@@ -477,6 +542,11 @@ export default function FilesPage() {
                             삭제한 파일 보기
                         </label>
                         <Button size="sm" icon={<RefreshIcon size={14} />} onClick={refreshList}>새로고침</Button>
+                        {selectable && (
+                            <Button size="sm" kind="danger" icon={<TrashIcon size={14} />} disabled={selectedItems.length === 0} onClick={() => askRemove(selectedItems)}>
+                                {selectedItems.length > 0 ? `선택 삭제 (${selectedItems.length})` : '선택 삭제'}
+                            </Button>
+                        )}
                     </>
                 }
             >
@@ -496,6 +566,11 @@ export default function FilesPage() {
                         <table className="w-full" id="documents">
                             <thead>
                                 <tr>
+                                    {selectable && (
+                                        <Th className="w-10">
+                                            <input type="checkbox" aria-label="이 쪽의 파일 모두 고르기" className="h-4 w-4 cursor-pointer rounded accent-slate-900" checked={allSelected} onChange={toggleAllSelected} />
+                                        </Th>
+                                    )}
                                     <Th>파일</Th>
                                     <Th>상태</Th>
                                     <Th className="hidden md:table-cell">크기</Th>
@@ -505,7 +580,12 @@ export default function FilesPage() {
                             </thead>
                             <tbody>
                                 {documents.map((item) => (
-                                    <tr key={item.id} className="transition-colors hover:bg-slate-50/70">
+                                    <tr key={item.id} className={`transition-colors hover:bg-slate-50/70 ${selected.has(item.id) ? 'bg-slate-50' : ''}`}>
+                                        {selectable && (
+                                            <Td className="w-10">
+                                                <input type="checkbox" aria-label={`${item.filename} 고르기`} className="h-4 w-4 cursor-pointer rounded accent-slate-900" checked={selected.has(item.id)} onChange={() => toggleSelected(item.id)} />
+                                            </Td>
+                                        )}
                                         <Td>
                                             <div className="flex min-w-0 items-center gap-3">
                                                 <FileBadge filename={item.filename} />
@@ -560,7 +640,7 @@ export default function FilesPage() {
                                                             </button>
                                                         )}
                                                         {isAdmin && (
-                                                            <button type="button" aria-label="삭제" title="삭제" className={`${ROW_ICON_BUTTON} hover:bg-red-50 hover:text-red-600`} onClick={() => askRemove(item)}>
+                                                            <button type="button" aria-label="삭제" title="삭제" className={`${ROW_ICON_BUTTON} hover:bg-red-50 hover:text-red-600`} onClick={() => askRemove([item])}>
                                                                 <TrashIcon size={15} />
                                                             </button>
                                                         )}

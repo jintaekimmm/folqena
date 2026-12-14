@@ -222,8 +222,9 @@ def document_row(page: Page, filename: str) -> Locator:
 @pytest.mark.asyncio
 async def test_browser_login_files_analysis_and_download() -> None:
     """
-    실제 Chromium에서 로그인 실패·성공, 업로드→분석 결과(페이지·영역·HTML escaping)→원본 다운로드→
-    다시 처리→삭제·복원, 조회자 권한, 모바일 폭, 로그아웃 뒤 쿠키·저장소 정리를 확인한다.
+    실제 Chromium에서 로그인 실패·성공, 업로드→분석 결과(페이지·이전/다음·영역·HTML escaping)→
+    원본 다운로드→다시 처리→삭제·복원→여러 파일 삭제, 조회자 권한, 모바일 폭,
+    로그아웃 뒤 쿠키·저장소 정리를 확인한다.
 
     :return: 없음.
     """
@@ -262,6 +263,14 @@ async def test_browser_login_files_analysis_and_download() -> None:
         assert await page.locator("img[src=x]").count() == 0
         await page.locator("#source-overlay rect").first.click()
         await expect(page.locator("#extracted-items .selected")).to_have_count(1)
+        # 이전·다음 버튼으로 쪽을 옮긴다. 첫 쪽에서는 이전, 끝 쪽에서는 다음이 꺼진다.
+        await expect(page.get_by_role("button", name="이전 페이지")).to_be_disabled()
+        await page.get_by_role("button", name="다음 페이지").click()
+        await expect(page.locator("#page-select")).to_have_value("2")
+        await expect(page.get_by_role("button", name="다음 페이지")).to_be_disabled()
+        await page.get_by_role("button", name="이전 페이지").click()
+        await expect(page.locator("#page-select")).to_have_value("1")
+        await expect(page.locator("#extracted-items")).to_contain_text("PDF page 1 value 0")
         await page.locator("#page-select").select_option("2")
         await expect(page.locator("#extracted-items")).to_contain_text("PDF page 2 value 0")
         await expect(page.locator("#page-raster")).not_to_have_js_property("naturalWidth", 0)
@@ -318,6 +327,30 @@ async def test_browser_login_files_analysis_and_download() -> None:
         assert (await restoring.value).status == 200
         await page.get_by_label("삭제한 파일 보기").uncheck()
         await expect(document_row(page, filename)).to_have_count(1)
+
+        # 여러 파일 삭제: 두 번째 파일을 올리고(분석을 기다리지 않음) 두 행을 골라 한 번에 삭제한다.
+        second = f"bulk-{uuid4()}.pdf"
+        await page.locator("#document-file").set_input_files(
+            {"name": second, "mimeType": "application/octet-stream", "buffer": make_pdf()}
+        )
+        await page.get_by_role("button", name="업로드", exact=True).click()
+        await expect(document_row(page, second)).to_have_count(1)
+        await expect(page.get_by_role("button", name="선택 삭제")).to_be_disabled()
+        await page.get_by_label(f"{filename} 고르기").check()
+        await page.get_by_label(f"{second} 고르기").check()
+        await page.get_by_role("button", name="선택 삭제 (2)").click()
+        dialog = page.get_by_role("dialog")
+        await expect(dialog).to_contain_text("파일 2개를 삭제할까요?")
+        await dialog.get_by_role("button", name="삭제", exact=True).click()
+        await expect(page.get_by_text("파일 2개를 삭제했습니다.")).to_be_visible()
+        await expect(document_row(page, filename)).to_have_count(0)
+        await expect(document_row(page, second)).to_have_count(0)
+        await page.get_by_label("삭제한 파일 보기").check()
+        await expect(document_row(page, filename)).to_have_count(1)
+        await expect(document_row(page, second)).to_have_count(1)
+        # 삭제한 파일 보기에는 고르기 칸이 없다.
+        await expect(page.get_by_label(f"{second} 고르기")).to_have_count(0)
+        await page.get_by_label("삭제한 파일 보기").uncheck()
         await page.set_viewport_size({"width": 390, "height": 844})
         await page.screenshot(path="/artifacts/files-mobile.png", full_page=True)
         assert await page.evaluate(
@@ -858,7 +891,9 @@ async def test_reading_modes_preserve_columns_cells_and_independent_overlay() ->
         await expect(page.locator("#source-overlay rect[data-kind='paragraph']")).to_have_count(1)
         await paragraph.click()
         await expect(page.locator("#source-overlay rect.selected")).to_have_count(1)
-        await expect(page.locator("#reading-content")).to_contain_text("그림 · 원본에서 확인")
+        await expect(page.locator("#reading-content")).to_contain_text(
+            "그림 영역(사진·로고·도장 등)"
+        )
         await page.locator("#reading-mode").select_option("structure")
         await expect(page.locator("#reading-content h2")).to_have_text("PUBLIC HEADING")
         await expect(page.locator("#preview-mode")).to_have_value("layout")

@@ -245,7 +245,13 @@ async def test_browser_api_key_card_create_use_and_revoke() -> None:
         await expect(card.get_by_text("만든 키가 없습니다.")).to_be_visible()
         await card.get_by_label("이름").fill("브라우저 시험 키")
         await card.get_by_label("만료").select_option("30")
-        async with page.expect_response(f"**/projects/{project_id}/api-keys") as creating:
+        keys_path = f"/api/projects/{project_id}/api-keys"
+        # 목록을 다시 읽는 GET도 같은 주소라, 만들기 요청(POST)의 응답만 기다린다.
+        async with page.expect_response(
+            lambda response: (
+                response.request.method == "POST" and httpx.URL(response.url).path == keys_path
+            )
+        ) as creating:
             await card.get_by_role("button", name="키 만들기").click()
 
         assert (await creating.value).status == 201

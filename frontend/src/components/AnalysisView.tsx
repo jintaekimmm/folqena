@@ -81,9 +81,13 @@ export default function AnalysisView({base, documentId, initialPage, focusRefs, 
                             <p id="accuracy-summary" className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-700 ring-1 ring-emerald-200 ring-inset"></p>
                         </div>
                         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-                            <label className="flex items-center gap-2">
-                                페이지 <select id="page-select" aria-label="추출 페이지"></select>
-                            </label>
+                            <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-2">
+                                    페이지 <select id="page-select" aria-label="추출 페이지"></select>
+                                </label>
+                                <button id="page-prev" type="button" aria-label="이전 페이지" title="이전 페이지">‹ 이전</button>
+                                <button id="page-next" type="button" aria-label="다음 페이지" title="다음 페이지">다음 ›</button>
+                            </div>
                             <label className="flex items-center gap-2" htmlFor="preview-mode">원본 위 표시</label>
                             <select id="preview-mode" aria-label="원본 위 표시" defaultValue="selected">
                                 <option value="selected">선택된 텍스트 줄</option>
