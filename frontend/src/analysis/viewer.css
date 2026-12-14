@@ -94,8 +94,8 @@
     /* 나뉜 표의 일부 행만 인용했을 때: 표 블록은 테두리만, 인용한 행 줄은 배경으로 강조한다. */
     .reading-block.selected-part { border-color: #946000; }
     .table-text p.selected { background: #fff4da; }
-    /* 인용한 표 셀 영역(누를 수 없는 표시만). */
-    .source-box.cited-cell { pointer-events: none; }
+    /* 인용한 표 셀·누른 그림처럼 강조용으로 따로 그린 영역(누를 수 없는 표시만). */
+    .source-box.focus-box { pointer-events: none; }
     .reading-page_header, .reading-page_footer { color: #667085; font-size: .85rem; }
     .reading-picture { border: 1px dashed #64748b; color: #475569; }
     .reading-unlocated { display: block; color: #854d0e; }

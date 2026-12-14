@@ -894,6 +894,17 @@ async def test_reading_modes_preserve_columns_cells_and_independent_overlay() ->
         await expect(page.locator("#reading-content")).to_contain_text(
             "그림 영역(사진·로고·도장 등)"
         )
+        # 그림 블록을 누르면 원본에서 위치를 보여 준다. 레이아웃 보기는 기존 그림 영역을 강조하고,
+        # 그림 영역이 없는 보기(표·셀 구조)는 그림 좌표로 영역을 따로 그린다.
+        picture_block = page.locator("#reading-content .reading-picture")
+        await picture_block.click()
+        selected_picture = page.locator("#source-overlay rect[data-kind='picture'].selected")
+        await expect(selected_picture).to_have_count(1)
+        await expect(page.locator("#source-overlay .picture-box")).to_have_count(0)
+        await page.locator("#preview-mode").select_option("table")
+        await picture_block.click()
+        await expect(page.locator("#source-overlay .picture-box")).to_have_count(1)
+        await page.locator("#preview-mode").select_option("layout")
         await page.locator("#reading-mode").select_option("structure")
         await expect(page.locator("#reading-content h2")).to_have_text("PUBLIC HEADING")
         await expect(page.locator("#preview-mode")).to_have_value("layout")
