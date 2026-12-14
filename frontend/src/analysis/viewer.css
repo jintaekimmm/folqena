@@ -98,7 +98,7 @@
     .source-box.focus-box { pointer-events: none; }
     /* 답변에 나온 숫자와 같은 값의 칸(추정): 인용 강조보다 진한 빨간 테두리. */
     .source-box.answer-cell { fill: #e5484d33; stroke: #c4141b; stroke-width: 2.5; }
-    .table-text p.answer-value { background: #fde2e2; box-shadow: inset 3px 0 0 #c4141b; font-weight: 600; }
+    .table-text p.answer-value { background: #fde2e2; font-weight: 600; }
     .reading-page_header, .reading-page_footer { color: #667085; font-size: .85rem; }
     .reading-picture { border: 1px dashed #64748b; color: #475569; }
     .reading-unlocated { display: block; color: #854d0e; }
