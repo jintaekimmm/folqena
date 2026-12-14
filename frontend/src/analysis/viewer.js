@@ -358,8 +358,14 @@ export function mountViewer(root, {apiBase, call, explainError}) {
                 appendReadingTable(section, sources[0]);
             } else if (block.kind === 'picture') {
                 const figure = document.createElement('p');
-                figure.textContent = '그림 · 원본에서 확인';
+                figure.textContent = '그림 영역(사진·로고·도장 등) · 글자로 옮기지 않았습니다. 누르면 왼쪽 원본에서 위치를 표시합니다.';
                 section.append(figure);
+                section.addEventListener('click', () => showPictureOnOriginal(block));
+                section.addEventListener('keydown', event => {
+                    if (event.target === section && ['Enter', ' '].includes(event.key)) {
+                        showPictureOnOriginal(block);
+                    }
+                });
             } else if (readingMode.value === 'lines') {
                 for (const source of sources) {
                     const sourceOrigin = origins.get(source.self_ref);
@@ -399,6 +405,8 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     // 권한이 확인된 JSON과 PNG만 사용해 페이지별 본문·표·출처를 표시한다. HTML 문자열은 삽입하지 않는다.
     const preview = byId('preview');
     const pageSelect = byId('page-select');
+    const previousPage = byId('page-prev');
+    const nextPage = byId('page-next');
     const previewStatus = byId('preview-status');
     const itemsPanel = byId('extracted-items');
     const viewer = root.querySelector('.viewer');
@@ -563,18 +571,46 @@ export function mountViewer(root, {apiBase, call, explainError}) {
             return false;
         }
         for (const cell of cited) {
-            const box = cell.bbox;
-            const top = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.t : box.t;
-            const bottom = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.b : box.b;
-            const rectangle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            rectangle.setAttribute('x', Math.min(box.l, box.r));
-            rectangle.setAttribute('y', Math.min(top, bottom));
-            rectangle.setAttribute('width', Math.abs(box.r - box.l));
-            rectangle.setAttribute('height', Math.max(1, Math.abs(bottom - top)));
-            rectangle.setAttribute('class', 'source-box cited-cell selected');
-            overlay.append(rectangle);
+            appendFocusBox(cell.bbox, size, 'cited-cell');
         }
         return true;
+    }
+
+    // 강조용 영역 하나를 원본 위에 그린다(누를 수 없는 표시). 다음 강조 때 .focus-box로 함께 지운다.
+    function appendFocusBox(box, size, kind) {
+        const top = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.t : box.t;
+        const bottom = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.b : box.b;
+        const rectangle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rectangle.setAttribute('x', Math.min(box.l, box.r));
+        rectangle.setAttribute('y', Math.min(top, bottom));
+        rectangle.setAttribute('width', Math.abs(box.r - box.l));
+        rectangle.setAttribute('height', Math.max(1, Math.abs(bottom - top)));
+        rectangle.setAttribute('class', `source-box focus-box ${kind} selected`);
+        overlay.append(rectangle);
+    }
+
+    // 그림 블록을 누르면 원본에서 그 그림 위치를 보여 준다. 지금 보기(레이아웃 등)에 그림 영역이 있어 이미
+    // 강조됐으면 그것을 쓰고, 없으면(텍스트 줄 보기 등) 그림 좌표로 영역을 따로 그린다. 그 뒤 원본 패널만
+    // 그 영역으로 스크롤한다. 그림이 이 쪽에 없거나 좌표가 없으면 아무것도 그리지 않는다.
+    function showPictureOnOriginal(block) {
+        overlay.querySelectorAll('.focus-box').forEach(element => element.remove());
+        const pageNo = Number(pageSelect.value);
+        const size = selectedPayload?.document?.pages?.[pageNo]?.size;
+        const pictures = selectedPayload?.document?.pictures || [];
+        if (!overlay.querySelector('.source-box.selected') && size) {
+            for (const reference of block.source_refs) {
+                const picture = pictures.find(item => item.self_ref === reference);
+                for (const prov of picture?.prov || []) {
+                    if (prov.page_no === pageNo && prov.bbox) {
+                        appendFocusBox(prov.bbox, size, 'picture-box');
+                    }
+                }
+            }
+        }
+        const box = overlay.querySelector('.source-box.selected');
+        if (box) {
+            scrollWithinPanel(imageViewport, box);
+        }
     }
 
     // 채팅 인용처럼 문서 참조 여러 개로 본문 블록·인식 항목·원본 영역을 함께 강조하고, 첫 블록과 첫 영역이
@@ -616,7 +652,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
         // 셀 단위 항목이 없는 보기(레이아웃 등)에서는 인용한 셀의 좌표로 영역을 따로 그린다.
         // 셀 좌표가 없으면 인용한 표의 영역 전체를 대신 강조한다.
-        overlay.querySelectorAll('.cited-cell').forEach(element => element.remove());
+        overlay.querySelectorAll('.focus-box').forEach(element => element.remove());
         for (const tableRef of rowsByTable.keys()) {
             if (matchedTables.has(tableRef) || drawCitedCells(tableRef, cellRefs)) {
                 continue;
@@ -647,7 +683,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         } else {
             scrollToBox();
         }
-        return firstShown !== null || indices.size > 0 || overlay.querySelector('.cited-cell') !== null;
+        return firstShown !== null || indices.size > 0 || overlay.querySelector('.focus-box') !== null;
     }
 
     // 실제 문서 참조로 보기만 바꾸고 연결된 셀 또는 여러 줄을 함께 강조한다.
@@ -928,6 +964,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     // 페이지 변경 때만 인증 PNG를 불러오고 늦게 도착한 이전 페이지 응답은 버린다.
     async function renderSelectedPage() {
         const version = ++previewVersion;
+        updatePageButtons();
         const item = selectedDocument;
         const pageNo = Number(pageSelect.value);
         const size = selectedPayload?.document.pages?.[pageNo]?.size;
@@ -968,8 +1005,26 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
     }
 
+    // 이전·다음 버튼을 지금 쪽 위치에 맞춰 켜고 끈다(첫 쪽에서는 이전, 끝 쪽에서는 다음을 끈다).
+    function updatePageButtons() {
+        previousPage.disabled = pageSelect.selectedIndex <= 0;
+        nextPage.disabled = pageSelect.selectedIndex < 0 || pageSelect.selectedIndex >= pageSelect.options.length - 1;
+    }
+
+    // 쪽 목록에서 step만큼 앞뒤 쪽으로 옮긴다. 목록 끝을 넘으면 옮기지 않는다.
+    function movePage(step) {
+        const target = pageSelect.selectedIndex + step;
+        if (target < 0 || target >= pageSelect.options.length) {
+            return;
+        }
+        pageSelect.selectedIndex = target;
+        renderSelectedPage();
+    }
+
     // 페이지 선택을 바꾸면 현재 선택에 속한 데이터만 다시 표시한다.
     pageSelect.addEventListener('change', renderSelectedPage);
+    previousPage.addEventListener('click', () => movePage(-1));
+    nextPage.addEventListener('click', () => movePage(1));
     // 보기 전환은 같은 이미지와 저장된 JSON을 재사용한다.
     previewMode.addEventListener('change', renderPageItems);
 
