@@ -12,8 +12,12 @@ export interface Viewer {
     current(): {document: ViewerDocument | null; payload: unknown};
     showPage(pageNo: number): void;
     // 문서 참조들을 강조하고 첫 위치로 스크롤한다. 이 쪽에서 강조한 것이 있으면 true.
-    focusReferences(references: string[]): boolean;
+    // answerText를 주면 인용한 표 칸 중 그 글과 숫자가 같거나 칸 글자가 그 글에 그대로 있는 칸을 따로 표시한다.
+    focusReferences(references: string[], answerText?: string): boolean;
 }
+
+// 글에서 표 칸과 맞춰 볼 숫자(콤마를 지운 4자리 이상, 연도 제외)를 뽑는다.
+export function answerNumbers(text: string): Set<string>;
 
 export function mountViewer(
     root: HTMLElement,

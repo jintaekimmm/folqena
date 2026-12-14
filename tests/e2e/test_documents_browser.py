@@ -615,6 +615,56 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
         await expect(page.locator("#source-overlay .cited-cell")).to_have_count(2)
         whole_table_boxes = page.locator("#source-overlay .source-box.selected:not(.cited-cell)")
         await expect(whole_table_boxes).to_have_count(0)
+
+        # 답변 글을 함께 주면 인용한 칸 가운데 답변과 값이 같은 칸만 따로 빨갛게 표시한다.
+        # 인용하지 않은 행의 같은 값(9번 칸)과 연도(2023)는 표시하지 않는다.
+        answer = "6월 금액은 1,443,510원입니다(2023년 기준). [S1]"
+        await page.evaluate(
+            """answer => {
+                const v = document.querySelector('.analysis-viewer').folqenaViewer;
+                const payload = structuredClone(v.current().payload);
+                const cells = payload.document.tables[0].data.table_cells;
+                cells[7].text = '1,443,510';
+                cells[9].text = '1,443,510';
+                cells[6].text = '2023';
+                cells[0].text = '구분';
+                cells[1].text = '그랜저 하이브리드';
+                v.showPreview(v.current().document, payload);
+                v.focusReferences(['#/tables/0', '#/tables/0/data/table_cells/6',
+                    '#/tables/0/data/table_cells/7'], answer);
+            }""",
+            answer,
+        )
+        answer_cells = page.locator("#source-overlay .answer-cell")
+        await expect(answer_cells).to_have_count(1)
+        await expect(answer_cells).to_have_attribute("x", "70")
+        answer_rows = page.locator("#reading-content [data-table-row].answer-value")
+        await expect(answer_rows).to_have_text(["2023 · 1,443,510"])
+        await expect(page.locator("#answer-value-note")).to_be_visible()
+        # 표 전체를 인용한 출처(셀 참조 없음, 예전 색인)는 표의 모든 칸에서 찾는다.
+        await page.evaluate(
+            """answer => document.querySelector('.analysis-viewer').folqenaViewer
+                .focusReferences(['#/tables/0'], answer)""",
+            answer,
+        )
+        await expect(answer_cells).to_have_count(2)
+        # 글자 칸은 칸 글자 전체(공백 무시)가 답변에 그대로 있을 때 맞는다.
+        # 4자 미만 칸("구분")은 뺀다.
+        await page.evaluate(
+            """() => document.querySelector('.analysis-viewer').folqenaViewer
+                .focusReferences(['#/tables/0'], '모델은 그랜저하이브리드입니다. 구분 [S1]')"""
+        )
+        await expect(answer_cells).to_have_count(1)
+        await expect(answer_rows).to_have_text(["구분 · 그랜저 하이브리드"])
+        # 답변 글이 없으면(근거 문단만 보인 답변 등) 표시와 안내가 없다.
+        await page.evaluate(
+            """() => document.querySelector('.analysis-viewer').folqenaViewer
+                .focusReferences(['#/tables/0'])"""
+        )
+        await expect(answer_cells).to_have_count(0)
+        await expect(answer_rows).to_have_count(0)
+        await expect(page.locator("#answer-value-note")).to_be_hidden()
+        assert not await page.page_errors()
         await browser.close()
 
 
