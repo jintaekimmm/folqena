@@ -265,6 +265,30 @@ class GatewayClient:
         finally:
             self.model_slot.release()
 
+    async def finish_after_cancel(
+        self, sending: asyncio.Future[httpx.Response]
+    ) -> httpx.Response | None:
+        """
+        취소된 호출의 요청이 응답(스트림이면 헤더)을 받거나 실패할 때까지 기다린다.
+
+        기다리는 동안 취소가 다시 와도 요청을 끊지 않는다. 연결이 끊긴 응답 task는
+        Starlette(anyio)가 끝날 때까지 거듭 취소하고 그 취소가 답변 작업까지 전해지는데, 그때 요청을
+        끊으면 Gateway가 모델이 답을 끝낼 때까지 동시 호출 자리를 잡는다. 기다림은 HTTP 시간 제한
+        안에서 끝난다.
+
+        :param sending: 보내는 중인 요청(client.send).
+        :return: 받은 응답. 요청이 실패했으면 None.
+        """
+
+        while not sending.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait([sending])
+
+        if sending.cancelled() or sending.exception() is not None:
+            return None
+
+        return sending.result()
+
     async def post_until_answered(self, request: httpx.Request) -> httpx.Response:
         """
         요청을 보내고 응답을 받는다. 도중에 취소돼도 응답을 받은 뒤에 취소를 이어 간다.
@@ -282,8 +306,7 @@ class GatewayClient:
         try:
             return await asyncio.shield(sending)
         except asyncio.CancelledError:
-            with suppress(httpx.HTTPError):
-                await sending
+            await self.finish_after_cancel(sending)
             raise
 
     async def open_stream(self, request: httpx.Request) -> httpx.Response:
@@ -304,10 +327,37 @@ class GatewayClient:
         try:
             return await asyncio.shield(sending)
         except asyncio.CancelledError:
-            with suppress(httpx.HTTPError):
-                response = await sending
-                await response.aclose()
+            response = await self.finish_after_cancel(sending)
+            if response is not None:
+                await self.close_stream(response)
             raise
+
+    async def close_stream(self, response: httpx.Response) -> None:
+        """
+        스트림 응답을 끝까지 닫는다. 닫는 동안 취소가 와도 닫기를 마친 뒤에 취소를 이어 간다.
+
+        닫기가 중간에 끊기면 연결이 남아 Gateway가 동시 호출 자리를 풀지 않는다.
+
+        :param response: 헤더까지 받은 스트림 응답.
+        :return: 없음.
+        :raises asyncio.CancelledError: 닫는 동안 취소된 경우(닫기를 마친 뒤).
+        """
+
+        closing = asyncio.ensure_future(response.aclose())
+        cancelled = False
+        while not closing.done():
+            try:
+                await asyncio.wait([closing])
+            except asyncio.CancelledError:
+                cancelled = True
+
+        if not closing.cancelled():
+            # 닫기 실패(연결 오류)는 연결이 이미 끊긴 경우라 더 할 일이 없다. 오류를 꺼내 두어
+            # asyncio의 "처리되지 않은 예외" 경고를 막는다.
+            closing.exception()
+
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def close(self) -> None:
         """
@@ -479,7 +529,8 @@ class GatewayClient:
                 raise GatewayUnavailable("ANSWER_MODEL_UNAVAILABLE") from None
             finally:
                 # 멈춤(취소)으로 여기 오면 스트림을 닫아 Gateway가 자리를 바로 풀게 한다.
-                await response.aclose()
+                # 취소가 거듭 와도 닫기를 끝낸다.
+                await self.close_stream(response)
 
         return ChatResult(
             content="".join(parts),

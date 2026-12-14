@@ -38,9 +38,11 @@ class RunningAnswers:
 
         self.tasks.setdefault(conversation_id, set()).add(task)
 
-    def discard(self, conversation_id: UUID, task: asyncio.Task[object]) -> None:
+    def discard(self, conversation_id: UUID, task: asyncio.Future[object]) -> None:
         """
         끝난 답변 작업을 기록에서 지운다. 대화에 남은 작업이 없으면 대화 항목도 지운다.
+
+        작업의 완료 콜백(add_done_callback)으로도 쓴다.
 
         :param conversation_id: 답변을 저장할 대화 ID.
         :param task: 끝난 답변 작업.

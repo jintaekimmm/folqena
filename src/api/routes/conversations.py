@@ -25,6 +25,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -658,7 +659,7 @@ async def chat_events(
     :param receive: 연결 종료를 알아챌 요청의 ASGI receive.
     :param running: 진행 중인 답변 작업 기록.
     :return: SSE 이벤트 문자열을 차례로 내는 비동기 생성기. 끝나거나 닫히면 답변 작업을 취소하고
-        정리를 기다린 뒤 기록에서 지우고 세션을 닫는다.
+        정리를 기다린 뒤 세션을 닫는다. 작업 기록은 작업이 끝날 때 지운다.
     """
 
     previews: asyncio.Queue[str] = asyncio.Queue()
@@ -681,6 +682,8 @@ async def chat_events(
             )
         )
         running.add(conversation_id, work)
+        # 기록은 작업이 실제로 끝날 때 지운다. 응답이 먼저 끝나도 멈춤 API가 정리를 기다릴 수 있다.
+        work.add_done_callback(partial(running.discard, conversation_id))
         try:
             while not work.done() or not previews.empty():
                 next_preview = asyncio.ensure_future(previews.get())
@@ -719,10 +722,10 @@ async def chat_events(
                 # 기다리는 정리가 끊겨 모델 호출 자리를 잡은 호출이 남는다.
                 if work.cancelling() == 0:
                     work.cancel()
+                # 연결이 끊긴 응답 task는 Starlette(anyio)가 끝날 때까지 거듭 취소한다. work를 바로
+                # await하면 그 취소가 답변 작업에 전해져 Gateway 응답 대기와 사용량 저장이 끊긴다.
                 with suppress(asyncio.CancelledError):
-                    await work
-
-            running.discard(conversation_id, work)
+                    await asyncio.shield(work)
 
 
 @router.post("/{conversation_id}/messages/stream")
