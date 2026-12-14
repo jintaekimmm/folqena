@@ -13,7 +13,7 @@ import {ApiError, explain, getJson, postEventStream, sendJson} from '../api';
 import {pageNumbersLabel} from '../sourceLabels';
 import {useToast} from '../components/toast';
 import AnswerText from '../components/AnswerText';
-import DocumentDrawer from '../components/DocumentDrawer';
+import DocumentDrawer, {type DocumentTarget} from '../components/DocumentDrawer';
 import {ChatIcon, ChevronRightIcon, CloseIcon, CopyIcon, FileIcon, MenuIcon, PlusIcon, RefreshIcon, SendIcon, StopIcon} from '../components/icons';
 import {useOpenAppMenu} from '../components/Layout';
 import {ConfirmDialog} from '../components/overlay';
@@ -113,6 +113,17 @@ function AnswerModelNotice({status, userId, isSystemAdmin}: {status: AnswerStatu
     );
 }
 
+// 답변에서 그 출처 번호([S1])를 단 줄만 모은다. 출처 번호가 하나도 없는 답변이면 답변 전체를 쓴다.
+// 다른 출처의 숫자가 이 출처의 표 칸과 잘못 맞지 않도록 범위를 줄이는 것이다.
+function citingLines(answer: string, sourceId: string): string {
+    const lines = answer.split('\n');
+    const marker = `[${sourceId}]`;
+    if (!lines.some((line) => /\[S\d{1,3}\]/.test(line))) {
+        return answer;
+    }
+    return lines.filter((line) => line.includes(marker)).join('\n');
+}
+
 // 인용 출처 한 개를 파일·쪽·제목 경로로 보여 주고, 누르면 오른쪽 서랍에 분석 결과를 연다.
 function Citation({source, onOpen}: {source: SourceView; onOpen: (source: SourceView) => void}) {
     const pages = pageNumbersLabel(source.filename, source.page_nos);
@@ -181,7 +192,7 @@ const TURN_ACTION = 'inline-flex cursor-pointer items-center gap-1 rounded-md px
 // onAskAgain이 있으면(마지막 답변, 질문할 수 있는 상태) 같은 질문을 다시 보내는 버튼을 보인다.
 function Turn({message, onOpen, onCopy, onAskAgain}: {
     message: Message;
-    onOpen: (source: SourceView) => void;
+    onOpen: (target: DocumentTarget) => void;
     onCopy: (text: string) => void;
     onAskAgain?: (question: string) => void;
 }) {
@@ -189,11 +200,16 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
     // 답변 방식(RAG·Agentic) 표시는 문서를 근거로 답한 경우에만 붙인다.
     const showMode = !sourcesOnly && message.status !== 'conversation';
 
+    // 출처를 서랍으로 연다. 모델 답변이면 그 출처 번호를 단 답변 줄을 함께 넘겨 같은 값의 표 칸을 표시하게 한다.
+    function openSource(source: SourceView) {
+        onOpen(sourcesOnly ? source : {...source, answer_text: citingLines(message.answer, source.source_id)});
+    }
+
     // 본문의 [S1]을 누르면 같은 번호의 인용 출처를 연다. 인용 목록에 없는 번호는 무시한다.
     function openCited(sourceId: string) {
         const source = message.citations.find((item) => item.source_id === sourceId);
         if (source) {
-            onOpen(source);
+            openSource(source);
         }
     }
 
@@ -207,7 +223,7 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
                     {message.citations.length > 0 && (
                         <ul className={sourcesOnly ? 'grid gap-1.5' : 'grid gap-1.5 sm:grid-cols-2'}>
                             {message.citations.map((source) => (
-                                <Citation key={`${message.id}-${source.source_id}`} source={source} onOpen={onOpen} />
+                                <Citation key={`${message.id}-${source.source_id}`} source={source} onOpen={openSource} />
                             ))}
                         </ul>
                     )}
@@ -311,7 +327,7 @@ export default function ChatPage() {
     const [stopping, setStopping] = useState(false);
     const [preview, setPreview] = useState('');
     const [error, setError] = useState('');
-    const [opened, setOpened] = useState<SourceView | null>(null);
+    const [opened, setOpened] = useState<DocumentTarget | null>(null);
     const [removing, setRemoving] = useState<Conversation | null>(null);
     // 좁은 화면에서 대화 목록 덮개를 열었는지.
     const [listOpen, setListOpen] = useState(false);

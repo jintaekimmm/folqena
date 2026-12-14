@@ -9,13 +9,14 @@ import {DownloadIcon} from './icons';
 import {Drawer} from './overlay';
 import {linkButtonClass} from './ui';
 
-// 서랍으로 열 문서 위치(문서·파일 이름·쪽·제목 경로·강조할 문서 참조).
+// 서랍으로 열 문서 위치(문서·파일 이름·쪽·제목 경로·강조할 문서 참조·그 출처를 단 답변 줄).
 export interface DocumentTarget {
     document_id: string;
     filename: string;
     page_nos: number[];
     heading_path?: string[];
     source_refs?: string[];
+    answer_text?: string;
 }
 
 // 고른 문서 위치를 서랍으로 연다. target이 없으면 닫혀 있다.
@@ -47,7 +48,7 @@ export default function DocumentDrawer({projectId, target, onClose}: {
                 )
             }
         >
-            {target && <AnalysisView base={base} documentId={target.document_id} initialPage={target.page_nos[0]} focusRefs={target.source_refs} compact />}
+            {target && <AnalysisView base={base} documentId={target.document_id} initialPage={target.page_nos[0]} focusRefs={target.source_refs} answerText={target.answer_text} compact />}
         </Drawer>
     );
 }

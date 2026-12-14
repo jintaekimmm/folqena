@@ -9,6 +9,29 @@
 // - explainError(error): 오류를 한글 안내로 바꾸는 함수
 // 화면을 떠날 때 clearPreview()로 이미지 임시 URL을 해제한다.
 
+// 답변 값과 표 칸을 맞춰 볼 때 쓰는 최소 자릿수. 짧은 수(1, 12, 300)는 여러 칸에 흔해서 뺀다.
+const ANSWER_VALUE_MIN_DIGITS = 4;
+// 콤마 없는 네 자리 1900~2099는 연도로 보고 뺀다(표 머리글의 연도와 잘못 맞지 않도록).
+const YEAR_PATTERN = /^(19|20)\d\d$/;
+// 숫자 하나: 콤마 묶음이나 소수점을 포함한다. 앞뒤가 숫자인 경우는 한 수로 읽는다.
+const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g;
+
+// 글에서 표 칸과 맞춰 볼 숫자를 뽑는다. 콤마를 지운 문자열로 돌려주며, 자릿수가 모자라거나 연도로 보이는
+// 수는 넣지 않는다. 예: "1,443,510원과 2023년" → {"1443510"}.
+export function answerNumbers(text) {
+    const values = new Set();
+    for (const match of (text || '').matchAll(NUMBER_PATTERN)) {
+        const raw = match[0].replace(/[,.]+$/, '');
+        const value = raw.replaceAll(',', '');
+        const digits = value.replace('.', '').length;
+        const looksLikeYear = !raw.includes(',') && YEAR_PATTERN.test(value);
+        if (digits >= ANSWER_VALUE_MIN_DIGITS && !looksLikeYear) {
+            values.add(value);
+        }
+    }
+    return values;
+}
+
 // 루트 요소 안에서 분석 결과 보기를 시작하고 표시·정리 함수를 돌려준다.
 export function mountViewer(root, {apiBase, call, explainError}) {
     // 루트 안의 고정 id 요소를 찾는다.
@@ -17,6 +40,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     }
 
     const result = byId('result');
+    const answerValueNote = byId('answer-value-note');
 
     // 저장된 인식 좌표와 문서 구조를 보기별 항목으로 변환한다. 없는 텍스트 위치를 셀 경계로 채우지 않는다.
 
@@ -439,6 +463,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         overlay.replaceChildren();
         modeDescription.textContent = '';
         result.textContent = '';
+        answerValueNote.hidden = true;
 
         if (imageUrl) {
             URL.revokeObjectURL(imageUrl);
@@ -589,6 +614,69 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         overlay.append(rectangle);
     }
 
+    // 인용한 표 칸 가운데 답변의 숫자와 같은 값을 가진 칸을 찾는다. 나뉜 표처럼 셀 참조가 있으면 그 셀만,
+    // 표 참조만 있으면 표의 모든 칸을 본다. 결과는 {table, cell} 목록이다.
+    function answerValueCells(references, values) {
+        const tables = new Map((selectedPayload?.document?.tables || []).map(table => [table.self_ref, table]));
+        const citedCells = new Map();
+        for (const reference of references) {
+            const parts = splitCellRef(reference);
+            const tableRef = parts ? parts.table : reference;
+            if (!tables.has(tableRef)) {
+                continue;
+            }
+            if (!citedCells.has(tableRef)) {
+                citedCells.set(tableRef, new Set());
+            }
+            if (parts) {
+                citedCells.get(tableRef).add(parts.index);
+            }
+        }
+        const found = [];
+        for (const [tableRef, indexes] of citedCells) {
+            const table = tables.get(tableRef);
+            table.data.table_cells.forEach((cell, index) => {
+                const cited = indexes.size === 0 || indexes.has(index);
+                const sameValue = [...answerNumbers(cell.text)].some(value => values.has(value));
+                if (cited && sameValue) {
+                    found.push({table, cell});
+                }
+            });
+        }
+        return found;
+    }
+
+    // 답변 값과 같은 칸을 원본 위(.answer-cell)와 본문 표 행 줄(.answer-value)에 따로 진하게 표시하고 안내를
+    // 보인다. 같은 값이 여러 칸에 있으면 모두 표시한다. 맞는 칸이 없으면 아무것도 바꾸지 않는다.
+    function markAnswerCells(references, values) {
+        readingContent.querySelectorAll('.answer-value').forEach(element => element.classList.remove('answer-value'));
+        answerValueNote.hidden = true;
+        const found = values.size ? answerValueCells(references, values) : [];
+        if (!found.length) {
+            return;
+        }
+        const pageNo = Number(pageSelect.value);
+        const size = selectedPayload?.document?.pages?.[pageNo]?.size;
+        const rowsByTable = new Map();
+        for (const {table, cell} of found) {
+            const onPage = table.prov?.length === 1 && table.prov[0].page_no === pageNo;
+            if (size && onPage && cell.bbox) {
+                appendFocusBox(cell.bbox, size, 'answer-cell');
+            }
+            if (!rowsByTable.has(table.self_ref)) {
+                rowsByTable.set(table.self_ref, new Set());
+            }
+            rowsByTable.get(table.self_ref).add(cell.start_row_offset_idx ?? 0);
+        }
+        for (const block of readingContent.querySelectorAll('.reading-block')) {
+            const tableRef = JSON.parse(block.dataset.refs).find(ref => rowsByTable.has(ref));
+            for (const line of tableRef ? block.querySelectorAll('[data-table-row]') : []) {
+                line.classList.toggle('answer-value', rowsByTable.get(tableRef).has(Number(line.dataset.tableRow)));
+            }
+        }
+        answerValueNote.hidden = false;
+    }
+
     // 그림 블록을 누르면 원본에서 그 그림 위치를 보여 준다. 지금 보기(레이아웃 등)에 그림 영역이 있어 이미
     // 강조됐으면 그것을 쓰고, 없으면(텍스트 줄 보기 등) 그림 좌표로 영역을 따로 그린다. 그 뒤 원본 패널만
     // 그 영역으로 스크롤한다. 그림이 이 쪽에 없거나 좌표가 없으면 아무것도 그리지 않는다.
@@ -618,7 +706,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     // 셀 참조가 있는 표(나뉜 표의 일부 행 인용)는 표 전체 대신 그 행 줄과 그 셀 영역만 강조한다.
     // 그 셀에 맞는 원본 영역이 하나도 없으면(구조 보기 등) 표 영역 전체로 대신한다.
     // 이 쪽에 맞는 항목이 없으면 아무것도 강조하지 않는다.
-    function focusReferences(references) {
+    function focusReferences(references, answerText = '') {
         const cellRefs = references.filter(reference => splitCellRef(reference));
         const rowsByTable = citedTableRows(cellRefs);
         const whole = new Set(references.filter(reference => !splitCellRef(reference) && !rowsByTable.has(reference)));
@@ -666,14 +754,16 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         for (const element of root.querySelectorAll('[data-source-index]')) {
             element.classList.toggle('selected', indices.has(element.dataset.sourceIndex));
         }
+        markAnswerCells(references, answerNumbers(answerText));
 
         // 강조한 블록·표 행 줄 가운데 문서 순서로 처음 나오는 것.
-        const firstShown = readingContent.querySelector('.reading-block.selected, [data-table-row].selected');
+        const firstShown = readingContent.querySelector('[data-table-row].answer-value') ||
+            readingContent.querySelector('.reading-block.selected, [data-table-row].selected');
         if (firstShown) {
             scrollWithinPanel(readingContent, firstShown);
         }
         const scrollToBox = () => {
-            const box = overlay.querySelector('.source-box.selected');
+            const box = overlay.querySelector('.answer-cell') || overlay.querySelector('.source-box.selected');
             if (box) {
                 scrollWithinPanel(imageViewport, box);
             }

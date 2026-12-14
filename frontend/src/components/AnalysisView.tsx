@@ -1,6 +1,7 @@
 // 분석 결과 보기 부품: 문서 상태와 저장된 결과를 읽어 analysis/viewer.js 모듈에 넘긴다.
 // 분석 결과 화면과 채팅의 오른쪽 서랍이 함께 쓴다. initialPage가 있으면 그 쪽을 먼저 연다.
-// focusRefs(채팅 인용의 문서 참조)가 있으면 그 항목을 강조하고 보이게 스크롤한다.
+// focusRefs(채팅 인용의 문서 참조)가 있으면 그 항목을 강조하고 보이게 스크롤한다. answerText(그 출처를 단
+// 답변 줄)가 있으면 인용한 표 칸 중 답변의 숫자와 같은 값의 칸을 따로 진하게 표시한다.
 import {useEffect, useRef, useState} from 'react';
 
 import {explain, getJson, request} from '../api';
@@ -10,11 +11,12 @@ import type {DocumentStatus} from '../types';
 import {Loading, Notice} from './ui';
 
 // 문서 하나의 분석 결과를 그린다. 문서 상태를 읽으면 onInfo로 알린다.
-export default function AnalysisView({base, documentId, initialPage, focusRefs, onInfo, compact = false}: {
+export default function AnalysisView({base, documentId, initialPage, focusRefs, answerText = '', onInfo, compact = false}: {
     base: string;
     documentId: string;
     initialPage?: number;
     focusRefs?: string[];
+    answerText?: string;
     onInfo?: (info: DocumentStatus) => void;
     compact?: boolean;
 }) {
@@ -48,7 +50,7 @@ export default function AnalysisView({base, documentId, initialPage, focusRefs, 
                 }
                 viewer.showPreview({id: status.id, filename: status.filename, status: status.status}, payload, initialPage);
                 if (focusKey) {
-                    viewer.focusReferences(focusKey.split('\n'));
+                    viewer.focusReferences(focusKey.split('\n'), answerText);
                 }
                 setLoaded(true);
             } catch (failure) {
@@ -64,7 +66,7 @@ export default function AnalysisView({base, documentId, initialPage, focusRefs, 
             viewer.clearPreview();
         };
         // onInfo는 부모가 매번 새로 만들 수 있어 다시 읽는 기준에서 뺀다.
-    }, [base, documentId, initialPage, focusKey]);
+    }, [base, documentId, initialPage, focusKey, answerText]);
 
     return (
         <div className="space-y-4">
@@ -100,6 +102,9 @@ export default function AnalysisView({base, documentId, initialPage, focusRefs, 
                         </div>
                         <p id="preview-status" role="status" aria-live="polite" className="mt-2 text-xs text-slate-500"></p>
                         <p id="preview-mode-description" role="status" className="text-xs text-slate-400"></p>
+                        <p id="answer-value-note" hidden className="mt-1 text-xs text-red-700">
+                            빨간 칸: 답변에 나온 숫자와 같은 값입니다. 답변이 이 칸을 썼다는 추정이며, 같은 값이 여러 칸에 있으면 모두 표시합니다.
+                        </p>
                     </div>
                     <div className="viewer">
                         <section className="image-pane" aria-label="원본 페이지 보기">
