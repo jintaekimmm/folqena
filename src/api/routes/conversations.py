@@ -10,6 +10,9 @@
   실패(검색·모델)한 질문은 저장하지 않는다.
 - `POST /api/projects/{project_id}/conversations/{conversation_id}/messages/stream`: 같은 처리를
   SSE로 돌려준다. 답변 생성 중에는 미리 보기 글자(delta)를, 끝나면 저장한 메시지(done)를 보낸다.
+- `POST /api/projects/{project_id}/conversations/{conversation_id}/messages/stop`: 이 대화에서
+  진행 중인 스트림 답변을 취소하고, 모델 호출 자리를 놓을 때까지 최대 STOP_WAIT_SECONDS 기다린다.
+  응답의 running이 true면 아직 정리 중이므로 화면은 다시 요청한다.
 
 대화는 만든 사용자만 본다. 실행·모델 호출은 사용량 기록(kind=chat)에 남긴다. 질문·답변 원문은
 로그에 남기지 않는다.
@@ -69,6 +72,7 @@ from api.services.db_session import release_connection
 from api.services.gateway import GatewayClient
 from api.services.model_catalog import ProjectChoice, project_choice
 from api.services.query_search import ApiSearchClient
+from api.services.running_answers import RunningAnswers, shared_running_answers
 from api.services.usage import RunTracker, track_run
 from domain.common.logging import log_event
 from domain.models import Conversation, ConversationMessage
@@ -83,10 +87,14 @@ Engine = Annotated[AsyncEngine, Depends(get_engine)]
 # 사용량 기록 전용 풀(요청 세션과 다른 풀)의 엔진.
 UsageEngine = Annotated[AsyncEngine, Depends(get_usage_engine)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
+Running = Annotated[RunningAnswers, Depends(shared_running_answers)]
 CHAT_SOURCE_COUNT = 5
 # 답변 미리 보기 글자를 받는 비동기 함수(스트림 API의 queue.put).
 TextSink = Callable[[str], Awaitable[None]]
 DEFAULT_CONVERSATION_PAGE = 30
+# 멈춤 요청 하나가 정리 완료를 기다리는 최대 초. nginx 기본 응답 대기(15초)보다 짧게 두고,
+# 더 걸리면 화면이 다시 요청한다.
+STOP_WAIT_SECONDS = 10
 
 
 class ConversationView(BaseModel):
@@ -126,6 +134,14 @@ class ConversationDetail(BaseModel):
 
     conversation: ConversationView
     messages: list[MessageView]
+
+
+class StopView(BaseModel):
+    """
+    답변 멈춤 결과다. running이 true면 아직 정리(모델 호출 자리 반환) 중이다.
+    """
+
+    running: bool
 
 
 class MessageRequest(BaseModel):
@@ -616,6 +632,7 @@ async def chat_events(
     question: str,
     request_id: UUID,
     receive: Receive,
+    running: RunningAnswers,
 ) -> AsyncGenerator[str]:
     """
     채팅 답변을 SSE 이벤트로 흘려보낸다: 미리 보기 글자는 delta, 저장한 메시지는 done, 실패는 error.
@@ -625,6 +642,8 @@ async def chat_events(
     브라우저가 연결을 끊으면(답변 멈춤) 보낼 글자가 없을 때도 바로 알아채 task를 취소한다.
     그러면 Gateway 호출도 끊겨 다음 질문이 호출 제한(동시 1건)에 걸리지 않는다.
     사용량에는 취소로 남는다.
+    답변 작업은 running에 기록해 멈춤 API가 취소·정리 완료를 기다릴 수 있게 한다. 멈춤 API가 먼저
+    취소했는데 연결이 아직 살아 있으면 error(ANSWER_STOPPED)를 보낸다.
     delta는 인용 확인 전 미리 보기이며, 화면은 done의 메시지로 바꿔 보여 줘야 한다.
 
     :param engine: 이 스트림의 DB 세션을 여는 엔진.
@@ -637,8 +656,9 @@ async def chat_events(
     :param question: 새 질문.
     :param request_id: 요청 ID.
     :param receive: 연결 종료를 알아챌 요청의 ASGI receive.
+    :param running: 진행 중인 답변 작업 기록.
     :return: SSE 이벤트 문자열을 차례로 내는 비동기 생성기. 끝나거나 닫히면 답변 작업을 취소하고
-        세션을 닫는다.
+        정리를 기다린 뒤 기록에서 지우고 세션을 닫는다.
     """
 
     previews: asyncio.Queue[str] = asyncio.Queue()
@@ -660,6 +680,7 @@ async def chat_events(
                 previews.put,
             )
         )
+        running.add(conversation_id, work)
         try:
             while not work.done() or not previews.empty():
                 next_preview = asyncio.ensure_future(previews.get())
@@ -675,6 +696,11 @@ async def chat_events(
                 else:
                     next_preview.cancel()
 
+            if work.cancelled():
+                # 멈춤 API가 이 답변을 취소했다.
+                yield sse_event("error", {"code": "ANSWER_STOPPED", "status": 409})
+                return
+
             try:
                 message = work.result()
             except HTTPException as error:
@@ -689,9 +715,14 @@ async def chat_events(
                 next_preview.cancel()
 
             if not work.done():
-                work.cancel()
+                # 멈춤 API가 이미 취소했으면 다시 취소하지 않는다. 다시 취소하면 Gateway 응답을
+                # 기다리는 정리가 끊겨 모델 호출 자리를 잡은 호출이 남는다.
+                if work.cancelling() == 0:
+                    work.cancel()
                 with suppress(asyncio.CancelledError):
                     await work
+
+            running.discard(conversation_id, work)
 
 
 @router.post("/{conversation_id}/messages/stream")
@@ -705,6 +736,7 @@ async def stream_message(
     search: Search,
     gateway: OptionalGateway,
     settings: AppSettings,
+    running: Running,
     request: Request,
 ) -> StreamingResponse:
     """
@@ -725,6 +757,7 @@ async def stream_message(
     :param search: 공유 OpenSearch 클라이언트.
     :param gateway: 공유 Gateway 클라이언트. 답변이 꺼진 인스턴스면 None.
     :param settings: API 설정.
+    :param running: 진행 중인 답변 작업 기록(멈춤 API가 쓴다).
     :param request: 요청 ID를 읽을 요청.
     :return: SSE 스트리밍 응답.
     :raises HTTPException: 없거나 다른 사용자의 대화(404 CONVERSATION_NOT_FOUND).
@@ -742,8 +775,36 @@ async def stream_message(
         payload.question,
         UUID(request.headers["x-request-id"]),
         request.receive,
+        running,
     )
 
     return ClosingStreamingResponse(
         events, headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
+
+
+@router.post("/{conversation_id}/messages/stop", response_model=StopView)
+async def stop_message(
+    conversation_id: UUID,
+    access: ProjectViewer,
+    session: Session,
+    running: Running,
+) -> StopView:
+    """
+    이 대화에서 진행 중인 스트림 답변을 취소하고 정리 완료를 최대 STOP_WAIT_SECONDS 기다린다.
+
+    보관한 프로젝트에서도 멈출 수 있게 viewer 권한만 본다. 진행 중인 답변이 없으면 바로 끝난다.
+
+    :param conversation_id: 대화 ID.
+    :param access: 경로 프로젝트에서 확인한 역할.
+    :param session: 소유 확인에만 쓰는 요청별 DB 세션.
+    :param running: 진행 중인 답변 작업 기록.
+    :return: 아직 정리 중인 답변이 있는지.
+    :raises HTTPException: 없거나 다른 사용자의 대화(404 CONVERSATION_NOT_FOUND).
+    """
+
+    await owned_conversation(session, access, conversation_id)
+    await release_connection(session)
+    still_running = await running.stop(conversation_id, STOP_WAIT_SECONDS)
+
+    return StopView(running=still_running)

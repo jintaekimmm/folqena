@@ -20,6 +20,7 @@ from api.dependencies.auth import ProjectAccess
 from api.routes import conversations
 from api.routes.conversations import ClosingStreamingResponse, chat_events, wait_for_disconnect
 from api.services.query_search import ApiSearchClient
+from api.services.running_answers import RunningAnswers
 
 SETTINGS = Settings(
     db_host="postgres",
@@ -144,8 +145,21 @@ async def test_disconnect_cancels_answer_before_any_text(monkeypatch: pytest.Mon
     # 답변 작업을 바꿨으므로 검색 클라이언트는 쓰이지 않는다.
     search = cast(ApiSearchClient, object())
 
+    running = RunningAnswers()
+    conversation_id = uuid4()
+
     events = chat_events(
-        engine, engine, search, None, SETTINGS, access, uuid4(), "질문", uuid4(), receive
+        engine,
+        engine,
+        search,
+        None,
+        SETTINGS,
+        access,
+        conversation_id,
+        "질문",
+        uuid4(),
+        receive,
+        running,
     )
     reading = asyncio.ensure_future(anext(events, None))
     await asyncio.sleep(0.05)
@@ -153,4 +167,78 @@ async def test_disconnect_cancels_answer_before_any_text(monkeypatch: pytest.Mon
 
     assert await asyncio.wait_for(reading, timeout=1) is None
     assert answer_cancelled.is_set()
+    assert conversation_id not in running.tasks
+    await engine.dispose()
+
+
+async def test_stop_api_cancel_ends_open_stream_with_stopped_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    연결이 살아 있는 동안 멈춤 기록으로 답변을 취소하면 스트림이 ANSWER_STOPPED로 끝나는지 확인한다.
+
+    :param monkeypatch: 대화 조회와 답변 작업을 바꾸는 도구.
+    :return: 없음.
+    """
+
+    async def owned(*_: object) -> object:
+        """
+        대화 조회를 대신한다(이 검사는 대화 내용을 쓰지 않는다).
+
+        :return: 빈 대화 대신 쓸 객체.
+        """
+
+        return object()
+
+    async def answer_forever(*_: object) -> object:
+        """
+        취소될 때까지 끝나지 않는 답변 작업.
+
+        :return: 돌려주지 않는다.
+        """
+
+        await asyncio.Event().wait()
+        return object()
+
+    async def receive_never() -> Message:
+        """
+        연결이 끊기지 않는 요청을 흉내 낸다.
+
+        :return: 돌려주지 않는다.
+        """
+
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    monkeypatch.setattr(conversations, "owned_conversation", owned)
+    monkeypatch.setattr(conversations, "answer_and_store", answer_forever)
+    engine = create_async_engine("postgresql+asyncpg://user:password@localhost/unused")
+    access = ProjectAccess(project_id=uuid4(), user_id=uuid4(), role="member")
+    search = cast(ApiSearchClient, object())
+    running = RunningAnswers()
+    conversation_id = uuid4()
+
+    events = chat_events(
+        engine,
+        engine,
+        search,
+        None,
+        SETTINGS,
+        access,
+        conversation_id,
+        "질문",
+        uuid4(),
+        receive_never,
+        running,
+    )
+    reading = asyncio.ensure_future(anext(events, None))
+    await asyncio.sleep(0.05)
+
+    assert await running.stop(conversation_id, wait_seconds=1) is False
+
+    event = await asyncio.wait_for(reading, timeout=1)
+    assert event is not None
+    assert '"code": "ANSWER_STOPPED"' in event
+    assert await anext(events, None) is None
+    assert conversation_id not in running.tasks
     await engine.dispose()

@@ -72,6 +72,9 @@ FAILING_QUESTION = "모델이 꺼졌을 때 질문"
 # 고정 응답이 늦게 오는 질문(받는 중에 다른 대화로 옮기는 검사용)과 그 지연 시간(초).
 SLOW_QUESTION = "천천히 답하는 질문"
 SLOW_ANSWER_SECONDS = 3
+# 멈춤 API 가짜 응답이 "아직 정리 중"이라고 답하기 전에 기다리는 초
+# (화면의 멈추는 중 표시를 확인할 시간).
+STOP_CLEANUP_SECONDS = 1.5
 # 답변 본문에 넣은 HTML이 태그로 해석되지 않고 글자로 보이는지 확인한다.
 INJECTED_HTML = "<img src=x onerror=alert(1)>"
 # Markdown 목록·굵게·출처 표시가 섞인 답을 돌려주는 질문.
@@ -379,8 +382,9 @@ def conversation_stub(
     project_id: str,
 ) -> Callable[[Route, Request], Awaitable[None]]:
     """
-    한 프로젝트의 대화 API(목록·만들기·조회·스트림 질문)를 메모리 안의 고정 응답으로 바꾸는
-    route 처리기를 만든다.
+    한 프로젝트의 대화 API(목록·만들기·조회·스트림 질문·멈춤)를 메모리 안의 고정 응답으로 바꾸는
+    route 처리기를 만든다. 멈춤은 대화마다 첫 요청에 STOP_CLEANUP_SECONDS 뒤 "정리 중"
+    (running true)을, 다음 요청에 "끝남"을 돌려준다.
 
     :param project_id: 대화 API 경로의 프로젝트 ID.
     :return: page.route에 넘길 비동기 처리기.
@@ -389,6 +393,7 @@ def conversation_stub(
     base = f"/api/projects/{project_id}/conversations"
     conversations: dict[str, dict[str, object]] = {}
     messages: dict[str, list[dict[str, object]]] = {}
+    stop_requests: dict[str, int] = {}
 
     async def handle(route: Route, request: Request) -> None:
         """
@@ -434,6 +439,14 @@ def conversation_stub(
             await route.fulfill(
                 status=200, headers={"Content-Type": "text/event-stream"}, body=body
             )
+        elif path.endswith("/messages/stop") and request.method == "POST":
+            conversation_id = path.removeprefix(f"{base}/").removesuffix("/messages/stop")
+            stop_requests[conversation_id] = stop_requests.get(conversation_id, 0) + 1
+            first_request = stop_requests[conversation_id] == 1
+            if first_request:
+                await asyncio.sleep(STOP_CLEANUP_SECONDS)
+
+            await route.fulfill(json={"running": first_request})
         elif path.startswith(f"{base}/") and request.method == "GET":
             conversation_id = path.removeprefix(f"{base}/")
             detail = {
@@ -622,9 +635,18 @@ async def test_browser_chat_answer_tools() -> None:
 
         await ask(page, SLOW_QUESTION)
         await page.get_by_role("button", name="답변 멈추기").click()
-        await expect(page.get_by_text("답변 받기를 멈췄습니다.")).to_be_visible()
+        # 서버 정리가 끝날 때까지 보내기·다시 묻기를 막고 멈추는 중이라고 알린다.
+        await expect(page.get_by_text("답변을 멈추는 중입니다")).to_be_visible()
         await expect(page.get_by_label("질문", exact=True)).to_have_value(SLOW_QUESTION)
-        await expect(page.get_by_role("button", name="보내기")).to_be_visible()
+        await expect(page.get_by_role("button", name="보내기")).to_be_disabled()
+        await expect(page.get_by_role("button", name="같은 질문 다시 묻기")).to_have_count(0)
+        await page.get_by_label("질문", exact=True).press("Enter")
+        await expect(page.locator("div.space-y-6").filter(has_text=SLOW_QUESTION)).to_have_count(0)
+
+        await expect(page.get_by_text("답변 받기를 멈췄습니다.")).to_be_visible()
+        await expect(page.get_by_text("답변을 멈추는 중입니다")).to_have_count(0)
+        await expect(page.get_by_role("button", name="보내기")).to_be_enabled()
+        await expect(page.get_by_role("button", name="같은 질문 다시 묻기")).to_have_count(1)
         await page.wait_for_timeout((SLOW_ANSWER_SECONDS + 1) * 1000)
         await expect(page.get_by_text("느린 답변입니다")).to_have_count(0)
         assert not await page.page_errors()

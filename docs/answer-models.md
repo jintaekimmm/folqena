@@ -36,4 +36,4 @@ docker/compose LOCAL exec model-server ollama pull qwen3:8b
 
 답변 모델에는 동시 1개, 분당 30개 요청까지만 보낸다. API는 모델 호출을 한 번에 하나씩 보내고, 앞 호출이 끝나기를 최대 30초 기다린다. 그 안에 차례가 오지 않거나 분당 요청 수를 넘으면 답변이 `ANSWER_RATE_LIMITED`로 실패한다. 호출 수·토큰·지연은 [사용량](usage.md)에 기록된다.
 
-채팅에서 답변을 멈추면 API가 모델 호출을 끊는다. Gateway는 모델이 첫 글자를 내기 전에 끊긴 호출을 모델이 답을 끝낼 때까지 잡고 있으므로, API는 첫 글자(일반 호출이면 응답)가 올 때까지 기다렸다가 끊는다. 그래서 멈춘 직후 보낸 질문은 그만큼 기다린 뒤 답을 받는다. 멈춘 답변은 사용량에 실패(`REQUEST_CANCELLED`)로 남는다.
+채팅에서 답변을 멈추면 API가 모델 호출을 끊는다. Gateway는 모델이 첫 글자를 내기 전에 끊긴 호출을 모델이 답을 끝낼 때까지 잡고 있으므로, API는 첫 글자(일반 호출이면 응답)가 올 때까지 기다렸다가 끊는다. 화면은 멈춘 뒤 `POST /api/projects/{project_id}/conversations/{conversation_id}/messages/stop`을 불러 이 정리가 끝날 때까지 새 질문을 막는다. 이 API는 대화의 진행 중인 답변을 취소하고 정리를 최대 10초 기다린 뒤 `{"running": false}`(끝남) 또는 `{"running": true}`(아직 정리 중, 다시 부른다)를 돌려준다. 진행 중인 답변은 API 프로세스 메모리에만 기록하므로 API는 프로세스 하나로 실행한다. 멈춘 답변은 사용량에 실패(`REQUEST_CANCELLED`)로 남는다.
