@@ -159,6 +159,7 @@ async def collect_sources(
                 page_nos=hit_source["page_nos"],
                 body=body,
                 neighbor_indexes=neighbors,
+                source_refs=hit_source["source_refs"],
             )
         )
 

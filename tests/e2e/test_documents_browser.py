@@ -388,7 +388,8 @@ async def test_browser_mixed_ocr_and_docx_table() -> None:
 @pytest.mark.asyncio
 async def test_browser_preview_independent_scroll_and_zoom() -> None:
     """
-    실제 Chromium에서 긴 합성 항목 목록의 독립 스크롤·큰 이미지·확대와 모바일 폭을 검증한다.
+    실제 Chromium에서 긴 합성 항목 목록의 독립 스크롤·큰 이미지·확대와 모바일 폭,
+    문서 참조로 강조하기(채팅 인용)를 검증한다.
 
     레이아웃용 120항목은 브라우저에서 복제한 합성 데이터로 OCR 정확도 검사와 구분한다.
 
@@ -434,6 +435,25 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
         assert await page.locator("#extracted-items").evaluate("element => element.scrollTop") > 0
         assert await page.evaluate("window.scrollY") == window_y
         assert await page.locator(".image-pane").bounding_box() == image_box
+        # 채팅 인용의 문서 참조로 본문 블록·인식 항목을 강조하고 본문 패널만 그 블록으로 스크롤한다.
+        await page.locator("#reading-content").evaluate("element => { element.scrollTop = 0; }")
+        focused = await page.evaluate(
+            "document.querySelector('.analysis-viewer').folqenaViewer"
+            ".focusReferences(['#/texts/100'])"
+        )
+        assert focused is True
+        focused_block = page.locator("#reading-content .reading-block.selected")
+        await expect(focused_block).to_have_count(1)
+        await expect(focused_block).to_contain_text("합성 항목 101")
+        await expect(page.locator("#extracted-items .text-item.selected")).to_have_count(1)
+        assert await page.locator("#reading-content").evaluate("element => element.scrollTop") > 0
+        assert await page.evaluate("window.scrollY") == window_y
+        missing = await page.evaluate(
+            "document.querySelector('.analysis-viewer').folqenaViewer"
+            ".focusReferences(['#/texts/999'])"
+        )
+        assert missing is False
+        await expect(page.locator("#reading-content .reading-block.selected")).to_have_count(0)
         await page.locator("#preview-zoom").select_option("200")
         assert await page.locator("#image-viewport").evaluate(
             "element => element.scrollWidth > element.clientWidth"
@@ -525,6 +545,43 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
         await expect(page.locator("#source-overlay rect")).to_have_count(2)
         await page.locator(".viewer").screenshot(path="/artifacts/preview-table-cells.png")
         assert not await page.page_errors()
+        # 나뉜 표의 일부 행만 인용하면(셀 참조) 표 전체가 아니라 그 행 줄만 강조한다.
+        await page.evaluate(
+            """() => {
+                const v = document.querySelector('.analysis-viewer').folqenaViewer;
+                const payload = structuredClone(v.current().payload);
+                delete payload.reading;
+                const prov = [{page_no: 1, bbox: {l: 5, t: 5, r: 200, b: 120,
+                    coord_origin: 'TOPLEFT'}}];
+                const cells = [];
+                for (let row = 0; row < 5; row += 1) {
+                    for (let col = 0; col < 2; col += 1) {
+                        cells.push({text: `합성 셀 ${row}-${col}`, row_span: 1, col_span: 1,
+                            start_row_offset_idx: row, end_row_offset_idx: row + 1,
+                            start_col_offset_idx: col, end_col_offset_idx: col + 1,
+                            bbox: {l: 10 + col * 60, t: 10 + row * 20, r: 60 + col * 60,
+                                b: 25 + row * 20, coord_origin: 'TOPLEFT'}});
+                    }
+                }
+                payload.document.texts = [];
+                payload.document.tables = [{self_ref: '#/tables/0', label: 'table', prov,
+                    data: {num_rows: 5, num_cols: 2, table_cells: cells}}];
+                v.showPreview(v.current().document, payload);
+                v.focusReferences(['#/tables/0', '#/tables/0/data/table_cells/6',
+                    '#/tables/0/data/table_cells/7']);
+            }"""
+        )
+        table_block = page.locator("#reading-content .reading-block.reading-table")
+        await expect(table_block).to_have_class(re.compile("selected-part"))
+        await expect(table_block).not_to_have_class(re.compile(r"(^|\s)selected(\s|$)"))
+        cited_rows = page.locator("#reading-content [data-table-row].selected")
+        await expect(cited_rows).to_have_count(1)
+        await expect(cited_rows).to_have_text("합성 셀 3-0 · 합성 셀 3-1")
+        # 레이아웃 보기는 표가 영역 하나라, 인용한 셀 두 개만 원본 위에 따로 그린다.
+        await expect(page.locator("#preview-mode")).to_have_value("layout")
+        await expect(page.locator("#source-overlay .cited-cell")).to_have_count(2)
+        whole_table_boxes = page.locator("#source-overlay .source-box.selected:not(.cited-cell)")
+        await expect(whole_table_boxes).to_have_count(0)
         await browser.close()
 
 

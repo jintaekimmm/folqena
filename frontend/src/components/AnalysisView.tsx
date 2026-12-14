@@ -1,5 +1,6 @@
 // 분석 결과 보기 부품: 문서 상태와 저장된 결과를 읽어 analysis/viewer.js 모듈에 넘긴다.
 // 분석 결과 화면과 채팅의 오른쪽 서랍이 함께 쓴다. initialPage가 있으면 그 쪽을 먼저 연다.
+// focusRefs(채팅 인용의 문서 참조)가 있으면 그 항목을 강조하고 보이게 스크롤한다.
 import {useEffect, useRef, useState} from 'react';
 
 import {explain, getJson, request} from '../api';
@@ -9,16 +10,19 @@ import type {DocumentStatus} from '../types';
 import {Loading, Notice} from './ui';
 
 // 문서 하나의 분석 결과를 그린다. 문서 상태를 읽으면 onInfo로 알린다.
-export default function AnalysisView({base, documentId, initialPage, onInfo, compact = false}: {
+export default function AnalysisView({base, documentId, initialPage, focusRefs, onInfo, compact = false}: {
     base: string;
     documentId: string;
     initialPage?: number;
+    focusRefs?: string[];
     onInfo?: (info: DocumentStatus) => void;
     compact?: boolean;
 }) {
     const rootRef = useRef<HTMLDivElement>(null);
     const [loaded, setLoaded] = useState(false);
     const [error, setError] = useState('');
+    // 부모가 매번 새 배열을 넘겨도 같은 참조면 다시 읽지 않도록 문자열 하나로 비교한다.
+    const focusKey = (focusRefs ?? []).join('\n');
 
     useEffect(() => {
         const root = rootRef.current;
@@ -43,6 +47,9 @@ export default function AnalysisView({base, documentId, initialPage, onInfo, com
                     return;
                 }
                 viewer.showPreview({id: status.id, filename: status.filename, status: status.status}, payload, initialPage);
+                if (focusKey) {
+                    viewer.focusReferences(focusKey.split('\n'));
+                }
                 setLoaded(true);
             } catch (failure) {
                 if (current) {
@@ -57,7 +64,7 @@ export default function AnalysisView({base, documentId, initialPage, onInfo, com
             viewer.clearPreview();
         };
         // onInfo는 부모가 매번 새로 만들 수 있어 다시 읽는 기준에서 뺀다.
-    }, [base, documentId, initialPage]);
+    }, [base, documentId, initialPage, focusKey]);
 
     return (
         <div className="space-y-4">

@@ -222,6 +222,46 @@ def test_large_table_repeats_header_and_carries_row_span_into_next_group() -> No
     assert f'<td rowspan="{second_rows}">병합 구분</td>' in chunks[1].body
 
 
+def test_split_table_chunks_carry_cell_refs_of_their_rows() -> None:
+    """
+    나뉜 표 chunk는 표 참조 뒤에 그 묶음 행(머리글 포함)에 걸친 셀 참조만 갖고,
+    나뉘지 않은 표 chunk는 표 참조만 갖는지 확인한다.
+
+    :return: 없음.
+    """
+
+    rows = 12
+    cells = [cell("구분", 0, 0, header=True), cell("값", 0, 1, header=True)]
+    for row in range(1, rows):
+        cells.append(cell(f"항목{row:02d}", row, 0))
+        cells.append(cell(f"행{row:02d} 합성 값입니다", row, 1))
+
+    document = DoclingDocument(name="public split table")
+    document.add_table(data=TableData(num_rows=rows, num_cols=2, table_cells=cells))
+
+    chunks = chunk_document(document).chunks
+
+    assert len(chunks) > 1
+    covered_body_cells: list[str] = []
+    for chunk in chunks:
+        assert chunk.source_refs[0] == "#/tables/0"
+        cell_refs = chunk.source_refs[1:]
+        indexes = [int(ref.rsplit("/", 1)[1]) for ref in cell_refs]
+        assert all(ref.startswith("#/tables/0/data/table_cells/") for ref in cell_refs)
+        # 머리글 셀(0, 1)은 묶음마다 반복되고, 본문 셀은 그 묶음 본문에 나온 것만 있다.
+        assert indexes[:2] == [0, 1]
+        for index in indexes[2:]:
+            assert cells[index].text in chunk.body
+        covered_body_cells.extend(cell_refs[2:])
+
+    assert len(covered_body_cells) == len(set(covered_body_cells)) == len(cells) - 2
+
+    small = DoclingDocument(name="public small table")
+    small_cells = [cell("머리", 0, 0, header=True), cell("값", 1, 0)]
+    small.add_table(data=TableData(num_rows=2, num_cols=1, table_cells=small_cells))
+    assert chunk_document(small).chunks[0].source_refs == ["#/tables/0"]
+
+
 def test_content_issues_link_to_text_and_table_chunks() -> None:
     """
     본문·표 셀의 내용 검토 사유는 해당 chunk에 연결되고 문서 정책 사유는 연결되지 않는지 확인한다.

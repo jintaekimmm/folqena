@@ -76,6 +76,8 @@ class AnswerSource:
     page_nos: list[int]
     body: str
     neighbor_indexes: list[int] = field(default_factory=list)
+    # 출처 chunk가 나온 문서 항목 참조(분석 보기에서 위치를 강조할 때 쓴다).
+    source_refs: list[str] = field(default_factory=list)
 
 
 @dataclass

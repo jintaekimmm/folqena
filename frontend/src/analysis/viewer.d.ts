@@ -11,6 +11,8 @@ export interface Viewer {
     clearPreview(): void;
     current(): {document: ViewerDocument | null; payload: unknown};
     showPage(pageNo: number): void;
+    // 문서 참조들을 강조하고 첫 위치로 스크롤한다. 이 쪽에서 강조한 것이 있으면 true.
+    focusReferences(references: string[]): boolean;
 }
 
 export function mountViewer(

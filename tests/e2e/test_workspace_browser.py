@@ -303,6 +303,7 @@ def source(filename: str, page_no: int, excerpt: str | None = None) -> dict[str,
         "neighbor_chunk_indexes": [],
         "heading_path": ["예산 요약"],
         "page_nos": [page_no],
+        "source_refs": ["#/texts/0"],
         "excerpt": excerpt,
     }
 
