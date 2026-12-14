@@ -296,11 +296,17 @@ class ChunkBuilder:
         prefix = f"{caption}\n" if caption else ""
         budget = self.body_budget() - (self.measure(prefix) if prefix else 0)
 
-        for html_table in table_html_groups(table, budget, self.measure):
+        groups = table_row_groups(table, budget, self.measure)
+        is_split = len(groups) > 1
+
+        for group in groups:
+            # 나뉜 표는 이 묶음에 나온 행의 셀 참조를 덧붙여, 인용 위치를 표 전체가 아니라 그 행들로
+            # 보여 줄 수 있게 한다. 표·캡션 참조는 검토 사유 연결에 쓰므로 앞에 그대로 둔다.
+            cell_refs = table_cell_refs(table, group.rows) if is_split else []
             self.append_chunk(
                 kind="table",
-                body=prefix + html_table,
-                source_refs=[*block.source_refs, *caption_refs],
+                body=prefix + group.html,
+                source_refs=[*block.source_refs, *caption_refs, *cell_refs],
                 page_nos=block.page_nos,
             )
 
@@ -573,7 +579,19 @@ def table_caption(document: DoclingDocument, table: TableItem) -> str:
     return "\n".join(texts)
 
 
-def table_html_groups(table: TableItem, budget: int, measure: LengthMeasure = len) -> list[str]:
+class TableRowGroup(BaseModel):
+    """
+    표를 나눈 한 묶음의 HTML과 그 묶음에 들어간 행 번호(머리글 행 포함)다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    html: str
+    rows: list[int]
+
+
+def table_row_groups(
+    table: TableItem, budget: int, measure: LengthMeasure = len
+) -> list[TableRowGroup]:
     """
     표 전체 HTML이 상한 이하이면 한 개로, 넘으면 머리글 행을 반복한 행 묶음 HTML로 나눈다.
 
@@ -583,33 +601,58 @@ def table_html_groups(table: TableItem, budget: int, measure: LengthMeasure = le
     :param table: Docling 표.
     :param budget: HTML 하나의 최대 길이.
     :param measure: 문구 길이를 재는 함수.
-    :return: 순서대로 이어지는 표 HTML 목록.
+    :return: 순서대로 이어지는 표 묶음(HTML과 행 번호) 목록.
     """
 
     cells = table.data.table_cells
     header_rows = leading_header_rows(cells, table.data.num_rows)
     body_rows = [row for row in range(table.data.num_rows) if row not in header_rows]
+    all_rows = header_rows + body_rows
 
-    whole = render_table_html(cells, header_rows + body_rows)
+    whole = render_table_html(cells, all_rows)
 
     if measure(whole) <= budget or not body_rows:
-        return [whole]
+        return [TableRowGroup(html=whole, rows=all_rows)]
 
-    groups: list[str] = []
+    groups: list[TableRowGroup] = []
     current: list[int] = []
 
     for row in body_rows:
         candidate = render_table_html(cells, header_rows + [*current, row])
         if current and measure(candidate) > budget:
-            groups.append(render_table_html(cells, header_rows + current))
+            group_rows = header_rows + current
+            groups.append(TableRowGroup(html=render_table_html(cells, group_rows), rows=group_rows))
             current = []
 
         current.append(row)
 
     if current:
-        groups.append(render_table_html(cells, header_rows + current))
+        group_rows = header_rows + current
+        groups.append(TableRowGroup(html=render_table_html(cells, group_rows), rows=group_rows))
 
     return groups
+
+
+def table_cell_refs(table: TableItem, rows: list[int]) -> list[str]:
+    """
+    주어진 행에 걸친 셀의 참조(`#/tables/0/data/table_cells/3` 형식)를 셀 순서대로 만든다.
+
+    병합 셀은 행 범위가 하나라도 겹치면 넣는다. 셀 번호는 table_cells 목록의 위치다.
+
+    :param table: Docling 표.
+    :param rows: 행 번호 목록.
+    :return: 셀 참조 목록.
+    """
+
+    wanted = set(rows)
+    refs: list[str] = []
+
+    for index, table_cell in enumerate(table.data.table_cells):
+        covered = range(table_cell.start_row_offset_idx, table_cell.end_row_offset_idx)
+        if wanted.intersection(covered):
+            refs.append(f"{table.self_ref}/data/table_cells/{index}")
+
+    return refs
 
 
 def leading_header_rows(cells: list[TableCell], num_rows: int) -> list[int]:

@@ -263,6 +263,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
     }
 
     // 표 셀 글자를 행 순서로 모아 한 행을 "셀 · 셀" 한 줄로 만든다. 병합 셀은 시작 행에 한 번만 나온다.
+    // 결과는 {row, text} 목록이다(row는 표의 행 번호).
     function tableRowsText(table) {
         const rows = new Map();
         for (const cell of table?.data?.table_cells || []) {
@@ -276,8 +277,9 @@ export function mountViewer(root, {apiBase, call, explainError}) {
             }
             rows.get(row).push({column: cell.start_col_offset_idx ?? 0, text});
         }
-        return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, cells]) =>
-            cells.sort((a, b) => a.column - b.column).map(cell => cell.text).join(' · '));
+        return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([row, cells]) => ({
+            row, text: cells.sort((a, b) => a.column - b.column).map(cell => cell.text).join(' · '),
+        }));
     }
 
     // 인식된 표 글자를 행 순서 텍스트로 붙인다.
@@ -290,7 +292,8 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         block.append(caption);
         for (const line of lines) {
             const row = document.createElement('p');
-            row.textContent = line;
+            row.textContent = line.text;
+            row.dataset.tableRow = line.row;
             block.append(row);
         }
         container.append(block);
@@ -521,34 +524,117 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
     }
 
-    // 참조(또는 표 셀 참조의 표)가 고른 참조 집합에 들어 있는지 본다.
-    function referenceMatches(reference, references) {
-        return Boolean(reference) && (references.has(reference) || references.has(reference.split('/data/table_cells/')[0]));
+    // 표 셀 참조(`#/tables/0/data/table_cells/3`)를 표 참조와 셀 번호로 나눈다. 셀 참조가 아니면 null.
+    function splitCellRef(reference) {
+        const parts = (reference || '').split('/data/table_cells/');
+        return parts.length === 2 ? {table: parts[0], index: Number(parts[1])} : null;
+    }
+
+    // 표 셀 참조들이 걸친 행 번호를 표마다 모은다(병합 셀은 걸친 행 모두).
+    function citedTableRows(cellRefs) {
+        const tables = new Map((selectedPayload?.document?.tables || []).map(table => [table.self_ref, table]));
+        const rows = new Map();
+        for (const reference of cellRefs) {
+            const parts = splitCellRef(reference);
+            const cell = tables.get(parts.table)?.data?.table_cells?.[parts.index];
+            if (!cell) {
+                continue;
+            }
+            if (!rows.has(parts.table)) {
+                rows.set(parts.table, new Set());
+            }
+            for (let row = cell.start_row_offset_idx; row < cell.end_row_offset_idx; row += 1) {
+                rows.get(parts.table).add(row);
+            }
+        }
+        return rows;
+    }
+
+    // 지금 쪽에 있는 표의 인용한 셀 좌표를 원본 위 강조 영역으로 그린다. 표가 이 쪽에 없거나 인용한 셀 중
+    // 좌표가 없는 셀이 있으면 아무것도 그리지 않고 false를 돌려준다(호출자가 표 전체로 대신 강조한다).
+    function drawCitedCells(tableRef, cellRefs) {
+        const pageNo = Number(pageSelect.value);
+        const size = selectedPayload?.document?.pages?.[pageNo]?.size;
+        const table = (selectedPayload?.document?.tables || []).find(item => item.self_ref === tableRef);
+        const onPage = table?.prov?.length === 1 && table.prov[0].page_no === pageNo;
+        const cited = cellRefs.map(splitCellRef).filter(parts => parts.table === tableRef)
+            .map(parts => table?.data?.table_cells?.[parts.index]);
+        if (!size || !onPage || !cited.length || cited.some(cell => !cell?.bbox)) {
+            return false;
+        }
+        for (const cell of cited) {
+            const box = cell.bbox;
+            const top = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.t : box.t;
+            const bottom = box.coord_origin === 'BOTTOMLEFT' ? size.height - box.b : box.b;
+            const rectangle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rectangle.setAttribute('x', Math.min(box.l, box.r));
+            rectangle.setAttribute('y', Math.min(top, bottom));
+            rectangle.setAttribute('width', Math.abs(box.r - box.l));
+            rectangle.setAttribute('height', Math.max(1, Math.abs(bottom - top)));
+            rectangle.setAttribute('class', 'source-box cited-cell selected');
+            overlay.append(rectangle);
+        }
+        return true;
     }
 
     // 채팅 인용처럼 문서 참조 여러 개로 본문 블록·인식 항목·원본 영역을 함께 강조하고, 첫 블록과 첫 영역이
     // 보이게 각 패널만 스크롤한다. 원본 이미지가 아직 없으면 이미지가 뜬 뒤 한 번 영역으로 스크롤한다.
+    // 셀 참조가 있는 표(나뉜 표의 일부 행 인용)는 표 전체 대신 그 행 줄과 그 셀 영역만 강조한다.
+    // 그 셀에 맞는 원본 영역이 하나도 없으면(구조 보기 등) 표 영역 전체로 대신한다.
     // 이 쪽에 맞는 항목이 없으면 아무것도 강조하지 않는다.
     function focusReferences(references) {
-        const wanted = new Set(references);
+        const cellRefs = references.filter(reference => splitCellRef(reference));
+        const rowsByTable = citedTableRows(cellRefs);
+        const whole = new Set(references.filter(reference => !splitCellRef(reference) && !rowsByTable.has(reference)));
+        const cells = new Set(cellRefs);
+
         const blocks = [...readingContent.querySelectorAll('.reading-block')];
         for (const block of blocks) {
-            block.classList.toggle('selected', JSON.parse(block.dataset.refs).some(ref => wanted.has(ref)));
+            const blockRefs = JSON.parse(block.dataset.refs);
+            const partTable = blockRefs.find(ref => rowsByTable.has(ref));
+            block.classList.toggle('selected', blockRefs.some(ref => whole.has(ref)));
+            block.classList.toggle('selected-part', partTable !== undefined && !block.classList.contains('selected'));
+            for (const line of block.querySelectorAll('[data-table-row]')) {
+                line.classList.toggle('selected', partTable !== undefined && rowsByTable.get(partTable).has(Number(line.dataset.tableRow)));
+            }
         }
+
+        const cards = [...itemsPanel.querySelectorAll('.text-item')];
+        const cardRefs = card => [card.dataset.ownerRef, card.dataset.itemRef, ...JSON.parse(card.dataset.sourceRefs || '[]')].filter(Boolean);
         const indices = new Set();
-        for (const card of itemsPanel.querySelectorAll('.text-item')) {
-            const cardRefs = [card.dataset.ownerRef, card.dataset.itemRef, ...JSON.parse(card.dataset.sourceRefs || '[]')];
-            if (cardRefs.some(ref => referenceMatches(ref, wanted))) {
+        const matchedTables = new Set();
+        for (const card of cards) {
+            const refs = cardRefs(card);
+            const wholeMatch = refs.some(ref => whole.has(ref) || whole.has(splitCellRef(ref)?.table));
+            const cellMatch = refs.find(ref => cells.has(ref));
+            if (wholeMatch || cellMatch) {
                 indices.add(card.dataset.sourceIndex);
+            }
+            if (cellMatch) {
+                matchedTables.add(splitCellRef(cellMatch).table);
+            }
+        }
+        // 셀 단위 항목이 없는 보기(레이아웃 등)에서는 인용한 셀의 좌표로 영역을 따로 그린다.
+        // 셀 좌표가 없으면 인용한 표의 영역 전체를 대신 강조한다.
+        overlay.querySelectorAll('.cited-cell').forEach(element => element.remove());
+        for (const tableRef of rowsByTable.keys()) {
+            if (matchedTables.has(tableRef) || drawCitedCells(tableRef, cellRefs)) {
+                continue;
+            }
+            for (const card of cards) {
+                if (cardRefs(card).includes(tableRef)) {
+                    indices.add(card.dataset.sourceIndex);
+                }
             }
         }
         for (const element of root.querySelectorAll('[data-source-index]')) {
             element.classList.toggle('selected', indices.has(element.dataset.sourceIndex));
         }
 
-        const firstBlock = blocks.find(block => block.classList.contains('selected'));
-        if (firstBlock) {
-            scrollWithinPanel(readingContent, firstBlock);
+        // 강조한 블록·표 행 줄 가운데 문서 순서로 처음 나오는 것.
+        const firstShown = readingContent.querySelector('.reading-block.selected, [data-table-row].selected');
+        if (firstShown) {
+            scrollWithinPanel(readingContent, firstShown);
         }
         const scrollToBox = () => {
             const box = overlay.querySelector('.source-box.selected');
@@ -561,7 +647,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         } else {
             scrollToBox();
         }
-        return firstBlock !== undefined || indices.size > 0;
+        return firstShown !== null || indices.size > 0 || overlay.querySelector('.cited-cell') !== null;
     }
 
     // 실제 문서 참조로 보기만 바꾸고 연결된 셀 또는 여러 줄을 함께 강조한다.
