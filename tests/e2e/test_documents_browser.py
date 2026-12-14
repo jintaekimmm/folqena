@@ -866,6 +866,12 @@ async def test_reading_modes_preserve_columns_cells_and_independent_overlay() ->
         await expect(page.locator("#reading-content .reading-line")).to_have_count(5)
         await expect(page.locator("#reading-content .table-text")).to_have_count(1)
         await expect(page.locator("#diagnostics")).not_to_have_attribute("open", "")
+        # 기본 보기(선택된 텍스트 줄)에서 그림 블록을 누르면 그림 좌표로 영역을 그린다.
+        await expect(page.locator("#preview-mode")).to_have_value("selected")
+        await page.locator("#reading-content .reading-picture").click()
+        picture_box = page.locator("#source-overlay .picture-box")
+        await expect(picture_box).to_have_count(1)
+        assert await picture_box.evaluate("element => element.getBBox().width > 0")
         requests = []
         page.on("request", lambda request: requests.append(request.url))
         await page.locator("#preview-zoom").select_option("150")
