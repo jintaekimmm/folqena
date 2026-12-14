@@ -12,7 +12,7 @@ export interface Viewer {
     current(): {document: ViewerDocument | null; payload: unknown};
     showPage(pageNo: number): void;
     // 문서 참조들을 강조하고 첫 위치로 스크롤한다. 이 쪽에서 강조한 것이 있으면 true.
-    // answerText를 주면 인용한 표 칸 중 그 글의 숫자와 같은 값의 칸을 따로 진하게 표시한다.
+    // answerText를 주면 인용한 표 칸 중 그 글과 숫자가 같거나 칸 글자가 그 글에 그대로 있는 칸을 따로 표시한다.
     focusReferences(references: string[], answerText?: string): boolean;
 }
 

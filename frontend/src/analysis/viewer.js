@@ -16,6 +16,26 @@ const YEAR_PATTERN = /^(19|20)\d\d$/;
 // 숫자 하나: 콤마 묶음이나 소수점을 포함한다. 앞뒤가 숫자인 경우는 한 수로 읽는다.
 const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g;
 
+// 글자 비교에 쓰는 칸 글자의 최소 길이(공백 제외). "합계", "구분" 같은 짧은 머리글이 답변 문장에 섞여
+// 잘못 맞지 않도록 짧은 칸은 뺀다.
+const ANSWER_TEXT_MIN_LENGTH = 4;
+// 글자(한글·영문)가 하나도 없는 칸은 글자 비교에서 뺀다. 숫자 칸은 숫자 비교 규칙(자릿수·연도)만 따른다.
+const LETTER_PATTERN = /[A-Za-z가-힣]/;
+
+// 공백을 모두 지운 글. 띄어쓰기만 다른 칸 글자와 답변을 같은 것으로 본다.
+function withoutSpaces(text) {
+    return (text || '').replace(/\s+/g, '');
+}
+
+// 칸 글자 전체가 답변 안에 그대로 들어 있는지 본다. 글자가 있는 4자 이상 칸만 비교한다.
+function answerContainsCellText(answerCompact, cellText) {
+    const cellCompact = withoutSpaces(cellText);
+    if (cellCompact.length < ANSWER_TEXT_MIN_LENGTH || !LETTER_PATTERN.test(cellCompact)) {
+        return false;
+    }
+    return answerCompact.includes(cellCompact);
+}
+
 // 글에서 표 칸과 맞춰 볼 숫자를 뽑는다. 콤마를 지운 문자열로 돌려주며, 자릿수가 모자라거나 연도로 보이는
 // 수는 넣지 않는다. 예: "1,443,510원과 2023년" → {"1443510"}.
 export function answerNumbers(text) {
@@ -614,9 +634,12 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         overlay.append(rectangle);
     }
 
-    // 인용한 표 칸 가운데 답변의 숫자와 같은 값을 가진 칸을 찾는다. 나뉜 표처럼 셀 참조가 있으면 그 셀만,
-    // 표 참조만 있으면 표의 모든 칸을 본다. 결과는 {table, cell} 목록이다.
-    function answerValueCells(references, values) {
+    // 인용한 표 칸 가운데 답변과 같은 값을 가진 칸을 찾는다. 숫자가 같은 칸, 또는 칸 글자 전체가 답변에 그대로
+    // 들어 있는 칸이다. 나뉜 표처럼 셀 참조가 있으면 그 셀만, 표 참조만 있으면 표의 모든 칸을 본다.
+    // 결과는 {table, cell} 목록이다.
+    function answerValueCells(references, answerText) {
+        const values = answerNumbers(answerText);
+        const answerCompact = withoutSpaces(answerText);
         const tables = new Map((selectedPayload?.document?.tables || []).map(table => [table.self_ref, table]));
         const citedCells = new Map();
         for (const reference of references) {
@@ -637,7 +660,8 @@ export function mountViewer(root, {apiBase, call, explainError}) {
             const table = tables.get(tableRef);
             table.data.table_cells.forEach((cell, index) => {
                 const cited = indexes.size === 0 || indexes.has(index);
-                const sameValue = [...answerNumbers(cell.text)].some(value => values.has(value));
+                const sameValue = [...answerNumbers(cell.text)].some(value => values.has(value)) ||
+                    answerContainsCellText(answerCompact, cell.text);
                 if (cited && sameValue) {
                     found.push({table, cell});
                 }
@@ -648,10 +672,10 @@ export function mountViewer(root, {apiBase, call, explainError}) {
 
     // 답변 값과 같은 칸을 원본 위(.answer-cell)와 본문 표 행 줄(.answer-value)에 따로 진하게 표시하고 안내를
     // 보인다. 같은 값이 여러 칸에 있으면 모두 표시한다. 맞는 칸이 없으면 아무것도 바꾸지 않는다.
-    function markAnswerCells(references, values) {
+    function markAnswerCells(references, answerText) {
         readingContent.querySelectorAll('.answer-value').forEach(element => element.classList.remove('answer-value'));
         answerValueNote.hidden = true;
-        const found = values.size ? answerValueCells(references, values) : [];
+        const found = answerText ? answerValueCells(references, answerText) : [];
         if (!found.length) {
             return;
         }
@@ -754,7 +778,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         for (const element of root.querySelectorAll('[data-source-index]')) {
             element.classList.toggle('selected', indices.has(element.dataset.sourceIndex));
         }
-        markAnswerCells(references, answerNumbers(answerText));
+        markAnswerCells(references, answerText);
 
         // 강조한 블록·표 행 줄 가운데 문서 순서로 처음 나오는 것.
         const firstShown = readingContent.querySelector('[data-table-row].answer-value') ||
