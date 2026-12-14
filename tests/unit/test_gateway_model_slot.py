@@ -198,3 +198,40 @@ async def test_waiting_too_long_for_slot_is_rate_limited(monkeypatch: pytest.Mon
     transport.release.set()
     await first
     await gateway.close()
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_repeated_cancel_still_waits_for_gateway_response(streaming: bool) -> None:
+    """
+    취소가 여러 번 와도(연결이 끊긴 응답 task를 anyio가 계속 취소하며 답변 작업까지 전해지는 경우)
+    Gateway 응답(스트림이면 헤더)을 받을 때까지 요청을 끊지 않고 자리를 지키는지 확인한다.
+
+    :param streaming: True면 스트리밍 호출, False면 일반 호출.
+    :return: 없음.
+    """
+
+    transport = HeldResponses()
+    gateway = held_gateway(transport)
+
+    if streaming:
+        call = gateway.chat_stream([], 10, PROJECT_ID, REQUEST_ID, "local-chat", ignore_text)
+    else:
+        call = gateway.chat([], 10, PROJECT_ID, REQUEST_ID, "local-chat")
+    stopped = asyncio.ensure_future(call)
+    await transport.received.wait()
+
+    for _ in range(3):
+        stopped.cancel()
+        await asyncio.sleep(0.02)
+
+    assert not stopped.done()
+    assert gateway.model_slot.locked()
+
+    transport.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopped
+
+    assert not gateway.model_slot.locked()
+    if streaming:
+        assert transport.closed_streams == 1
+    await gateway.close()

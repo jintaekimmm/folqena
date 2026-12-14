@@ -3,6 +3,7 @@
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
 // 답변은 간단한 Markdown으로 그리고 본문의 [S1]을 누르면 그 출처를 연다. 답변마다 복사, 마지막 답변에는
 // 다시 묻기가 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
+// 멈춘 뒤에는 서버가 모델 호출을 정리했다고 알려 줄 때까지 보내기·다시 묻기를 막는다.
 import {type FormEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams} from 'react-router';
 
@@ -22,6 +23,20 @@ import {projectApi, useProject} from './ProjectLayout';
 
 const EXAMPLE_QUESTIONS = ['이 문서들의 핵심 내용을 요약해 줘', '주요 일정과 기한을 알려 줘', '예산이나 금액이 나오는 부분을 찾아 줘'];
 const CONVERSATION_PAGE = 30;
+// 멈춤 API를 다시 부르는 최대 횟수. 서버는 한 번에 최대 10초 기다리므로 약 200초(모델 호출 시간 제한 180초 이상)다.
+const STOP_ROUNDS = 20;
+
+// 멈춤 API를 불러 서버가 답변 작업을 취소·정리할 때까지 기다린다. 아직 정리 중(running)이면 다시 부른다.
+// 정해 둔 횟수 안에 끝나지 않으면 STOP_TIMEOUT 오류를 던진다.
+async function waitAnswerStopped(path: string): Promise<void> {
+    for (let round = 0; round < STOP_ROUNDS; round += 1) {
+        const result = await sendJson<{running: boolean}>('POST', path);
+        if (!result.running) {
+            return;
+        }
+    }
+    throw new ApiError('STOP_TIMEOUT', 0);
+}
 
 // 답변 모델 안내를 숨긴 기록의 저장 키. "다시 보지 않기"는 사용자별로 이 브라우저에 계속 남고(localStorage),
 // "닫기"는 이 탭을 닫을 때까지만 남는다(sessionStorage). 이유(꺼짐·모델 없음)가 바뀌면 다시 보인다.
@@ -290,6 +305,10 @@ export default function ChatPage() {
     const [pendingOrigin, setPendingOrigin] = useState<string | null>(null);
     // 받는 중인 답변 요청을 멈출 때 쓴다.
     const answerAbort = useRef<AbortController | null>(null);
+    // 받는 중인 답변을 저장할 대화(대화를 만들기 전이면 null). 멈춤 API 주소에 쓴다.
+    const answerTarget = useRef<string | null>(null);
+    // 멈춘 답변을 서버가 정리하는 중인지. 정리가 끝날 때까지 새 질문을 보내지 않는다.
+    const [stopping, setStopping] = useState(false);
     const [preview, setPreview] = useState('');
     const [error, setError] = useState('');
     const [opened, setOpened] = useState<SourceView | null>(null);
@@ -402,7 +421,7 @@ export default function ChatPage() {
     // 답을 받는 사이 다른 대화로 옮겼으면 그 화면에 답을 붙이지 않는다(답은 서버의 원래 대화에 저장된다).
     async function ask(text: string) {
         const trimmed = text.trim();
-        if (!trimmed || pending) {
+        if (!trimmed || pending || stopping) {
             return;
         }
         const origin = conversationId ?? null;
@@ -419,6 +438,7 @@ export default function ChatPage() {
                 const created = await sendJson<Conversation>('POST', base);
                 targetId = created.id;
             }
+            answerTarget.current = targetId;
             const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text), abort.signal);
             const stillViewingOrigin = viewedConversation.current === origin;
             if (stillViewingOrigin && origin !== null) {
@@ -435,7 +455,7 @@ export default function ChatPage() {
         } catch (failure) {
             if (abort.signal.aborted) {
                 // 멈춘 질문은 서버에 저장되지 않는다. 고쳐 보낼 수 있게 질문을 입력창에 되돌린다.
-                toast('info', '답변 받기를 멈췄습니다.');
+                // 멈춤 안내는 서버 정리가 끝난 뒤 stopAnswer가 띄운다.
                 void loadList();
             } else {
                 setError(explain(failure));
@@ -445,6 +465,7 @@ export default function ChatPage() {
             }
         } finally {
             answerAbort.current = null;
+            answerTarget.current = null;
             setPending(null);
             setPendingOrigin(null);
             setPreview('');
@@ -464,11 +485,25 @@ export default function ChatPage() {
         // 화면이 처음 열릴 때 한 번만 본다(이후 state·대화 변화에는 다시 보내지 않는다).
     }, []);
 
-    // 받는 중인 답변 요청을 끊는다. 서버는 연결 종료로 보고 답변 처리를 취소한다.
+    // 받는 중인 답변 요청을 끊고, 서버가 모델 호출 자리를 놓을 때까지 멈춤 API로 기다린다.
+    // 그동안 stopping으로 보내기·다시 묻기를 막는다(바로 다시 물으면 Gateway 호출 제한에 걸린다).
+    // 대화를 만들기 전에 멈췄으면 서버에 답변 작업이 없으므로 기다리지 않는다.
     // 멈추면 같은 자리에 보내기 버튼이 나타나므로, 이 클릭이 폼 제출로 이어지지 않게 기본 동작을 막는다.
-    function stopAnswer(event: MouseEvent<HTMLButtonElement>) {
+    async function stopAnswer(event: MouseEvent<HTMLButtonElement>) {
         event.preventDefault();
+        const target = answerTarget.current;
+        setStopping(true);
         answerAbort.current?.abort();
+        try {
+            if (target) {
+                await waitAnswerStopped(`${base}/${target}/messages/stop`);
+            }
+            toast('info', '답변 받기를 멈췄습니다.');
+        } catch {
+            toast('error', '서버가 답변을 다 멈췄는지 확인하지 못했습니다. 잠시 뒤 다시 질문하세요.');
+        } finally {
+            setStopping(false);
+        }
     }
 
     // 답변을 클립보드에 복사한다. 복사하지 못하면(권한 거부 등) 오류 안내를 띄운다.
@@ -649,7 +684,7 @@ export default function ChatPage() {
                                 message={message}
                                 onOpen={setOpened}
                                 onCopy={copyAnswer}
-                                onAskAgain={index === messages.length - 1 && pending === null && project.archived_at === null ? ask : undefined}
+                                onAskAgain={index === messages.length - 1 && pending === null && !stopping && project.archived_at === null ? ask : undefined}
                             />
                         ))}
                         {pending && pendingHere && (
@@ -663,6 +698,9 @@ export default function ChatPage() {
                 </div>
                 <form onSubmit={submit} className="mx-auto w-full max-w-[49rem] space-y-2 px-4 pb-5 sm:px-6">
                     <Notice kind="error">{error}</Notice>
+                    {stopping && (
+                        <p role="status" className="text-center text-[12.5px] text-slate-500">답변을 멈추는 중입니다. 정리가 끝나면 다시 질문할 수 있습니다.</p>
+                    )}
                     {pending !== null && !pendingHere && (
                         <p role="status" className="text-center text-[12.5px] text-slate-500">다른 대화에서 답변을 받는 중입니다. 끝나면 질문할 수 있습니다.</p>
                     )}
@@ -698,7 +736,7 @@ export default function ChatPage() {
                                 key="send"
                                 type="submit"
                                 aria-label="보내기"
-                                disabled={!question.trim() || pending !== null || project.archived_at !== null}
+                                disabled={!question.trim() || pending !== null || stopping || project.archived_at !== null}
                                 className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
                             >
                                 <SendIcon size={17} />

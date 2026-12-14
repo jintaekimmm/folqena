@@ -1,6 +1,7 @@
 """
-실제 API·PostgreSQL로 대화 생성·목록·삭제와 사용자별 격리, 답변 기능이 꺼진 인스턴스의 질문 거부를
-검사한다. 문서 테스트 스택은 답변 기능이 꺼져 있다(실제 답변은 LOCAL에서 확인한다).
+실제 API·PostgreSQL로 대화 생성·목록·삭제와 사용자별 격리, 답변 멈춤 API, 답변 기능이 꺼진
+인스턴스의 질문 거부를 검사한다. 문서 테스트 스택은 답변 기능이 꺼져 있다
+(실제 답변은 LOCAL에서 확인한다).
 """
 
 import os
@@ -48,8 +49,15 @@ async def test_conversations_are_private_to_their_owner() -> None:
         # 검색·답변 의존성이 먼저 거부한다(이 스택은 검색도 꺼져 있다).
         assert disabled.json()["detail"]["code"] in {"SEARCH_DISABLED", "ANSWERS_DISABLED"}
 
+        # 진행 중인 답변이 없으면 멈춤은 바로 끝났다고 답한다(viewer도 멈출 수 있다).
+        stopped = await api.post(f"{base}/{conversation_id}/messages/stop")
+        assert stopped.status_code == 200
+        assert stopped.json() == {"running": False}
+
         async with login(*other) as stranger:
             assert (await stranger.get(base)).json()["items"] == []
+            stop_hidden = await stranger.post(f"{base}/{conversation_id}/messages/stop")
+            assert stop_hidden.status_code == 404
             hidden = await stranger.get(f"{base}/{conversation_id}")
             assert hidden.status_code == 404
             assert (await stranger.delete(f"{base}/{conversation_id}")).status_code == 404
