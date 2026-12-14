@@ -120,6 +120,7 @@ class SeenChunk:
     heading_path: list[str]
     page_nos: list[int]
     body: str
+    source_refs: list[str]
 
 
 @dataclass
@@ -170,6 +171,7 @@ class Research:
         heading_path: list[str],
         page_nos: list[int],
         body: str,
+        source_refs: list[str],
     ) -> tuple[SeenChunk, bool]:
         """
         chunk에 출처 번호를 붙인다. 이미 본 chunk면 원래 것을 돌려준다.
@@ -179,6 +181,7 @@ class Research:
         :param heading_path: 제목 경로.
         :param page_nos: 페이지 번호.
         :param body: chunk 본문.
+        :param source_refs: chunk가 나온 문서 항목 참조.
         :return: (본 chunk, 새로 본 것인지).
         """
 
@@ -193,6 +196,7 @@ class Research:
             heading_path=heading_path,
             page_nos=page_nos,
             body=body,
+            source_refs=source_refs,
         )
         self.chunks.append(chunk)
 
@@ -264,6 +268,7 @@ async def search_chunks(
                 source["heading_path"],
                 source["page_nos"],
                 source["body"],
+                source["source_refs"],
             )
         )
 
@@ -303,6 +308,7 @@ async def read_neighbors(search: ApiSearchClient, research: Research, label: str
             item.get("heading_path", []),
             item.get("page_nos", []),
             item["body"],
+            item.get("source_refs", []),
         )
         for item in usable
     ]
@@ -520,6 +526,7 @@ def answer_sources(research: Research) -> list[AnswerSource]:
                 page_nos=chunk.page_nos,
                 body="\n\n".join(parts),
                 neighbor_indexes=neighbors,
+                source_refs=chunk.source_refs,
             )
         )
 

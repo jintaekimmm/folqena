@@ -7,14 +7,16 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from api.services.answers import AnswerSource, source_excerpt
 
 
 class AnswerSourceView(BaseModel):
     """
-    모델에 넘긴 출처 하나의 번호와 위치(문서·chunk·페이지·제목 경로)를 반환한다.
+    모델에 넘긴 출처 하나의 번호와 위치(문서·chunk·페이지·제목 경로·문서 항목 참조)를 반환한다.
+
+    source_refs가 없던 때 저장된 대화 인용은 빈 목록으로 읽는다.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -26,6 +28,8 @@ class AnswerSourceView(BaseModel):
     neighbor_chunk_indexes: list[int]
     heading_path: list[str]
     page_nos: list[int]
+    # 출처 chunk가 나온 문서 항목 참조(예: #/texts/3, #/tables/0). 분석 보기에서 강조에 쓴다.
+    source_refs: list[str] = Field(default_factory=list)
     # 답변 모델 없이 근거 문단만 보여 줄 때의 본문 발췌. 모델 답변의 인용에는 넣지 않는다.
     excerpt: str | None = None
 
@@ -48,5 +52,6 @@ def source_view(source: AnswerSource, with_excerpt: bool = False) -> AnswerSourc
         neighbor_chunk_indexes=source.neighbor_indexes,
         heading_path=source.heading_path,
         page_nos=source.page_nos,
+        source_refs=source.source_refs,
         excerpt=source_excerpt(source.body) if with_excerpt else None,
     )

@@ -122,6 +122,8 @@ export interface SourceView {
     neighbor_chunk_indexes: number[];
     heading_path: string[];
     page_nos: number[];
+    // 출처 chunk가 나온 문서 항목 참조. 이 기능 전에 저장된 인용에는 없다(빈 목록).
+    source_refs: string[];
     // 모델 없이 근거 문단만 보여 줄 때의 본문 발췌(모델 답변 인용에는 없음).
     excerpt?: string | null;
 }

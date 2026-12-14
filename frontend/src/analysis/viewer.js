@@ -521,6 +521,49 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
     }
 
+    // 참조(또는 표 셀 참조의 표)가 고른 참조 집합에 들어 있는지 본다.
+    function referenceMatches(reference, references) {
+        return Boolean(reference) && (references.has(reference) || references.has(reference.split('/data/table_cells/')[0]));
+    }
+
+    // 채팅 인용처럼 문서 참조 여러 개로 본문 블록·인식 항목·원본 영역을 함께 강조하고, 첫 블록과 첫 영역이
+    // 보이게 각 패널만 스크롤한다. 원본 이미지가 아직 없으면 이미지가 뜬 뒤 한 번 영역으로 스크롤한다.
+    // 이 쪽에 맞는 항목이 없으면 아무것도 강조하지 않는다.
+    function focusReferences(references) {
+        const wanted = new Set(references);
+        const blocks = [...readingContent.querySelectorAll('.reading-block')];
+        for (const block of blocks) {
+            block.classList.toggle('selected', JSON.parse(block.dataset.refs).some(ref => wanted.has(ref)));
+        }
+        const indices = new Set();
+        for (const card of itemsPanel.querySelectorAll('.text-item')) {
+            const cardRefs = [card.dataset.ownerRef, card.dataset.itemRef, ...JSON.parse(card.dataset.sourceRefs || '[]')];
+            if (cardRefs.some(ref => referenceMatches(ref, wanted))) {
+                indices.add(card.dataset.sourceIndex);
+            }
+        }
+        for (const element of root.querySelectorAll('[data-source-index]')) {
+            element.classList.toggle('selected', indices.has(element.dataset.sourceIndex));
+        }
+
+        const firstBlock = blocks.find(block => block.classList.contains('selected'));
+        if (firstBlock) {
+            scrollWithinPanel(readingContent, firstBlock);
+        }
+        const scrollToBox = () => {
+            const box = overlay.querySelector('.source-box.selected');
+            if (box) {
+                scrollWithinPanel(imageViewport, box);
+            }
+        };
+        if (imagePanel.hidden) {
+            raster.addEventListener('load', scrollToBox, {once: true});
+        } else {
+            scrollToBox();
+        }
+        return firstBlock !== undefined || indices.size > 0;
+    }
+
     // 실제 문서 참조로 보기만 바꾸고 연결된 셀 또는 여러 줄을 함께 강조한다.
     function showRelatedItems(reference, mode) {
         previewMode.value = mode;
@@ -866,7 +909,7 @@ export function mountViewer(root, {apiBase, call, explainError}) {
         }
     }
 
-    const handle = {showPreview, clearPreview, current, showPage, selectSource, appendReadingTable, preview, viewer, readingContent};
+    const handle = {showPreview, clearPreview, current, showPage, selectSource, focusReferences, appendReadingTable, preview, viewer, readingContent};
     // 브라우저 회귀 검사가 합성 결과로 보기 동작을 확인할 수 있게 루트 요소에 붙인다(비밀 값 없음).
     root.folqenaViewer = handle;
     return handle;

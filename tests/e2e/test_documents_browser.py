@@ -388,7 +388,8 @@ async def test_browser_mixed_ocr_and_docx_table() -> None:
 @pytest.mark.asyncio
 async def test_browser_preview_independent_scroll_and_zoom() -> None:
     """
-    실제 Chromium에서 긴 합성 항목 목록의 독립 스크롤·큰 이미지·확대와 모바일 폭을 검증한다.
+    실제 Chromium에서 긴 합성 항목 목록의 독립 스크롤·큰 이미지·확대와 모바일 폭,
+    문서 참조로 강조하기(채팅 인용)를 검증한다.
 
     레이아웃용 120항목은 브라우저에서 복제한 합성 데이터로 OCR 정확도 검사와 구분한다.
 
@@ -434,6 +435,25 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
         assert await page.locator("#extracted-items").evaluate("element => element.scrollTop") > 0
         assert await page.evaluate("window.scrollY") == window_y
         assert await page.locator(".image-pane").bounding_box() == image_box
+        # 채팅 인용의 문서 참조로 본문 블록·인식 항목을 강조하고 본문 패널만 그 블록으로 스크롤한다.
+        await page.locator("#reading-content").evaluate("element => { element.scrollTop = 0; }")
+        focused = await page.evaluate(
+            "document.querySelector('.analysis-viewer').folqenaViewer"
+            ".focusReferences(['#/texts/100'])"
+        )
+        assert focused is True
+        focused_block = page.locator("#reading-content .reading-block.selected")
+        await expect(focused_block).to_have_count(1)
+        await expect(focused_block).to_contain_text("합성 항목 101")
+        await expect(page.locator("#extracted-items .text-item.selected")).to_have_count(1)
+        assert await page.locator("#reading-content").evaluate("element => element.scrollTop") > 0
+        assert await page.evaluate("window.scrollY") == window_y
+        missing = await page.evaluate(
+            "document.querySelector('.analysis-viewer').folqenaViewer"
+            ".focusReferences(['#/texts/999'])"
+        )
+        assert missing is False
+        await expect(page.locator("#reading-content .reading-block.selected")).to_have_count(0)
         await page.locator("#preview-zoom").select_option("200")
         assert await page.locator("#image-viewport").evaluate(
             "element => element.scrollWidth > element.clientWidth"
