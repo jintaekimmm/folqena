@@ -648,7 +648,8 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
             answer,
         )
         await expect(answer_cells).to_have_count(2)
-        # 글자 칸은 칸 글자 전체(공백 무시)가 답변에 그대로 있을 때 맞는다. 4자 미만 칸("구분")은 뺀다.
+        # 글자 칸은 칸 글자 전체(공백 무시)가 답변에 그대로 있을 때 맞는다.
+        # 4자 미만 칸("구분")은 뺀다.
         await page.evaluate(
             """() => document.querySelector('.analysis-viewer').folqenaViewer
                 .focusReferences(['#/tables/0'], '모델은 그랜저하이브리드입니다. 구분 [S1]')"""

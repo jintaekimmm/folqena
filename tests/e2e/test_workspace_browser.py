@@ -509,7 +509,8 @@ async def test_browser_chat_shows_each_answer_status() -> None:
         await expect(answered).to_contain_text("plan.pptx")
         await expect(answered).to_contain_text("슬라이드 2")
         await expect(answered).to_contain_text("시트 1")
-        await expect(answered).to_contain_text("인용 2개 · 검색 결과 5개")
+        await expect(answered).to_contain_text("인용 2개")
+        await expect(answered).not_to_contain_text("검색 결과")
 
         await ask(page, GREETING_QUESTION)
         greeting = page.locator("div.space-y-6").filter(has_text=GREETING_QUESTION)
@@ -531,7 +532,7 @@ async def test_browser_chat_shows_each_answer_status() -> None:
         # 새로 고쳐도 저장된(고정 응답) 메시지 세 개가 같은 상태로 다시 보인다.
         await page.reload()
         await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
-        await expect(page.get_by_text("인용 2개 · 검색 결과 5개")).to_be_visible()
+        await expect(page.get_by_text("인용 2개", exact=True)).to_be_visible()
         assert not await page.page_errors()
         await browser.close()
 

@@ -163,10 +163,11 @@ function Question({text, pending = false}: {text: string; pending?: boolean}) {
 }
 
 
-// 답변 아래 요약 줄: 인용 수와 모델에 준 검색 결과 수, 근거 문단 수, 대화 응답, 또는 근거 부족.
+// 답변 아래 요약 줄: 인용 수, 근거 문단 수, 대화 응답, 또는 근거 부족.
+// 모델에 준 검색 결과 수는 인용과 헷갈려 보여 주지 않는다.
 function turnSummary(message: Message): string {
     if (message.status === 'answered') {
-        return `인용 ${message.citations.length}개 · 검색 결과 ${message.source_count}개`;
+        return `인용 ${message.citations.length}개`;
     }
     if (message.status === 'sources_only') {
         return `답변 모델 없음 · 관련 문단 ${message.citations.length}개`;
