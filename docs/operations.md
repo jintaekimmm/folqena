@@ -46,7 +46,36 @@ docker/compose LOCAL --profile tools run --rm manage create-admin --login admin2
 docker/doctor LOCAL
 ```
 
-서비스 상태, 디스크 사용률, 검색 모델 배포, DB 버전, 문서 작업 상태, HTTPS 응답을 OK·WARN·FAIL로 보여 준다. 아무것도 바꾸지 않으며, FAIL이 있으면 종료 코드 1이다.
+서비스 상태, 인증서 만료일, 디스크 사용률, 검색 모델 배포, DB 버전, 문서 작업 상태, HTTPS 응답을 OK·WARN·FAIL로 보여 준다. 아무것도 바꾸지 않으며, FAIL이 있으면 종료 코드 1이다.
+
+## 인증서 갱신
+
+setup이 만드는 인증서는 두 종류이고 유효 기간은 모두 1년이다.
+
+| 인증서 | 쓰는 곳 | 새로 만드는 시점 |
+| --- | --- | --- |
+| OpenSearch 인증서(`.runtime/local/opensearch`) | API·worker와 OpenSearch 사이의 내부 통신 | 만료 30일 전부터 |
+| 자체 서명 HTTPS 인증서(`.runtime/local/tls.crt`) | 브라우저 접속 | 만료 7일 전부터 |
+
+OpenSearch 인증서가 만료되면 API와 worker가 OpenSearch에 연결하지 못해 검색과 색인이 멈춘다. `docker/doctor LOCAL`이 만료 30일 전부터 경고한다.
+
+```sh
+docker/renew-certificates LOCAL
+```
+
+만료가 가까운 인증서만 새로 만들고, 그 인증서를 쓰는 서비스 중 실행 중인 것만 다시 시작한다. 아직 많이 남았으면 아무것도 하지 않으므로 cron에 매일 실행하도록 등록해 두면 자동으로 갱신된다. Docker를 쓸 수 있는 사용자의 `crontab -e`에 넣는다.
+
+```cron
+0 4 * * * /opt/folqena/docker/renew-certificates LOCAL >> /opt/folqena/.runtime/renew-certificates.log 2>&1
+```
+
+- `/opt/folqena`는 저장소 경로로 바꾼다. cron이 `docker` 명령을 찾지 못하면 crontab 첫 줄에 `PATH`를 적는다.
+- 갱신하는 날에는 검색과 채팅이 몇 분 끊기고, 그때 분석 중이던 문서는 중단될 수 있다.
+- `docker/setup LOCAL`도 같은 기준으로 갱신한다.
+- 바로 전 OpenSearch 인증서는 `.runtime/local/opensearch-previous`에 남는다.
+- OpenSearch 인증서의 키가 유출됐다면 `docker/renew-certificates LOCAL --force`로 만료일과 관계없이 바로 바꾼다.
+- 자체 서명 HTTPS 인증서가 바뀌면 컴퓨터의 신뢰 목록에도 새 인증서를 넣어야 한다.
+- 직접 준비한 인증서는 바꾸지 않는다.
 
 ## 문서 처리 병렬 실행
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # 선택한 환경(LOCAL·DEVELOPMENT·PRODUCTION)의 설치·실행 상태를 읽기만 하여 점검한다.
 #
-# 검사: env 파일, Docker 데몬, 공용 네트워크 folqena-net, 저장소 디스크 여유, 서비스별 컨테이너 상태와
+# 검사: env 파일, 인증서 만료일(HTTPS·OpenSearch), Docker 데몬, 공용 네트워크 folqena-net, 저장소 디스크 여유, 서비스별 컨테이너 상태와
 # healthcheck, DB schema revision, 활성 시스템 관리자 수, 문서·색인 작업 상태별 개수, HTTPS /health 응답.
 # 각 줄을 OK·WARN·FAIL로 출력하고 FAIL이 하나라도 있으면 종료 코드 1, 아니면 0으로 끝난다.
 # 서비스를 시작·중지하거나 DB·파일을 바꾸지 않는다. 비밀 값·문서 이름·본문은 출력하지 않는다.
@@ -87,6 +87,38 @@ if [ -n "$cert_file" ] && [ -f "$cert_file" ] && command -v openssl >/dev/null 2
   else
     report WARN "HTTPS certificate expires $cert_end (self-signed: run docker/setup LOCAL; your own: replace it and recreate the proxy)"
   fi
+fi
+
+# OpenSearch 내부 통신용 인증서가 30일 안에 만료되면 경고하고, 이미 만료됐으면 실패로 본다. 만료되면
+# API·worker가 OpenSearch에 연결하지 못한다. 문제가 있는 파일마다 한 줄씩 출력한다.
+if [ "$environment" = LOCAL ]; then
+  renew_hint="run docker/renew-certificates LOCAL"
+else
+  renew_hint="replace it and restart opensearch, api, worker"
+fi
+search_certificates=0
+search_certificate_problems=0
+node_directory=$(env_value OPENSEARCH_CERTS_DIR "")
+admin_directory=$(env_value OPENSEARCH_ADMIN_CERTS_DIR "")
+client_directory=$(env_value OPENSEARCH_CLIENT_CERTS_DIR "")
+for search_cert in "$node_directory/ca.pem" "$node_directory/node.pem" "$admin_directory/admin.pem" \
+  "$client_directory/client.pem"; do
+  [ -f "$search_cert" ] && command -v openssl >/dev/null 2>&1 || continue
+  search_certificates=$((search_certificates + 1))
+  cert_end=$(openssl x509 -in "$search_cert" -noout -enddate | cut -d= -f2)
+  if ! openssl x509 -in "$search_cert" -noout -checkend 0 >/dev/null; then
+    report FAIL "OpenSearch certificate $(basename "$search_cert") expired $cert_end ($renew_hint)"
+    search_certificate_problems=$((search_certificate_problems + 1))
+  elif ! openssl x509 -in "$search_cert" -noout -checkend 2592000 >/dev/null; then
+    report WARN "OpenSearch certificate $(basename "$search_cert") expires $cert_end ($renew_hint)"
+    search_certificate_problems=$((search_certificate_problems + 1))
+  fi
+done
+if [ "$search_certificates" -gt 0 ] && [ "$search_certificate_problems" -eq 0 ]; then
+  report OK "OpenSearch certificates valid until $cert_end"
+fi
+if [ "$environment" = LOCAL ] && [ -f .runtime/local/.search-certificates-reissued ]; then
+  report WARN "OpenSearch certificates were renewed but services have not been restarted ($renew_hint)"
 fi
 
 permissions=$(ls -l "$env_file" | cut -c1-10)

@@ -106,6 +106,8 @@ First administrator
 FOLQENA_HOSTS=192.168.0.20,kb.example.com docker/setup LOCAL
 ```
 
+setup이 만든 인증서는 1년 동안 유효합니다. `docker/renew-certificates LOCAL`을 cron에 등록하면 자동으로 갱신됩니다([인증서 갱신](docs/operations.md#인증서-갱신)).
+
 가지고 있는 인증서를 쓰려면:
 
 1. 인증서(중간 인증서까지 포함한 PEM)와 개인 키를 서버에 둡니다. 개인 키는 프록시 컨테이너 사용자(UID 101)가 읽을 수 있어야 합니다.

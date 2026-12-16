@@ -108,6 +108,8 @@ If you connect through other addresses, add them to the certificate. You do not 
 FOLQENA_HOSTS=192.168.0.20,kb.example.com docker/setup LOCAL
 ```
 
+Certificates created by setup are valid for one year. Schedule `docker/renew-certificates LOCAL` with cron to renew them automatically ([details, in Korean](docs/operations.md#인증서-갱신)).
+
 To use your own certificate:
 
 1. Put the certificate (PEM including intermediate certificates) and private key on the server. The proxy container user (UID 101) must be able to read the key.
