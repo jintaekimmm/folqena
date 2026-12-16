@@ -24,6 +24,18 @@ case "${BROWSER_TEST:-false}" in
     ;;
 esac
 
+case "${MCP_TEST:-false}" in
+  true)
+    set -- -f docker/compose.mcp.test.yaml "$@"
+    ;;
+  false)
+    ;;
+  *)
+    echo 'MCP_TEST must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
 case "${DOCUMENT_OCR_TEST:-false}" in
   true)
     set -- -f docker/compose.documents-ocr.test.yaml "$@"
