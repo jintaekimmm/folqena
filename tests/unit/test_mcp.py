@@ -3,6 +3,7 @@ MCP 서버(api.routes.mcp)의 JSON-RPC 처리·Origin 검사와 문서 읽기 �
 DB·OpenSearch·Garage 없이 검사한다. 인증·저장소·문서 조회는 테스트용 값으로 바꿔 끼운다.
 """
 
+import importlib.metadata
 import json
 from collections.abc import Iterator
 from typing import Any, cast
@@ -102,6 +103,10 @@ def test_initialize_negotiates_version_and_lists_read_only_tools(client: TestCli
     tools = rpc(client, "tools/list")["result"]["tools"]
 
     assert known["protocolVersion"] == "2025-06-18"
+    assert known["serverInfo"] == {
+        "name": "folqena",
+        "version": importlib.metadata.version("folqena"),
+    }
     assert unknown["protocolVersion"] == mcp.SUPPORTED_PROTOCOLS[0]
     assert known["capabilities"] == {"tools": {"listChanged": False}}
     assert [tool["name"] for tool in tools] == [
