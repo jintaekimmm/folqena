@@ -13,8 +13,24 @@
 const ANSWER_VALUE_MIN_DIGITS = 4;
 // 콤마 없는 네 자리 1900~2099는 연도로 보고 뺀다(표 머리글의 연도와 잘못 맞지 않도록).
 const YEAR_PATTERN = /^(19|20)\d\d$/;
-// 숫자 하나: 콤마 묶음이나 소수점을 포함한다. 앞뒤가 숫자인 경우는 한 수로 읽는다.
-const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g;
+// "2023.10"처럼 연도와 월로 보이는 수. 소수로 보고 끝의 0을 지우면 2023.1과 같아지므로 그대로 둔다.
+const YEAR_MONTH_PATTERN = /^(19|20)\d\d\.(0?[1-9]|1[0-2])$/;
+// 앞 갈래: 같은 구분 기호(. - /)로 셋 이상 이어진 날짜·전화번호는 쪼개지 않고 한 값으로 읽는다.
+// 뒤 갈래: 콤마 묶음이나 소수점을 포함한 숫자 하나.
+const NUMBER_PATTERN = /\d+([.\-/])\d+(?:\1\d+)+|\d[\d,]*(?:\.\d+)?/g;
+
+// 찾은 숫자 글자를 비교용 값으로 바꾼다. 날짜·전화번호는 구분 기호를 "-"로 맞추고("2023.12.31" → "2023-12-31"),
+// 숫자는 콤마와 소수점 끝의 0을 지운다("1,443,510.00" → "1443510").
+function comparableNumber(raw, separator) {
+    if (separator) {
+        return raw.replaceAll(separator, '-');
+    }
+    const value = raw.replaceAll(',', '');
+    if (YEAR_MONTH_PATTERN.test(value) || !value.includes('.')) {
+        return value;
+    }
+    return value.replace(/\.?0+$/, '');
+}
 
 // 글자 비교에 쓰는 칸 글자의 최소 길이(공백 제외). "합계", "구분" 같은 짧은 머리글이 답변 문장에 섞여
 // 잘못 맞지 않도록 짧은 칸은 뺀다.
@@ -36,17 +52,15 @@ function answerContainsCellText(answerCompact, cellText) {
     return answerCompact.includes(cellCompact);
 }
 
-// 글에서 표 칸과 맞춰 볼 숫자를 뽑는다. 콤마를 지운 문자열로 돌려주며, 자릿수가 모자라거나 연도로 보이는
-// 수는 넣지 않는다. 예: "1,443,510원과 2023년" → {"1443510"}.
+// 글에서 표 칸과 맞춰 볼 숫자를 뽑아 비교용 값으로 돌려준다. 자릿수가 모자라거나 연도로 보이는 수는 넣지 않는다.
+// 예: "1,443,510원, 2023년, 2023.12.31" → {"1443510", "2023-12-31"}.
 export function answerNumbers(text) {
     const values = new Set();
     for (const match of (text || '').matchAll(NUMBER_PATTERN)) {
         const raw = match[0].replace(/[,.]+$/, '');
-        const value = raw.replaceAll(',', '');
-        const digits = value.replace('.', '').length;
-        const looksLikeYear = !raw.includes(',') && YEAR_PATTERN.test(value);
-        if (digits >= ANSWER_VALUE_MIN_DIGITS && !looksLikeYear) {
-            values.add(value);
+        const digits = raw.replace(/\D/g, '').length;
+        if (digits >= ANSWER_VALUE_MIN_DIGITS && !YEAR_PATTERN.test(raw)) {
+            values.add(comparableNumber(raw, match[1]));
         }
     }
     return values;

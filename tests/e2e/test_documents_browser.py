@@ -656,6 +656,30 @@ async def test_browser_preview_independent_scroll_and_zoom() -> None:
         )
         await expect(answer_cells).to_have_count(1)
         await expect(answer_rows).to_have_text(["구분 · 그랜저 하이브리드"])
+        # 날짜·전화번호는 전체가 같을 때만 맞고, 금액은 소수점 끝의 0을 빼고 비교한다.
+        await page.evaluate(
+            """() => {
+                const v = document.querySelector('.analysis-viewer').folqenaViewer;
+                const payload = structuredClone(v.current().payload);
+                const texts = ['2023-12-31', '2023.12.01', '010-1234-5678', '1234',
+                    '1,443,510', '5,678', '2023.10', '2023.1', '98.5', '2023'];
+                payload.document.tables[0].data.table_cells.forEach((cell, index) => {
+                    cell.text = texts[index];
+                });
+                v.showPreview(v.current().document, payload);
+                v.focusReferences(['#/tables/0'],
+                    '2023.12.31 기준 1,443,510.00원, 문의 010-1234-5678, 2023.10 시행 [S1]');
+            }"""
+        )
+        await expect(answer_cells).to_have_count(4)
+        await expect(answer_rows).to_have_text(
+            [
+                "2023-12-31 · 2023.12.01",
+                "010-1234-5678 · 1234",
+                "1,443,510 · 5,678",
+                "2023.10 · 2023.1",
+            ]
+        )
         # 답변 글이 없으면(근거 문단만 보인 답변 등) 표시와 안내가 없다.
         await page.evaluate(
             """() => document.querySelector('.analysis-viewer').folqenaViewer
