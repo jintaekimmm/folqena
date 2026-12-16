@@ -16,7 +16,7 @@ export interface Viewer {
     focusReferences(references: string[], answerText?: string): boolean;
 }
 
-// 글에서 표 칸과 맞춰 볼 숫자(콤마를 지운 4자리 이상, 연도 제외)를 뽑는다.
+// 글에서 표 칸과 맞춰 볼 숫자(4자리 이상, 연도 제외)를 뽑는다. 콤마·소수점 끝 0은 지우고 날짜·전화번호는 통째로 읽는다.
 export function answerNumbers(text: string): Set<string>;
 
 export function mountViewer(

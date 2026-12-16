@@ -15,6 +15,7 @@ Model Context Protocol(MCP) 서버: 외부 AI 도구가 프로젝트 문서를 �
 질의·문서 본문은 로그에 남기지 않고 도구 이름·결과 상태만 남긴다.
 """
 
+import importlib.metadata
 import json
 import logging
 from typing import Annotated, Any, Literal
@@ -49,7 +50,8 @@ router = APIRouter(tags=["mcp"])
 logger = logging.getLogger("folqena.api.mcp")
 
 SERVER_NAME = "folqena"
-SERVER_VERSION = "0.4.0"
+# 설치된 패키지의 버전(pyproject.toml의 version). 릴리스 때 여기서 따로 고치지 않는다.
+SERVER_VERSION = importlib.metadata.version("folqena")
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 INSTRUCTIONS = (
     "Folqena 프로젝트 문서를 검색하고 읽는 읽기 전용 도구입니다. "
