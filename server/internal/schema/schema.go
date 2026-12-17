@@ -21,6 +21,8 @@ const (
 	lockID       = 724019183
 	lockTimeout  = "30s"
 	versionTable = "goose_db_version"
+	// lastAlembicRevision은 마지막 Alembic revision이다. v0.4까지의 릴리스에는 없는 revision이다.
+	lastAlembicRevision = "0004_result_view_version"
 )
 
 // alembicVersions는 v0.4까지 쓰던 Alembic revision과 같은 구조인 goose 버전이다.
@@ -28,7 +30,7 @@ var alembicVersions = map[string]int64{
 	"0001_initial":                 1,
 	"0002_parse_timeout_per_page":  2,
 	"0003_document_parse_progress": 3,
-	"0004_result_view_version":     4,
+	lastAlembicRevision:            4,
 }
 
 // ErrNewerDatabase는 DB 구조가 이 실행 파일이 아는 것보다 새 버전인 경우다. 아무것도 바꾸지 않는다.
@@ -73,6 +75,9 @@ func Migrate(ctx context.Context, settings config.Database) (int64, error) {
 	if _, err := provider.Up(ctx); err != nil {
 		return current, fmt.Errorf("apply migrations: %w", err)
 	}
+	if err := blockOlderReleases(ctx, db); err != nil {
+		return latest, err
+	}
 
 	return latest, nil
 }
@@ -91,8 +96,7 @@ func lock(ctx context.Context, connection *sql.Conn) error {
 
 // adoptAlembic은 Alembic으로 만든 DB를 처음 열 때 이미 적용한 구조만큼 goose 버전을 기록한다.
 //
-// goose 기록이 이미 있거나 빈 DB면 아무것도 하지 않는다. alembic_version 표는 그대로 둔다. 이전 버전의
-// migration 명령이 이 DB를 열었을 때 모르는 revision이라고 거부하게 하기 위해서다.
+// goose 기록이 이미 있거나 빈 DB면 아무것도 하지 않는다.
 func adoptAlembic(ctx context.Context, db *sql.DB) error {
 	var hasGoose, hasAlembic bool
 	err := db.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL, to_regclass('alembic_version') IS NOT NULL",
@@ -114,6 +118,24 @@ func adoptAlembic(ctx context.Context, db *sql.DB) error {
 	}
 
 	return recordVersions(ctx, db, applied)
+}
+
+// blockOlderReleases는 Alembic으로 만들었던 DB의 revision을 v0.4까지의 릴리스가 모르는 값으로 바꾼다.
+// 그대로 두면 이전 버전으로 되돌렸을 때 그 migration 명령이 이미 바뀐 DB를 자기 버전으로 알고 통과시킨다.
+// 모든 변경을 적용한 뒤에 실행하므로, 중간에 실패한 DB는 이전 버전으로 계속 쓸 수 있다.
+func blockOlderReleases(ctx context.Context, db *sql.DB) error {
+	var hasAlembic bool
+	if err := db.QueryRowContext(ctx, "SELECT to_regclass('alembic_version') IS NOT NULL").Scan(&hasAlembic); err != nil {
+		return fmt.Errorf("read schema state: %w", err)
+	}
+	if !hasAlembic {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE alembic_version SET version_num = $1", lastAlembicRevision); err != nil {
+		return fmt.Errorf("update Alembic revision: %w", err)
+	}
+
+	return nil
 }
 
 // recordVersions는 goose 기록 표를 만들고 0부터 applied까지 적용한 것으로 남긴다. 모두 남기거나 하나도 남기지 않는다.
