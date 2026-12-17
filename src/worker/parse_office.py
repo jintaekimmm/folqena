@@ -1,6 +1,6 @@
 """
-파서 자식 프로세스에서 PPTX·XLSX를 Docling 문서로 변환하고, 파서가 읽지 않거나 믿기 어려운 부분을
-품질 검토 사유로 남긴다.
+파서 자식 프로세스에서 DOCX·PPTX·XLSX를 Docling 문서로 변환하고,
+파서가 읽지 않거나 믿기 어려운 부분을 품질 검토 사유로 남긴다.
 
 PPTX는 슬라이드마다 페이지(page_no = 슬라이드 번호)이고, XLSX는 시트마다 페이지(page_no = 시트
 순서)다.
@@ -18,7 +18,6 @@ PPTX·XLSX 공통으로 이미지·포함 개체는 읽지 않으므로, 있으�
 검토 사유가 하나라도 있으면 품질 상태는 needs_review다.
 """
 
-import importlib.metadata
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import zip_longest
@@ -33,8 +32,14 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.formula import ArrayFormula
 from pptx import Presentation
 
-from domain.common.ooxml import PPTX, XLSX, InvalidDocument, OoxmlFeatures, validate_ooxml
+from domain.common.ooxml import DOCX, PPTX, XLSX, InvalidDocument, validate_docx, validate_ooxml
 from domain.common.system_settings import PPTX_MAX_SLIDES
+from worker.converted_document import (
+    ConvertedDocument,
+    feature_issues,
+    parser_info,
+    quality_of,
+)
 
 MAX_XLSX_SHEETS = 64
 MAX_XLSX_CELLS = 200_000
@@ -53,18 +58,6 @@ class SheetFormulas:
     value_cells: int
     formula_cells: int
     missing_cached: list[tuple[int, int]]
-
-
-@dataclass
-class OfficeResult:
-    """
-    변환한 Docling 문서와 결과 JSON에 넣을 파서 정보·품질·형식별 요약이다.
-    """
-
-    document: DoclingDocument
-    parser: dict[str, str]
-    quality: dict[str, Any]
-    summary: dict[str, Any]
 
 
 def is_formula(value: object) -> bool:
@@ -215,27 +208,6 @@ def formula_issues(document: DoclingDocument, sheets: list[SheetFormulas]) -> li
     return issues
 
 
-def feature_issues(features: OoxmlFeatures, code: str) -> list[dict[str, Any]]:
-    """
-    파서가 읽지 않는 이미지·포함 개체·외부 연결을 문서 단위 검토 사유로 만든다.
-
-    :param features: 검증에서 센 개수.
-    :param code: 형식 코드(DOCX·PPTX·XLSX).
-    :return: 개수가 있는 항목만 담은 사유 목록.
-    """
-
-    counts = {
-        f"{code}_IMAGES_NOT_READ": features.media_parts,
-        f"{code}_EMBEDDED_OBJECTS_NOT_READ": features.embedded_objects,
-        f"{code}_EXTERNAL_LINKS_NOT_REFRESHED": features.external_links,
-    }
-    return [
-        {"id": issue_code.lower(), "category": "document", "code": issue_code, "count": count}
-        for issue_code, count in counts.items()
-        if count
-    ]
-
-
 def convert_with_docling(input_path: Path, input_format: InputFormat) -> DoclingDocument:
     """
     지정한 형식만 허용한 Docling 변환기로 파일을 변환한다.
@@ -259,35 +231,32 @@ def convert_with_docling(input_path: Path, input_format: InputFormat) -> Docling
     return result.document
 
 
-def quality_of(issues: list[dict[str, Any]]) -> dict[str, Any]:
+def parse_docx(input_path: Path, content: bytes) -> ConvertedDocument:
     """
-    검토 사유로 품질 정보를 만든다.
+    DOCX를 검증·변환하고 읽지 않은 부분을 기록한다.
 
-    :param issues: 검토 사유.
-    :return: 사유가 있으면 needs_review, 없으면 passed인 품질 정보.
-    """
+    포함 개체는 읽지 않고 외부 연결은 갱신하지 않는다.
 
-    return {
-        "status": "needs_review" if issues else "passed",
-        "issues": issues,
-        "low_confidence_lines": 0,
-        "pages": [],
-    }
-
-
-def parser_info() -> dict[str, str]:
-    """
-    결과에 기록할 파서 이름·버전을 만든다.
-
-    :return: docling-slim 이름·버전.
+    :param input_path: 원본 경로.
+    :param content: 원본 bytes.
+    :return: 변환 결과.
+    :raises InvalidDocument: 구조·상한·금지 기능 검사에 실패한 경우.
+    :raises ValueError: 부분 변환(OFFICE_PARTIAL_RESULT)·변환 실패(DOCUMENT_CONVERSION_FAILED).
     """
 
-    return {"name": "docling-slim", "version": importlib.metadata.version("docling-slim")}
+    features = validate_docx(content)
+
+    return ConvertedDocument(
+        code=DOCX.code,
+        document=convert_with_docling(input_path, InputFormat.DOCX),
+        parser=parser_info(),
+        quality=quality_of(feature_issues(features, DOCX.code)),
+    )
 
 
 def parse_pptx(
     input_path: Path, content: bytes, max_slides: int = PPTX_MAX_SLIDES.default
-) -> OfficeResult:
+) -> ConvertedDocument:
     """
     PPTX를 검증·변환하고 슬라이드 수·읽지 않은 부분을 기록한다.
 
@@ -308,7 +277,8 @@ def parse_pptx(
     document = convert_with_docling(input_path, InputFormat.PPTX)
     issues = feature_issues(features, PPTX.code)
 
-    return OfficeResult(
+    return ConvertedDocument(
+        code=PPTX.code,
         document=document,
         parser=parser_info(),
         quality=quality_of(issues),
@@ -316,7 +286,7 @@ def parse_pptx(
     )
 
 
-def parse_xlsx(input_path: Path, content: bytes) -> OfficeResult:
+def parse_xlsx(input_path: Path, content: bytes) -> ConvertedDocument:
     """
     XLSX를 검증·변환하고 시트별 수식·캐시 누락과 읽지 않은 부분을 기록한다.
 
@@ -347,18 +317,22 @@ def parse_xlsx(input_path: Path, content: bytes) -> OfficeResult:
         ],
     }
 
-    return OfficeResult(
-        document=document, parser=parser_info(), quality=quality_of(issues), summary=summary
+    return ConvertedDocument(
+        code=XLSX.code,
+        document=document,
+        parser=parser_info(),
+        quality=quality_of(issues),
+        summary=summary,
     )
 
 
 def parse_office(
     input_path: Path, content: bytes, max_slides: int = PPTX_MAX_SLIDES.default
-) -> OfficeResult:
+) -> ConvertedDocument:
     """
-    확장자에 따라 PPTX 또는 XLSX 변환을 고른다.
+    확장자에 따라 DOCX·PPTX·XLSX 변환을 고른다.
 
-    :param input_path: 원본 경로(.pptx 또는 .xlsx).
+    :param input_path: 원본 경로.
     :param content: 원본 bytes.
     :param max_slides: PPTX 최대 슬라이드 수.
     :return: 변환 결과.
@@ -367,6 +341,9 @@ def parse_office(
     """
 
     extension = input_path.suffix.lower()
+    if extension == ".docx":
+        return parse_docx(input_path, content)
+
     if extension == ".pptx":
         return parse_pptx(input_path, content, max_slides)
 

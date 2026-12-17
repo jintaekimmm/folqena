@@ -113,6 +113,12 @@ export interface UploadAccepted extends DocumentStatus {
     same_file_document_ids: string[];
 }
 
+// 압축파일에서 등록한 문서와 등록하지 않은 파일(이유는 고정 오류 코드).
+export interface ArchiveAccepted {
+    documents: UploadAccepted[];
+    skipped: {filename: string; error_code: string}[];
+}
+
 export interface SourceView {
     source_id: string;
     document_id: string;

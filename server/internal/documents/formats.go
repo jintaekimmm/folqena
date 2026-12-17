@@ -9,8 +9,10 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding/ianaindex"
+	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
@@ -22,7 +24,11 @@ const (
 	maxCompressionRatio = 300
 	maxExpandedBytes    = 64 << 20
 	unsupportedType     = "UNSUPPORTED_FILE_TYPE"
+	unsupportedEncoding = "TEXT_ENCODING_NOT_SUPPORTED"
 )
+
+// textExtensions는 정해진 시작 bytes가 없는 글자 파일이다.
+var textExtensions = []string{".txt", ".md", ".markdown", ".csv", ".html", ".htm"}
 
 // signatures는 Office가 아닌 형식의 파일 시작 bytes다.
 var signatures = map[string]string{
@@ -88,9 +94,36 @@ func checkFormat(filename string, content []byte) error {
 		return format.check(content)
 	}
 
+	if slices.Contains(textExtensions, extension) {
+		return checkText(content)
+	}
+
 	signature, supported := signatures[extension]
 	if !supported || !bytes.HasPrefix(content, []byte(signature)) {
 		return invalidFile{unsupportedType}
+	}
+
+	return nil
+}
+
+// checkText는 worker가 읽을 수 있는 인코딩(UTF-8, BOM이 있는 UTF-16, CP949)의 글자 파일인지 확인한다.
+// UTF-16 내용이 올바른지는 worker가 확인한다.
+func checkText(content []byte) error {
+	isUTF16 := bytes.HasPrefix(content, []byte("\xff\xfe")) || bytes.HasPrefix(content, []byte("\xfe\xff"))
+	if isUTF16 {
+		return nil
+	}
+	if bytes.IndexByte(content, 0) >= 0 {
+		return invalidFile{unsupportedType}
+	}
+	if utf8.Valid(content) {
+		return nil
+	}
+
+	// 변환기는 CP949로 읽을 수 없는 bytes를 오류 없이 대체 문자로 바꾼다.
+	decoded, err := korean.EUCKR.NewDecoder().Bytes(content)
+	if err != nil || bytes.ContainsRune(decoded, utf8.RuneError) {
+		return invalidFile{unsupportedEncoding}
 	}
 
 	return nil

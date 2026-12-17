@@ -123,3 +123,30 @@ func TestCheckFormatRejectsInvalidFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckFormatAcceptsReadableText는 worker가 읽을 수 있는 인코딩의 글자 파일만 받는지 확인한다.
+func TestCheckFormatAcceptsReadableText(t *testing.T) {
+	cp949 := "\xc8\xde\xb0\xa1" // "휴가"
+	for _, test := range []struct {
+		filename string
+		content  string
+		code     string
+	}{
+		{"a.txt", "휴가 규정", ""},
+		{"a.MD", "# 제목", ""},
+		{"a.csv", cp949, ""},
+		{"a.html", utf16Text("<p>휴가</p>"), ""},
+		{"a.txt", "a\x00b", unsupportedType},
+		{"a.txt", "\xff\xff\x80\x80", unsupportedEncoding},
+		{"a.log", "text", unsupportedType},
+	} {
+		err := checkFormat(test.filename, []byte(test.content))
+		code := ""
+		if err != nil {
+			code = err.Error()
+		}
+		if code != test.code {
+			t.Errorf("%s %q: got %q, want %q", test.filename, test.content, code, test.code)
+		}
+	}
+}

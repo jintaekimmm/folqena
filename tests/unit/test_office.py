@@ -182,6 +182,7 @@ def test_xlsx_keeps_zero_empty_and_flags_formula_without_cached_value(tmp_path: 
     assert issue["cells"] == ["B5"] and issue["sheet"] == "예산" and issue["page_no"] == 1
     assert issue["ref"] == budget.self_ref and issue["category"] == "content"
     assert result.quality["status"] == "needs_review"
+    assert result.summary is not None
     assert result.summary["sheets"][0] == {
         "name": "예산",
         "page_no": 1,

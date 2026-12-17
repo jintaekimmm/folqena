@@ -6,18 +6,20 @@
 import {type DragEvent, useCallback, useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router';
 
-import {explain, getJson, request, sendJson} from '../api';
+import {explain, explainCode, getJson, request, sendJson} from '../api';
 import {ConfirmDialog} from '../components/overlay';
 import {useToast} from '../components/toast';
 import {CloseIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
 import {Button, Card, EmptyState, Loading, Notice, Pagination, StatusBadge, Td, Th, compactSelectClass, formatBytes, formatTime, linkButtonClass, useDebounced} from '../components/ui';
-import type {DocumentPage, DocumentStatus, UploadAccepted} from '../types';
+import type {ArchiveAccepted, DocumentPage, DocumentStatus, UploadAccepted} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
 
 // 서버 값을 받기 전 기본값(시스템 설정의 업로드 최대 크기 기본 5MB). 목록을 읽으면 서버 값으로 바뀐다.
 const DEFAULT_UPLOAD_BYTES = 5 * 1024 * 1024;
 // 서버 값을 받기 전 기본값(시스템 설정의 PDF 최대 쪽수 기본 50쪽).
 const DEFAULT_PDF_PAGES = 50;
+// 고를 수 있는 파일 확장자. 실제 형식은 서버가 내용으로 확인한다.
+const ACCEPTED_EXTENSIONS = '.pdf,.png,.jpg,.jpeg,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.html,.htm,.zip';
 // 한 번에 고를 수 있는 파일 수. 업로드는 화면에서 한 파일씩 차례로 보낸다(서버 API는 요청마다 한 파일).
 const MAX_FILES_PER_UPLOAD = 20;
 // 처리 중 문서가 있으면 처음 2분은 2초마다, 그 뒤로는 10초마다 다시 읽는다.
@@ -261,14 +263,16 @@ export default function FilesPage() {
         setDragging(true);
     }
 
-    // 파일 한 개를 올린다. 크기가 넘으면 보내지 않는다.
-    // 성공하면 같은 내용 파일 수를 돌려주고, 실패하면 안내 문구를 담은 오류를 던진다.
-    async function sendFile(item: QueuedFile): Promise<number> {
+    // 파일 한 개를 올린다. 크기가 넘으면 보내지 않는다. ZIP은 서버가 풀어 안의 파일마다 문서로 등록한다.
+    // 성공하면 등록한 문서 수·같은 내용 파일 수와 ZIP 안에서 건너뛴 파일을 돌려주고, 실패하면 오류를 던진다.
+    async function sendFile(item: QueuedFile): Promise<UploadSummary> {
         if (item.file.size > maxUploadBytes) {
             throw new UploadRejected(`파일 크기는 ${formatMegabytes(maxUploadBytes)} 이하여야 합니다. (UPLOAD_SIZE_LIMIT)`);
         }
 
-        const response = await request(`${base}/documents?filename=${encodeURIComponent(item.file.name)}`, {
+        const isArchive = extensionOf(item.file.name) === 'zip';
+        const path = isArchive ? 'documents/archive' : `documents?filename=${encodeURIComponent(item.file.name)}`;
+        const response = await request(`${base}/${path}`, {
             method: 'POST',
             body: item.file,
             headers: {
@@ -276,9 +280,15 @@ export default function FilesPage() {
                 'Content-Type': 'application/octet-stream',
             },
         });
-        const accepted = (await response.json()) as UploadAccepted;
+        const accepted: ArchiveAccepted = isArchive
+            ? ((await response.json()) as ArchiveAccepted)
+            : {documents: [(await response.json()) as UploadAccepted], skipped: []};
 
-        return accepted.same_file_document_ids.length;
+        return {
+            uploaded: accepted.documents.length,
+            duplicates: accepted.documents.filter((document) => document.same_file_document_ids.length > 0).length,
+            failures: accepted.skipped.map((file) => ({filename: file.filename, message: explainCode(file.error_code)})),
+        };
     }
 
     // 목록의 파일을 차례로 올린다. 올린 파일은 목록에서 빼고, 실패한 파일은 이유와 함께 남겨 다시 올릴 수 있다.
@@ -296,11 +306,10 @@ export default function FilesPage() {
         for (const item of pendingFiles) {
             updateQueued(item.key, 'uploading', null);
             try {
-                const sameFiles = await sendFile(item);
-                summary.uploaded += 1;
-                if (sameFiles > 0) {
-                    summary.duplicates += 1;
-                }
+                const sent = await sendFile(item);
+                summary.uploaded += sent.uploaded;
+                summary.duplicates += sent.duplicates;
+                summary.failures.push(...sent.failures);
                 removeQueued(item.key);
             } catch (failure) {
                 const message = uploadFailureMessage(failure);
@@ -320,7 +329,7 @@ export default function FilesPage() {
     }
 
     // 업로드 결과를 알린다: 모두 성공이면 알림, 같은 내용 파일·실패가 있으면 화면 안내로 남긴다.
-    // 실패한 파일은 이름과 이유를 안내에 함께 적는다(목록에도 남는다).
+    // 실패한 파일은 이름과 이유를 안내에 함께 적는다(목록에도 남는다). ZIP 안에서 건너뛴 파일은 안내에만 적는다.
     function reportUpload(summary: UploadSummary) {
         const parts: string[] = [];
         if (summary.uploaded > 0) {
@@ -467,7 +476,7 @@ export default function FilesPage() {
                 </div>
             )}
             {canUpload && (
-                <Card title="파일 업로드" description={`DOCX·PPTX·XLSX·PDF·PNG·JPEG, 최대 ${formatMegabytes(maxUploadBytes)}(PDF는 ${maxPdfPages}쪽). 스캔 문서는 글자 인식(OCR)으로 읽습니다. Word·PowerPoint·Excel 안의 그림 글자도 OCR로 읽습니다.`}>
+                <Card title="파일 업로드" description={`PDF·이미지·Word·PowerPoint·Excel·TXT·Markdown·CSV·HTML, 최대 ${formatMegabytes(maxUploadBytes)}(PDF는 ${maxPdfPages}쪽). ZIP은 풀어서 안의 파일을 하나씩 등록합니다. 스캔 문서와 문서 안 그림의 글자는 글자 인식(OCR)으로 읽습니다.`}>
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
                         <label
                             htmlFor="document-file"
@@ -488,7 +497,7 @@ export default function FilesPage() {
                                 id="document-file"
                                 type="file"
                                 multiple
-                                accept=".docx,.pptx,.xlsx,.pdf,.png,.jpg,.jpeg"
+                                accept={ACCEPTED_EXTENSIONS}
                                 aria-label="올릴 원본 파일"
                                 className="sr-only"
                                 onChange={(event) => addFiles(event.target.files)}

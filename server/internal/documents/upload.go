@@ -38,23 +38,40 @@ type Upload struct {
 //
 // 문서 행을 먼저 만들고 원본을 저장하므로, 중간에 실패하면 uploading 상태로 남아 worker가 복구한다.
 func (s *Service) Save(ctx context.Context, upload Upload) (sqlcgen.Document, []uuid.UUID, error) {
-	select {
-	case s.uploads <- struct{}{}:
-		defer func() { <-s.uploads }()
-	case <-ctx.Done():
-		return sqlcgen.Document{}, nil, errUploadInterrupted
-	}
-
-	content, err := s.readUpload(ctx, upload.Content)
+	release, err := s.waitForUpload(ctx)
 	if err != nil {
 		return sqlcgen.Document{}, nil, err
 	}
-	if err := checkFile(upload.Filename, content); err != nil {
+	defer release()
+
+	limit, err := s.maxUploadBytes(ctx)
+	if err != nil {
+		return sqlcgen.Document{}, nil, err
+	}
+	content, err := readUpload(upload.Content, limit)
+	if err != nil {
 		return sqlcgen.Document{}, nil, err
 	}
 
 	// 파일을 다 받았으면 사용자가 창을 닫아도 저장과 작업 등록을 끝낸다. 저장소와 DB에는 각각 제한 시간이 있다.
-	ctx = context.WithoutCancel(ctx)
+	return s.saveContent(context.WithoutCancel(ctx), upload, content)
+}
+
+// waitForUpload는 동시 업로드 자리가 날 때까지 기다린다. 성공하면 자리를 돌려주는 함수를 반환한다.
+func (s *Service) waitForUpload(ctx context.Context) (release func(), err error) {
+	select {
+	case s.uploads <- struct{}{}:
+		return func() { <-s.uploads }, nil
+	case <-ctx.Done():
+		return nil, errUploadInterrupted
+	}
+}
+
+// saveContent는 다 받은 파일을 검사해 저장하고 분석 작업을 대기시킨다.
+func (s *Service) saveContent(ctx context.Context, upload Upload, content []byte) (sqlcgen.Document, []uuid.UUID, error) {
+	if err := checkFile(upload.Filename, content); err != nil {
+		return sqlcgen.Document{}, nil, err
+	}
 
 	digest := sha256.Sum256(content)
 	checksum := hex.EncodeToString(digest[:])
@@ -77,14 +94,18 @@ func (s *Service) Save(ctx context.Context, upload Upload) (sqlcgen.Document, []
 	return document, sameFile, err
 }
 
-// readUpload는 시스템 설정의 최대 크기까지만 본문을 읽는다. 비었거나 더 크면 거부한다.
-func (s *Service) readUpload(ctx context.Context, body io.Reader) ([]byte, error) {
+// maxUploadBytes는 시스템 설정의 업로드 최대 크기를 읽는다.
+func (s *Service) maxUploadBytes(ctx context.Context) (int64, error) {
 	settings, _, err := systemsettings.NewService(s.store).Current(ctx)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 
-	limit := int64(settings.Documents.MaxUploadBytes)
+	return int64(settings.Documents.MaxUploadBytes), nil
+}
+
+// readUpload는 본문을 limit bytes까지만 읽는다. 비었거나 더 크면 거부한다.
+func readUpload(body io.Reader, limit int64) ([]byte, error) {
 	content, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
 		return nil, errUploadInterrupted

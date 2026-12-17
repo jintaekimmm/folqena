@@ -47,6 +47,18 @@ type uploadView struct {
 	SameFileDocumentIDs []uuid.UUID `json:"same_file_document_ids"`
 }
 
+// skippedFileView는 압축파일에서 등록하지 않은 파일과 그 이유의 고정 코드다.
+type skippedFileView struct {
+	Filename  string `json:"filename"`
+	ErrorCode string `json:"error_code"`
+}
+
+// archiveView는 압축파일에서 등록한 문서와 건너뛴 파일이다.
+type archiveView struct {
+	Documents []uploadView      `json:"documents"`
+	Skipped   []skippedFileView `json:"skipped"`
+}
+
 // stateCounts는 화면의 상태 묶음별 문서 수다.
 type stateCounts struct {
 	Total      int64 `json:"total"`
@@ -195,11 +207,45 @@ func (h *Handler) uploadDocument(c *gin.Context, access projects.Access) {
 		return
 	}
 
-	view := uploadView{documentView: viewDocument(document), SameFileDocumentIDs: sameFile}
-	if sameFile == nil {
-		view.SameFileDocumentIDs = []uuid.UUID{}
+	c.PureJSON(http.StatusAccepted, viewUpload(document, sameFile))
+}
+
+// uploadArchive는 ZIP 본문을 풀어 파일마다 문서로 저장하고, 등록한 문서와 건너뛴 파일을 돌려준다.
+func (h *Handler) uploadArchive(c *gin.Context, access projects.Access) {
+	idempotencyKey, err := uuid.Parse(c.GetHeader("Idempotency-Key"))
+	if err != nil {
+		httpapi.RejectInput(c)
+		return
+	}
+
+	saved, skipped, err := h.options.Documents.SaveArchive(c.Request.Context(), documents.Upload{
+		RequestID:      httpapi.RequestID(c),
+		ProjectID:      access.ProjectID,
+		IdempotencyKey: idempotencyKey,
+		Content:        c.Request.Body,
+	})
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	view := archiveView{Documents: []uploadView{}, Skipped: []skippedFileView{}}
+	for _, file := range saved {
+		view.Documents = append(view.Documents, viewUpload(file.Document, file.SameFileDocumentIDs))
+	}
+	for _, file := range skipped {
+		view.Skipped = append(view.Skipped, skippedFileView{Filename: file.Filename, ErrorCode: file.Code})
 	}
 	c.PureJSON(http.StatusAccepted, view)
+}
+
+// viewUpload는 업로드한 문서의 응답을 만든다. 내용이 같은 문서가 없으면 빈 배열이다.
+func viewUpload(document sqlcgen.Document, sameFile []uuid.UUID) uploadView {
+	if sameFile == nil {
+		sameFile = []uuid.UUID{}
+	}
+
+	return uploadView{documentView: viewDocument(document), SameFileDocumentIDs: sameFile}
 }
 
 // showDocument는 문서 상태를 돌려준다. 삭제한 문서도 삭제 시각과 함께 돌려준다.
