@@ -1,5 +1,6 @@
 """
-Office Open XML(DOCX·PPTX·XLSX) 파일의 ZIP·XML 구조와 압축 해제 자원을 업로드·파싱 전에 검증한다.
+Office Open XML(DOCX·PPTX·XLSX)과 HWPX 파일의 ZIP·XML 구조와 압축 해제 자원을
+업로드·파싱 전에 검증한다.
 
 압축을 디스크에 풀지 않고, 각 XML·관계 파일은 defusedxml로 읽어 XML entity 공격을 막는다.
 공통으로 거부하는 것: OOXML 서명이 아님, 암호화 항목, 절대·상위 경로·역슬래시 경로, 이름 중복,
@@ -13,6 +14,7 @@ Office Open XML(DOCX·PPTX·XLSX) 파일의 ZIP·XML 구조와 압축 해제 자
   하이퍼링크가 아닌 외부 대상(XLSX 외부 통합 문서 연결 등)은 거부하지 않고 개수만 돌려줘 품질
   정보로 남긴다.
   포함된 OLE 개체(embeddings/)는 읽지 않으므로 개수를 돌려준다.
+- HWPX: 이미지를 허용한다. 형식은 [Content_Types].xml 대신 mimetype 파일로 확인한다.
 """
 
 from dataclasses import dataclass
@@ -55,6 +57,8 @@ class OoxmlProfile:
     allows_external_hyperlinks: bool
     media_prefixes: tuple[str, ...]
     embedding_prefixes: tuple[str, ...]
+    # 주 콘텐츠 형식이 적힌 항목.
+    content_type_part: str = "[Content_Types].xml"
 
 
 @dataclass(frozen=True)
@@ -117,9 +121,24 @@ XLSX = OoxmlProfile(
     media_prefixes=("xl/media/",),
     embedding_prefixes=("xl/embeddings/",),
 )
+HWPX = OoxmlProfile(
+    code="HWPX",
+    required_parts=frozenset({"mimetype", "Contents/header.xml", "Contents/content.hpf"}),
+    main_content_type=b"application/hwp+zip",
+    max_entries=2048,
+    max_entry_bytes=32 * MEGABYTE,
+    max_total_bytes=64 * MEGABYTE,
+    max_compression_ratio=300,
+    allows_media=True,
+    allows_binary_parts=True,
+    allows_external_hyperlinks=True,
+    media_prefixes=("BinData/",),
+    embedding_prefixes=(),
+    content_type_part="mimetype",
+)
 # 압축률 상한 300배: BMP·EMF 그림과 반복 많은 시트 XML은 정상 파일도 100~250배로 압축된다
 # (실제 한국어 DOCX에서 170·254배 확인). 압축 폭탄은 항목·전체 해제 크기 절대 상한이 먼저 막는다.
-PROFILES = {".docx": DOCX, ".pptx": PPTX, ".xlsx": XLSX}
+PROFILES = {".docx": DOCX, ".pptx": PPTX, ".xlsx": XLSX, ".hwpx": HWPX}
 
 
 def check_entry_limits(entry: ZipInfo, expanded: int, profile: OoxmlProfile) -> None:
@@ -234,7 +253,7 @@ def validate_ooxml(content: bytes, profile: OoxmlProfile) -> OoxmlFeatures:
                 if entry.filename.endswith((".xml", ".rels")):
                     external_links += count_external_targets(archive.read(entry), profile)
 
-            if profile.main_content_type not in archive.read("[Content_Types].xml"):
+            if profile.main_content_type not in archive.read(profile.content_type_part):
                 raise InvalidDocument("UNSUPPORTED_FILE_TYPE")
     except (
         BadZipFile,

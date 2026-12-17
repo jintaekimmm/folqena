@@ -1,5 +1,5 @@
 """
-격리된 자식 프로세스에서 PDF·이미지·Office·글자 파일을 Docling 스키마로 변환한다.
+격리된 자식 프로세스에서 PDF·이미지·Office·한글·글자 파일을 Docling 스키마로 변환한다.
 구조화 JSON은 출력 크기 제한 안에서만 저장한다.
 
 OCR_ENABLED=true일 때만 준비한 로컬 모델로 이미지 OCR을 수행한다.
@@ -37,6 +37,7 @@ from worker.office_images import (
     image_text_issues,
     summary_payload,
 )
+from worker.parse_hangul import HANGUL_SUFFIXES, parse_hangul
 from worker.parse_image import parse_image
 from worker.parse_limits import DEFAULT_PARSE_LIMITS, ParseLimits, read_parse_limits
 from worker.parse_office import parse_office
@@ -90,6 +91,9 @@ def convert_document(input_path: Path, content: bytes, limits: ParseLimits) -> C
 
     if input_path.suffix.lower() in TEXT_FORMATS:
         return parse_text(input_path, content)
+
+    if input_path.suffix.lower() in HANGUL_SUFFIXES:
+        return parse_hangul(input_path, content)
 
     return parse_office(input_path, content, limits.pptx_max_slides)
 
@@ -178,6 +182,10 @@ def parse(
         # 사유는 그림 OCR 사유(읽은 그림·낮은 신뢰도·읽지 못한 그림 수)로 바꾼다.
         image_text = add_picture_text(document, ocr, limits.office_max_images)
         image_text.chart_tables = chart_tables
+
+    # 그림을 다 읽었다. 이미지까지 저장하면 결과가 크기 상한을 넘기 쉽고, 원본 파일에 그대로 있다.
+    for picture in document.pictures:
+        picture.image = None
 
     if not document.texts and not document.tables:
         raise ValueError("OCR_NO_TEXT" if ocr is not None and ocr.regions else "EMPTY_DOCUMENT")
@@ -303,6 +311,16 @@ def main() -> None:
             "XLSX_SHEET_LIMIT",
             "XLSX_CELL_LIMIT",
             "TEXT_ENCODING_NOT_SUPPORTED",
+            "HWP_ENCRYPTED",
+            "HWP_DISTRIBUTION_NOT_SUPPORTED",
+            "HWP_SIZE_LIMIT",
+            "HWP_CELL_LIMIT",
+            "INVALID_HWP_STRUCTURE",
+            "HWPX_ENCRYPTED",
+            "INVALID_HWPX_STRUCTURE",
+            "INVALID_HWPX_PATH",
+            "HWPX_ARCHIVE_LIMIT",
+            "HWPX_FEATURE_NOT_SUPPORTED",
             "CSV_CELL_LIMIT",
             "CSV_INVALID_STRUCTURE",
             "UNSUPPORTED_FILE_TYPE",

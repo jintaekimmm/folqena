@@ -150,3 +150,30 @@ func TestCheckFormatAcceptsReadableText(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckFormatAcceptsHangul은 HWP의 OLE 서명·스트림 이름과 HWPX의 형식 표시를 확인한다.
+func TestCheckFormatAcceptsHangul(t *testing.T) {
+	ole := "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+	streamName := strings.TrimPrefix(utf16Text("FileHeader\x00"), "\xff\xfe")
+	hwpx := []part{
+		{"mimetype", "application/hwp+zip"}, {"Contents/header.xml", "<head/>"},
+		{"Contents/content.hpf", "<package/>"}, {"Contents/section0.xml", "<sec/>"},
+	}
+
+	for name, test := range map[string]struct {
+		filename string
+		content  []byte
+		accepted bool
+	}{
+		"HWP":           {"a.hwp", []byte(ole + streamName), true},
+		"다른 OLE 파일":     {"a.hwp", []byte(ole + "WordDocument"), false},
+		"HWP 3.0":       {"a.hwp", []byte("HWP Document File V3.00"), false},
+		"HWPX":          {"a.hwpx", makeZIP(t, hwpx), true},
+		"형식 표시가 다른 ZIP": {"a.hwpx", makeZIP(t, append([]part{{"mimetype", "application/zip"}}, hwpx[1:]...)), false},
+		"필수 파일 없음":      {"a.hwpx", makeZIP(t, hwpx[:2]), false},
+	} {
+		if err := checkFormat(test.filename, test.content); (err == nil) != test.accepted {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}

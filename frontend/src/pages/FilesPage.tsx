@@ -19,7 +19,7 @@ const DEFAULT_UPLOAD_BYTES = 5 * 1024 * 1024;
 // 서버 값을 받기 전 기본값(시스템 설정의 PDF 최대 쪽수 기본 50쪽).
 const DEFAULT_PDF_PAGES = 50;
 // 고를 수 있는 파일 확장자. 실제 형식은 서버가 내용으로 확인한다.
-const ACCEPTED_EXTENSIONS = '.pdf,.png,.jpg,.jpeg,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.html,.htm,.zip';
+const ACCEPTED_EXTENSIONS = '.pdf,.png,.jpg,.jpeg,.docx,.pptx,.xlsx,.hwp,.hwpx,.txt,.md,.markdown,.csv,.html,.htm,.zip';
 // 한 번에 고를 수 있는 파일 수. 업로드는 화면에서 한 파일씩 차례로 보낸다(서버 API는 요청마다 한 파일).
 const MAX_FILES_PER_UPLOAD = 20;
 // 처리 중 문서가 있으면 처음 2분은 2초마다, 그 뒤로는 10초마다 다시 읽는다.
@@ -476,7 +476,7 @@ export default function FilesPage() {
                 </div>
             )}
             {canUpload && (
-                <Card title="파일 업로드" description={`PDF·이미지·Word·PowerPoint·Excel·TXT·Markdown·CSV·HTML, 최대 ${formatMegabytes(maxUploadBytes)}(PDF는 ${maxPdfPages}쪽). ZIP은 풀어서 안의 파일을 하나씩 등록합니다. 스캔 문서와 문서 안 그림의 글자는 글자 인식(OCR)으로 읽습니다.`}>
+                <Card title="파일 업로드" description={`PDF·이미지·한글·Word·PowerPoint·Excel·TXT·Markdown·CSV·HTML, 최대 ${formatMegabytes(maxUploadBytes)}(PDF는 ${maxPdfPages}쪽). ZIP은 풀어서 안의 파일을 하나씩 등록합니다. 스캔 문서와 문서 안 그림의 글자는 글자 인식(OCR)으로 읽습니다.`}>
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch">
                         <label
                             htmlFor="document-file"

@@ -1,5 +1,5 @@
 """
-DOCX·PPTX·XLSX 안의 그림을 OCR로 읽어, 읽은 글자를 그림 바로 뒤의 본문 항목으로 넣는다.
+Office·한글 문서 안의 그림을 OCR로 읽어, 읽은 글자를 그림 바로 뒤의 본문 항목으로 넣는다.
 
 Docling Office 백엔드는 그림을 PictureItem(이미지 데이터 포함)으로 남기고 그림 속 글자는
 읽지 않는다.
@@ -122,11 +122,17 @@ def read_picture(picture: PictureItem, document: DoclingDocument, ocr: PDFOCR) -
     :return: 읽은 줄 목록(글자가 없으면 빈 목록), 읽을 수 없는 그림이면 None.
     """
 
-    image = picture.get_image(document)
-    if image is None or min(image.size) < MIN_IMAGE_SIDE:
+    try:
+        image = picture.get_image(document)
+        if image is None or min(image.size) < MIN_IMAGE_SIDE:
+            return None
+
+        converted = image.convert("RGB")
+    except (OSError, Image.DecompressionBombError):
+        # 손상됐거나 이 환경에서 그릴 수 없는 형식(WMF·EMF)이다.
         return None
 
-    with image.convert("RGB") as rgb:
+    with converted as rgb:
         scale = ocr_scale(rgb.width, rgb.height)
         target = (max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale)))
         with rgb.resize(target, Image.Resampling.LANCZOS) as resized:

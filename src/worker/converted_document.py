@@ -48,6 +48,19 @@ def feature_issues(features: OoxmlFeatures, code: str) -> list[dict[str, Any]]:
     ]
 
 
+def not_read_issues(code: str, pictures: int, embedded_objects: int) -> list[dict[str, Any]]:
+    """
+    읽지 않은 그림과 포함 개체 수를 문서 단위 검토 사유로 만든다.
+
+    :param code: 형식 코드.
+    :param pictures: 그림 수.
+    :param embedded_objects: 차트·OLE 같은 포함 개체 수.
+    :return: 개수가 있는 항목만 담은 사유 목록.
+    """
+
+    return feature_issues(OoxmlFeatures(pictures, embedded_objects, 0), code)
+
+
 def quality_of(issues: list[dict[str, Any]]) -> dict[str, Any]:
     """
     검토 사유로 품질 정보를 만든다.

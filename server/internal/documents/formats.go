@@ -38,11 +38,12 @@ var signatures = map[string]string{
 	".jpeg": "\xff\xd8\xff",
 }
 
-// officeFormat은 Office Open XML 형식 하나의 필수 파일과 크기 상한이다.
+// officeFormat은 Office Open XML 형식이나 HWPX 하나의 필수 파일과 크기 상한이다.
 // 값은 worker가 분석 전에 쓰는 src/domain/common/ooxml.py와 같아야 한다.
 type officeFormat struct {
 	code            string
-	mainPart        string
+	requiredParts   []string
+	contentTypePart string
 	mainContentType string
 	maxEntries      int
 	maxEntryBytes   uint64
@@ -51,25 +52,42 @@ type officeFormat struct {
 var officeFormats = map[string]officeFormat{
 	".docx": {
 		code:            "DOCX",
-		mainPart:        "word/document.xml",
+		requiredParts:   []string{contentTypesPart, "word/document.xml", "_rels/.rels"},
+		contentTypePart: contentTypesPart,
 		mainContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
 		maxEntries:      1024,
 		maxEntryBytes:   16 << 20,
 	},
 	".pptx": {
 		code:            "PPTX",
-		mainPart:        "ppt/presentation.xml",
+		requiredParts:   []string{contentTypesPart, "ppt/presentation.xml", "_rels/.rels"},
+		contentTypePart: contentTypesPart,
 		mainContentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
 		maxEntries:      2048,
 		maxEntryBytes:   8 << 20,
 	},
 	".xlsx": {
 		code:            "XLSX",
-		mainPart:        "xl/workbook.xml",
+		requiredParts:   []string{contentTypesPart, "xl/workbook.xml", "_rels/.rels"},
+		contentTypePart: contentTypesPart,
 		mainContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
 		maxEntries:      1024,
 		maxEntryBytes:   32 << 20,
 	},
+	".hwpx": {
+		code:            "HWPX",
+		requiredParts:   []string{"mimetype", "Contents/header.xml", "Contents/content.hpf"},
+		contentTypePart: "mimetype",
+		mainContentType: "application/hwp+zip",
+		maxEntries:      2048,
+		maxEntryBytes:   32 << 20,
+	},
+}
+
+// oleFormats는 OLE 복합 파일로 저장하는 형식마다 파일 안에 있어야 하는 스트림 이름이다.
+// 안의 구조와 암호는 worker가 확인한다.
+var oleFormats = map[string][]string{
+	".hwp": {"FileHeader"},
 }
 
 // invalidFile은 받을 수 없는 파일의 고정 오류 코드다. 파일 내용은 담지 않는다.
@@ -96,6 +114,10 @@ func checkFormat(filename string, content []byte) error {
 
 	if slices.Contains(textExtensions, extension) {
 		return checkText(content)
+	}
+
+	if streams, isOLE := oleFormats[extension]; isOLE {
+		return checkOLE(content, streams)
 	}
 
 	signature, supported := signatures[extension]
@@ -129,6 +151,23 @@ func checkText(content []byte) error {
 	return nil
 }
 
+// checkOLE는 OLE 복합 파일이고 streams 중 하나의 이름이 들어 있는지 확인한다.
+func checkOLE(content []byte, streams []string) error {
+	if !bytes.HasPrefix(content, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) {
+		return invalidFile{unsupportedType}
+	}
+
+	for _, stream := range streams {
+		// 이름은 UTF-16LE로 적고 NUL로 끝난다.
+		name := strings.Join(strings.Split(stream, ""), "\x00") + "\x00\x00\x00"
+		if bytes.Contains(content, []byte(name)) {
+			return nil
+		}
+	}
+
+	return invalidFile{unsupportedType}
+}
+
 // check는 ZIP 구조·필수 파일·해제 크기·매크로·XML 문법을 확인한다. 압축은 메모리에서 흘려 읽고 저장하지 않는다.
 func (f officeFormat) check(content []byte) error {
 	if !bytes.HasPrefix(content, []byte("PK\x03\x04")) {
@@ -148,7 +187,7 @@ func (f officeFormat) check(content []byte) error {
 	if len(archive.File) > f.maxEntries || len(entries) != len(archive.File) {
 		return invalidFile{f.code + "_ARCHIVE_LIMIT"}
 	}
-	for _, required := range []string{contentTypesPart, f.mainPart, "_rels/.rels"} {
+	for _, required := range f.requiredParts {
 		if entries[required] == nil {
 			return broken
 		}
@@ -167,7 +206,7 @@ func (f officeFormat) check(content []byte) error {
 		}
 	}
 
-	contentTypes, err := readEntry(entries[contentTypesPart])
+	contentTypes, err := readEntry(entries[f.contentTypePart])
 	if err != nil {
 		return broken
 	}

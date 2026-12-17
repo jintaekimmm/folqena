@@ -17,6 +17,7 @@ import pytest
 
 from tests.fixtures.accounts import api_client, project_client
 from tests.fixtures.documents import make_docx
+from tests.fixtures.hangul import make_hwp, make_hwpx
 from tests.fixtures.office import make_pptx, make_xlsx
 from tests.fixtures.pdf import make_pdf
 
@@ -488,9 +489,9 @@ async def test_document_list_pages_searches_and_counts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_text_files_are_parsed() -> None:
+async def test_added_formats_are_parsed() -> None:
     """
-    TXT·Markdown·CSV·HTML을 올리면 실제 worker가 분석해 글자가 결과에 남는지 확인한다.
+    TXT·Markdown·CSV·HTML·HWP·HWPX를 올리면 실제 worker가 분석해 글자가 결과에 남는지 확인한다.
 
     :return: 없음.
     """
@@ -500,13 +501,19 @@ async def test_text_files_are_parsed() -> None:
         "규정.md": "# 여비\n\n숙박비는 80000원이다.".encode(),
         "목록.csv": "이름,연차\n홍길동,15".encode(),
         "안내.html": "<h1>안내</h1><p>신청은 3일 전까지 한다.</p>".encode(),
+        "여비.hwp": make_hwp(),
+        "여비.hwpx": make_hwpx(),
     }
     expected = {
         "규정.txt": "연차는 15일이다.",
         "규정.md": "숙박비는 80000원이다.",
         "목록.csv": "홍길동",
         "안내.html": "신청은 3일 전까지 한다.",
+        "여비.hwp": "신청은 3일 전까지 한다.",
+        "여비.hwpx": "신청은 3일 전까지 한다.",
     }
+    # 그림이 있으면 검토 필요로 끝난다.
+    with_pictures = ("여비.hwp", "여비.hwpx")
 
     async with client() as api:
         for filename, content in files.items():
@@ -518,7 +525,8 @@ async def test_text_files_are_parsed() -> None:
             )
             assert response.status_code == 202, response.text
             finished = await wait_finished(api, response.json()["id"])
-            assert finished["status"] == "succeeded", (filename, finished["error_code"])
+            status = "needs_review" if filename in with_pictures else "succeeded"
+            assert finished["status"] == status, (filename, finished["error_code"])
             result = await api.get(f"/documents/{finished['id']}/result")
             assert expected[filename] in result.text
 

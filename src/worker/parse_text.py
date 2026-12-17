@@ -26,7 +26,12 @@ from docling_core.types.doc.items.table.table_data import TableCell, TableData
 from docling_core.types.doc.labels import DocItemLabel
 
 from domain.common.ooxml import InvalidDocument
-from worker.converted_document import ConvertedDocument, parser_info, quality_of
+from worker.converted_document import (
+    ConvertedDocument,
+    not_read_issues,
+    parser_info,
+    quality_of,
+)
 
 TEXT_FORMATS = {
     ".txt": "TXT",
@@ -241,17 +246,7 @@ def parse_text(input_path: Path, content: bytes) -> ConvertedDocument:
         )
 
     document = convert_markup(text, InputFormat.MD if code == "MARKDOWN" else InputFormat.HTML)
-    issues = []
-    if document.pictures:
-        issue_code = f"{code}_IMAGES_NOT_READ"
-        issues.append(
-            {
-                "id": issue_code.lower(),
-                "category": "document",
-                "code": issue_code,
-                "count": len(document.pictures),
-            }
-        )
+    issues = not_read_issues(code, len(document.pictures), 0)
 
     return ConvertedDocument(
         code=code, document=document, parser=parser_info(), quality=quality_of(issues)
