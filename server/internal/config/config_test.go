@@ -21,13 +21,13 @@ func setValid(t *testing.T) {
 func TestLoad(t *testing.T) {
 	setValid(t)
 	settings, err := Load()
-	if err != nil || settings.Database.PoolSize != 5 || settings.Search.QueryCacheSize != 1024 {
+	if err != nil || settings.Database.PoolSize != 5 || settings.Search.QueryCacheSize != 1024 || !settings.SecureCookie {
 		t.Fatalf("unexpected settings: %v", err)
 	}
 
 	for name, value := range map[string]string{
 		"APP_ENV": "wrong-value", "ALLOWED_HOSTS": "wrong-value", "DB_HOST": "", "DB_PASSWORD": "wrong-value",
-		"DB_PORT": "wrong-value", "S3_BUCKET": "", "SEARCH_ENABLED": "wrong-value", "OPENSEARCH_HOST": "",
+		"DB_PORT": "wrong-value", "S3_BUCKET": "", "SEARCH_ENABLED": "wrong-value", "OPENSEARCH_HOST": "", "SESSION_COOKIE_SECURE": "wrong-value",
 	} {
 		t.Run(name, func(t *testing.T) {
 			setValid(t)
@@ -37,5 +37,15 @@ func TestLoad(t *testing.T) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
+	}
+
+	setValid(t)
+	t.Setenv("SESSION_COOKIE_SECURE", "false")
+	if settings, err := Load(); err != nil || settings.SecureCookie {
+		t.Errorf("an internal HTTP setup was rejected: %v", err)
+	}
+	t.Setenv("APP_ENV", "PRODUCTION")
+	if _, err := Load(); err == nil {
+		t.Error("an insecure cookie was accepted in PRODUCTION")
 	}
 }

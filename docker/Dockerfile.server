@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Go 서버(MCP) 이미지. checks는 서식·정적 검사·단위 검사를 실행하고, runtime은 실행 파일과 고지 파일만 담는다.
+# Go 서버 이미지. checks는 서식·정적 검사·단위 검사를 실행하고, runtime은 실행 파일과 고지 파일만 담는다.
 FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS source
 ENV CGO_ENABLED=0
 WORKDIR /workspace/server
@@ -10,6 +10,8 @@ COPY server/ ./
 FROM source AS checks
 # Python API와 함께 쓰는 검색 요청 고정 파일.
 COPY tests/fixtures/search_bodies.json /workspace/tests/fixtures/search_bodies.json
+# 프록시가 Go 서버로 보내는 경로 조건.
+COPY docker/nginx/default.conf.template /workspace/docker/nginx/default.conf.template
 RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 
 FROM source AS build

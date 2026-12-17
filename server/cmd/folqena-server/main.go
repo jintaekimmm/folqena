@@ -1,4 +1,5 @@
-// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 지금은 MCP 서버(/mcp)와 /health를 제공한다.
+// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 지금은 로그인·계정·프로젝트·시스템 설정
+// API와 MCP 서버(/mcp), /health를 제공한다.
 //
 // 인자 없이 실행하면 서버를 시작하고, healthcheck 인자는 같은 컨테이너의 /health가 200이면 종료 코드 0으로
 // 끝난다. 설정이 잘못됐으면 변수 이름만 출력하고 종료 코드 1로 끝난다.
@@ -14,13 +15,17 @@ import (
 	"syscall"
 	"time"
 
+	"folqena/server/internal/accounts"
 	"folqena/server/internal/config"
 	"folqena/server/internal/database"
 	"folqena/server/internal/httpapi"
 	"folqena/server/internal/logging"
 	"folqena/server/internal/mcp"
+	"folqena/server/internal/projects"
 	"folqena/server/internal/search"
 	"folqena/server/internal/storage"
+	"folqena/server/internal/systemsettings"
+	"folqena/server/internal/webapi"
 )
 
 const (
@@ -121,6 +126,12 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		return nil, nil, err
 	}
 
+	accountService, err := accounts.NewService(store)
+	if err != nil {
+		store.Close()
+		return nil, nil, err
+	}
+
 	var searchService *search.Service
 	if settings.Search.Enabled {
 		searchService, err = search.NewService(settings.Search, store, root.Component("folqena.api.search"))
@@ -143,6 +154,15 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		DocumentsEnabled: settings.DocumentsEnabled,
 		Version:          version,
 		Logger:           root.Component("folqena.api.mcp"),
+	}).Register(router)
+	webapi.NewHandler(webapi.Options{
+		Store:            store,
+		Accounts:         accountService,
+		Projects:         projects.NewService(store),
+		SystemSettings:   systemsettings.NewService(store),
+		DocumentsEnabled: settings.DocumentsEnabled,
+		SecureCookie:     settings.SecureCookie,
+		Logger:           root.Component("folqena.api"),
 	}).Register(router)
 
 	return router, store.Close, nil

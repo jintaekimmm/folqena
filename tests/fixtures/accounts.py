@@ -8,6 +8,7 @@ TEST_ADMIN_PASSWORD를 쓴다. 나머지 사용자·프로젝트는 API로 만�
 
 import os
 import secrets
+import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -23,7 +24,28 @@ from domain.common.database import create_database_engine
 from domain.models import Project, User
 
 ADMIN_LOGIN = "test-admin"
-API_ROOT = "http://api-test:8000"
+API_ROOT = os.environ.get("TEST_API_ROOT", "http://api-test:8000")
+
+
+def api_client(
+    base_url: str | httpx.URL = API_ROOT, headers: dict[str, str] | None = None
+) -> httpx.AsyncClient:
+    """
+    검사할 API의 HTTP 클라이언트를 만든다. TEST_API_CA_FILE이 있으면 그 CA로 HTTPS를 확인한다.
+
+    :param base_url: 클라이언트 기준 주소.
+    :param headers: 모든 요청에 넣을 헤더.
+    :return: 로그인하지 않은 클라이언트(호출자가 닫는다).
+    """
+
+    ca_file = os.environ.get("TEST_API_CA_FILE")
+    verify: bool | ssl.SSLContext = True
+    if ca_file:
+        verify = ssl.create_default_context(cafile=ca_file)
+
+    return httpx.AsyncClient(
+        base_url=base_url, headers=headers, timeout=30, trust_env=False, verify=verify
+    )
 
 
 def check_target() -> None:
@@ -77,7 +99,7 @@ async def login(
     :raises AssertionError: 로그인이 실패한 경우.
     """
 
-    async with httpx.AsyncClient(base_url=base_url, timeout=30, trust_env=False) as client:
+    async with api_client(base_url) as client:
         response = await client.post(
             f"{API_ROOT}/api/auth/login", json={"login": login_id, "password": password}
         )

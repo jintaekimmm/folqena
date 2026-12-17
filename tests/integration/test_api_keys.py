@@ -10,7 +10,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.fixtures.accounts import API_ROOT, admin_client, create_project
+from tests.fixtures.accounts import admin_client, api_client, create_project
 from tests.fixtures.documents import make_docx
 
 pytestmark = [
@@ -29,12 +29,7 @@ def key_client(raw_key: str) -> httpx.AsyncClient:
     :return: API 루트 기준 클라이언트(호출자가 닫는다).
     """
 
-    return httpx.AsyncClient(
-        base_url=API_ROOT,
-        headers={"Authorization": f"Bearer {raw_key}"},
-        timeout=30,
-        trust_env=False,
-    )
+    return api_client(headers={"Authorization": f"Bearer {raw_key}"})
 
 
 async def upload(client: httpx.AsyncClient, project_id: str) -> httpx.Response:

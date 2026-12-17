@@ -21,6 +21,7 @@ import (
 
 	"folqena/server/internal/config"
 	"folqena/server/internal/database/sqlcgen"
+	"folqena/server/internal/refusal"
 )
 
 var (
@@ -89,6 +90,39 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
+// Read는 조회를 제한 시간 안에서 실행한다. run은 실행한 쿼리의 오류를 그대로 돌려주면 된다.
+func (s *Store) Read(ctx context.Context, run func(ctx context.Context, queries *sqlcgen.Queries) error) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	return classify(run(ctx, s.queries))
+}
+
+// Write는 run의 쿼리를 트랜잭션 하나로 실행한다. run이 오류를 돌려주면 모두 되돌린다.
+func (s *Store) Write(ctx context.Context, run func(ctx context.Context, queries *sqlcgen.Queries) error) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	return classify(pgx.BeginFunc(ctx, s.pool, func(transaction pgx.Tx) error {
+		return run(ctx, s.queries.WithTx(transaction))
+	}))
+}
+
+// classify는 업무 규칙으로 거부한 오류는 그대로 두고 나머지를 DB 오류로 바꾼다.
+func classify(err error) error {
+	var refused *refusal.Error
+	if err == nil || errors.As(err, &refused) {
+		return err
+	}
+
+	return unavailable(err)
+}
+
+// ContainsPattern은 검색어가 어디든 들어 있는지 찾는 ILIKE 패턴을 만든다. %·_도 글자 그대로 찾는다.
+func ContainsPattern(text string) string {
+	return "%" + likeEscaper.Replace(text) + "%"
+}
+
 // unavailable은 DB 오류를 ErrUnavailable로 감싼다. 행이 없는 경우는 ErrNotFound로 바꾼다.
 func unavailable(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -128,7 +162,7 @@ func (s *Store) Documents(ctx context.Context, projectID uuid.UUID, filename str
 
 	var pattern *string
 	if filename != "" {
-		escaped := "%" + likeEscaper.Replace(filename) + "%"
+		escaped := ContainsPattern(filename)
 		pattern = &escaped
 	}
 

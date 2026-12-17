@@ -4,6 +4,12 @@ upstream api_backend {
     server ${API_UPSTREAM} resolve;
 }
 
+# 로그인·계정·프로젝트·시스템 설정 API를 처리하는 서버.
+upstream account_backend {
+    zone account_backend 64k;
+    server ${ACCOUNT_UPSTREAM} resolve;
+}
+
 upstream mcp_backend {
     zone mcp_backend 64k;
     server ${MCP_UPSTREAM} resolve;
@@ -32,6 +38,15 @@ server {
     }
     location = /mcp {
         proxy_pass http://mcp_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 15s;
+    }
+    # 이 조건은 Go 서버가 등록한 경로(server/internal/webapi/handler.go)와 같아야 한다. Go 단위 검사가 확인한다.
+    location ~ ^/api/(auth/(login|logout|me|password)|admin/(users(/[0-9a-fA-F-]+(/password)?)?|audit|system-settings(/(documents|usage|security))?)|projects(/[0-9a-fA-F-]+(/(archive|unarchive|pin|members(/[0-9a-fA-F-]+)?|api-keys(/[0-9a-fA-F-]+)?))?)?)$ {
+        proxy_pass http://account_backend;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For $remote_addr;

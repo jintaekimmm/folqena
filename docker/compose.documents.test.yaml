@@ -6,7 +6,7 @@ x-environment: &documents-environment
   DB_NAME: folqena_documents_test
   DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
   DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-  ALLOWED_HOSTS: '["api-test","testserver","localhost"]'
+  ALLOWED_HOSTS: '["api-test","server-test","proxy-test","testserver","localhost"]'
   DOCUMENTS_ENABLED: 'true'
   # 내부 HTTP 검사망이라 세션 쿠키 Secure를 끈다(운영은 켜야 한다).
   SESSION_COOKIE_SECURE: 'false'
@@ -50,6 +50,34 @@ services:
       interval: 2s
       timeout: 5s
       retries: 20
+  # 배포와 같은 Go 서버. api-test와 같은 DB를 쓴다.
+  server-test:
+    image: folqena-server-test:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile.server, target: runtime}
+    environment:
+      <<: *documents-environment
+      GOMEMLIMIT: 200MiB
+    read_only: true
+    mem_limit: 256m
+    networks: [test]
+    healthcheck:
+      test: [CMD, /usr/local/bin/folqena-server, healthcheck]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  # 배포와 같은 경로 조건으로 요청을 api-test와 server-test에 나눠 보내는 HTTPS 프록시.
+  proxy-test:
+    extends: {file: docker/compose.test.yaml, service: proxy-test}
+    environment:
+      ACCOUNT_UPSTREAM: server-test:8000
+      MCP_UPSTREAM: server-test:8000
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./.runtime/integration/tls.crt:/etc/nginx/tls/server.crt:ro
+      - ./.runtime/integration/tls.key:/etc/nginx/tls/server.key:ro
+    depends_on:
+      server-test: {condition: service_healthy}
   worker-test:
     image: folqena-documents-runtime:0.1.0
     build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
@@ -74,6 +102,9 @@ services:
       <<: *documents-environment
       TEST_DOCUMENTS: '1'
       TEST_ADMIN_PASSWORD: ${TEST_ADMIN_PASSWORD:?Set TEST_ADMIN_PASSWORD}
+      # 검사할 API 주소. HTTPS 프록시로 보내면 배포와 같이 Go 서버와 Python API를 함께 검사한다.
+      TEST_API_ROOT: ${TEST_API_ROOT:-http://api-test:8000}
+      TEST_API_CA_FILE: ${TEST_API_CA_FILE:-}
       PYTEST_ADDOPTS: -p no:cacheprovider
       RUFF_NO_CACHE: 'true'
       MYPY_CACHE_DIR: /tmp/mypy

@@ -40,36 +40,12 @@ services:
       OPENSEARCH_PORT: '9200'
     volumes:
       - ./.runtime/integration/opensearch/client:/run/search-client:ro
-  # 배포와 같은 Go 서버. api-test와 같은 DB·Garage·OpenSearch를 쓴다.
-  mcp-test:
-    image: folqena-server-test:0.1.0
-    build: {context: ., dockerfile: docker/Dockerfile.server, target: runtime}
+  server-test:
     environment:
-      APP_ENV: LOCAL
-      DB_HOST: postgres-test
-      DB_NAME: folqena_documents_test
-      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
-      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-      ALLOWED_HOSTS: '["mcp-test","localhost"]'
-      DOCUMENTS_ENABLED: 'true'
-      S3_HOST: garage-test
-      S3_REGION: ${TEST_S3_REGION:?Set TEST_S3_REGION}
-      S3_BUCKET: ${TEST_S3_BUCKET:?Set TEST_S3_BUCKET}
-      S3_ACCESS_KEY_ID: ${TEST_S3_ACCESS_KEY_ID:?Set TEST_S3_ACCESS_KEY_ID}
-      S3_SECRET_ACCESS_KEY: ${TEST_S3_SECRET_ACCESS_KEY:?Set TEST_S3_SECRET_ACCESS_KEY}
       SEARCH_ENABLED: 'true'
       OPENSEARCH_HOST: opensearch-test
-      GOMEMLIMIT: 200MiB
     volumes:
       - ./.runtime/integration/opensearch/client:/run/search-client:ro
-    networks: [test]
-    read_only: true
-    mem_limit: 256m
-    healthcheck:
-      test: [CMD, /usr/local/bin/folqena-server, healthcheck]
-      interval: 2s
-      timeout: 5s
-      retries: 20
   checks:
     environment:
       TEST_MCP: '1'

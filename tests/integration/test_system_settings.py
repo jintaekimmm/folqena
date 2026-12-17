@@ -11,13 +11,12 @@
 import os
 from uuid import uuid4
 
-import httpx
 import pytest
 
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.common.system_settings import DEFAULT_SYSTEM_SETTINGS, MEGABYTE, load_system_settings
-from tests.fixtures.accounts import API_ROOT, admin_client, create_member, create_project, login
+from tests.fixtures.accounts import admin_client, api_client, create_member, create_project, login
 from worker.documents import load_document_policy
 
 pytestmark = [
@@ -160,7 +159,7 @@ async def test_security_settings_change_login_lockout() -> None:
             )
             assert changed.status_code == 200
 
-        async with httpx.AsyncClient(base_url=API_ROOT, trust_env=False) as anonymous:
+        async with api_client() as anonymous:
             for _ in range(3):
                 wrong = await anonymous.post(
                     "/api/auth/login", json={"login": login_id, "password": "wrong-password-1"}

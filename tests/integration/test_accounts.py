@@ -10,8 +10,8 @@ import httpx
 import pytest
 
 from tests.fixtures.accounts import (
-    API_ROOT,
     admin_client,
+    api_client,
     create_member,
     create_project,
     login,
@@ -38,7 +38,7 @@ async def test_login_session_csrf_and_logout() -> None:
         project_id = await create_project(admin)
         login_id, password = await create_member(admin, project_id, "viewer")
 
-    async with httpx.AsyncClient(base_url=API_ROOT, trust_env=False) as anonymous:
+    async with api_client() as anonymous:
         assert (await anonymous.get("/api/auth/me")).status_code == 401
         wrong = await anonymous.post(
             "/api/auth/login", json={"login": login_id, "password": "wrong-password-123"}
@@ -256,7 +256,7 @@ async def test_user_admin_password_and_lockout() -> None:
         )
         assert taken.status_code == 409
 
-        async with httpx.AsyncClient(base_url=API_ROOT, trust_env=False) as anonymous:
+        async with api_client() as anonymous:
             for _ in range(5):
                 await anonymous.post(
                     "/api/auth/login", json={"login": login_id, "password": "wrong-password-1"}
@@ -296,3 +296,61 @@ async def test_user_admin_password_and_lockout() -> None:
             event["action"] for event in (await admin.get("/api/admin/audit")).json()["items"]
         ]
         assert "password.reset" in actions and "login.failed" in actions
+
+
+@pytest.mark.asyncio
+async def test_rejected_requests_use_fixed_codes() -> None:
+    """
+    잘못된 입력은 원문 없이 422 INVALID_REQUEST, 로그인·권한 실패는 고정 코드로 답하고,
+    감사 기록을 쪽·분류·검색어로 나눠 읽을 수 있는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with admin_client() as admin:
+        project_id = await create_project(admin, "codes_100%")
+        login_id, password = await create_member(admin, project_id, "viewer")
+        invalid = (
+            await admin.patch(f"/api/projects/{project_id}", json={"name": None, "secret": "원문"}),
+            await admin.patch(f"/api/projects/{project_id}", json={"name": "  "}),
+            await admin.patch(f"/api/projects/{project_id}", json=["원문"]),
+            await admin.post("/api/projects", json={"name": "x", "description": None}),
+            await admin.post("/api/projects", json={"name": "가" * 101}),
+            await admin.get("/api/projects/not-a-uuid"),
+            await admin.delete(f"/api/projects/{project_id}/members/not-a-uuid"),
+            await admin.get("/api/admin/audit", params={"limit": 101}),
+            await admin.get("/api/admin/audit", params={"category": "unknown"}),
+            await admin.get("/api/admin/audit", params={"q": ""}),
+        )
+        for response in invalid:
+            assert response.status_code == 422, response.url
+            assert response.json() == {"error": {"code": "INVALID_REQUEST"}}
+
+        unchanged = await admin.patch(f"/api/projects/{project_id}", json={"name": None})
+        assert unchanged.status_code == 200
+        for path in (f"/api/projects/{uuid4()}", f"/api/projects/{uuid4()}/members"):
+            missing = await admin.get(path)
+            assert missing.status_code == 404
+            assert missing.json() == {"detail": {"code": "PROJECT_NOT_FOUND"}}
+
+        params: dict[str, str | int] = {"q": "CODES_100%", "category": "project", "limit": 1}
+        newest = (await admin.get("/api/admin/audit", params=params)).json()
+        assert newest["total"] >= 2 and newest["items"][0]["action"] == "project.updated"
+        assert newest["items"][0]["detail"]["fields"] == []
+        oldest = (await admin.get("/api/admin/audit", params={**params, "offset": 1})).json()
+        assert oldest["items"][0]["action"] == "project.created"
+        nothing = await admin.get("/api/admin/audit", params={"q": "codes%100"})
+        assert nothing.json() == {"items": [], "total": 0, "offset": 0, "limit": 50}
+
+    async with login(login_id, password) as viewer:
+        assert (await viewer.delete(f"/api/projects/{project_id}/members/{uuid4()}")).json() == {
+            "detail": {"code": "PROJECT_ROLE_REQUIRED"}
+        }
+        viewer.headers["X-CSRF-Token"] = "wrong"
+        denied = await viewer.put(f"/api/projects/{project_id}/pin")
+        assert denied.status_code == 403
+        assert denied.json() == {"detail": {"code": "CSRF_TOKEN_INVALID"}}
+        viewer.cookies.clear()
+        signed_out = await viewer.get("/api/projects")
+        assert signed_out.status_code == 401
+        assert signed_out.json() == {"detail": {"code": "AUTHENTICATION_REQUIRED"}}

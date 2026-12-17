@@ -12,7 +12,6 @@ import os
 from datetime import UTC, datetime
 from uuid import uuid4
 
-import httpx
 import pytest
 from sqlalchemy import delete, insert
 
@@ -20,8 +19,8 @@ from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models import Document
 from tests.fixtures.accounts import (
-    API_ROOT,
     admin_client,
+    api_client,
     create_member,
     create_project,
     insert_project,
@@ -49,7 +48,7 @@ async def test_only_system_admin_can_read_status() -> None:
     :return: 없음.
     """
 
-    async with httpx.AsyncClient(base_url=API_ROOT) as anonymous:
+    async with api_client() as anonymous:
         assert (await anonymous.get(STATUS_PATH)).status_code == 401
 
     async with admin_client() as admin:

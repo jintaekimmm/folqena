@@ -12,6 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const countUnrevokedAPIKeys = `-- name: CountUnrevokedAPIKeys :one
+SELECT count(*) FROM project_api_keys WHERE project_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) CountUnrevokedAPIKeys(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnrevokedAPIKeys, projectID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const findUsableAPIKey = `-- name: FindUsableAPIKey :one
 SELECT k.id, k.project_id, k.created_by, k.last_used_at
 FROM project_api_keys AS k
@@ -45,6 +56,146 @@ func (q *Queries) FindUsableAPIKey(ctx context.Context, arg FindUsableAPIKeyPara
 		&i.LastUsedAt,
 	)
 	return i, err
+}
+
+const insertAPIKey = `-- name: InsertAPIKey :one
+INSERT INTO project_api_keys (id, project_id, name, prefix, key_hash, role, created_by, created_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id, project_id, name, prefix, key_hash, role, created_by, created_at, expires_at, last_used_at, revoked_at
+`
+
+type InsertAPIKeyParams struct {
+	ID        uuid.UUID
+	ProjectID uuid.UUID
+	Name      string
+	Prefix    string
+	KeyHash   string
+	Role      string
+	CreatedBy uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt *time.Time
+}
+
+func (q *Queries) InsertAPIKey(ctx context.Context, arg InsertAPIKeyParams) (ProjectApiKey, error) {
+	row := q.db.QueryRow(ctx, insertAPIKey,
+		arg.ID,
+		arg.ProjectID,
+		arg.Name,
+		arg.Prefix,
+		arg.KeyHash,
+		arg.Role,
+		arg.CreatedBy,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	var i ProjectApiKey
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Prefix,
+		&i.KeyHash,
+		&i.Role,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const listProjectAPIKeys = `-- name: ListProjectAPIKeys :many
+SELECT id, project_id, name, prefix, key_hash, role, created_by, created_at, expires_at, last_used_at, revoked_at FROM project_api_keys WHERE project_id = $1 ORDER BY created_at DESC
+`
+
+// 폐기한 키도 함께 최근 만든 순으로 읽는다.
+func (q *Queries) ListProjectAPIKeys(ctx context.Context, projectID uuid.UUID) ([]ProjectApiKey, error) {
+	rows, err := q.db.Query(ctx, listProjectAPIKeys, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectApiKey
+	for rows.Next() {
+		var i ProjectApiKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Prefix,
+			&i.KeyHash,
+			&i.Role,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockProjectAPIKey = `-- name: LockProjectAPIKey :one
+SELECT id, project_id, name, prefix, key_hash, role, created_by, created_at, expires_at, last_used_at, revoked_at FROM project_api_keys WHERE id = $1 AND project_id = $2 FOR UPDATE
+`
+
+type LockProjectAPIKeyParams struct {
+	ID        uuid.UUID
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) LockProjectAPIKey(ctx context.Context, arg LockProjectAPIKeyParams) (ProjectApiKey, error) {
+	row := q.db.QueryRow(ctx, lockProjectAPIKey, arg.ID, arg.ProjectID)
+	var i ProjectApiKey
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Prefix,
+		&i.KeyHash,
+		&i.Role,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const revokeAPIKey = `-- name: RevokeAPIKey :exec
+UPDATE project_api_keys SET revoked_at = $1::timestamptz WHERE id = $2
+`
+
+type RevokeAPIKeyParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) RevokeAPIKey(ctx context.Context, arg RevokeAPIKeyParams) error {
+	_, err := q.db.Exec(ctx, revokeAPIKey, arg.Now, arg.ID)
+	return err
+}
+
+const revokeProjectAPIKeys = `-- name: RevokeProjectAPIKeys :exec
+UPDATE project_api_keys SET revoked_at = $1::timestamptz WHERE project_id = $2 AND revoked_at IS NULL
+`
+
+type RevokeProjectAPIKeysParams struct {
+	Now       time.Time
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) RevokeProjectAPIKeys(ctx context.Context, arg RevokeProjectAPIKeysParams) error {
+	_, err := q.db.Exec(ctx, revokeProjectAPIKeys, arg.Now, arg.ProjectID)
+	return err
 }
 
 const touchAPIKey = `-- name: TouchAPIKey :exec
