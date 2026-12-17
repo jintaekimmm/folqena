@@ -33,7 +33,7 @@
 - 키 원문(`fq_…`)은 만든 직후 한 번만 보인다.
 - 요청에 `Authorization: Bearer fq_…` 헤더를 붙인다. 대화·구성원·설정 같은 관리 기능은 키로 쓸 수 없다.
 
-API 경로와 입력 형식은 LOCAL 환경 서버의 `/openapi.json`(OpenAPI 명세)에 있다. PRODUCTION 환경에서는 이 주소를 열지 않는다.
+키로 쓸 수 있는 API의 경로와 입력·응답 형식은 [OpenAPI 명세](../server/internal/webapi/openapi.json)에 있다.
 
 ## 감사 기록
 

@@ -39,8 +39,8 @@ func (s *Service) Users(ctx context.Context) ([]sqlcgen.User, error) {
 	return users, err
 }
 
-// CreateUser는 활성 계정을 만든다.
-func (s *Service) CreateUser(ctx context.Context, actorID uuid.UUID, input NewUser) (sqlcgen.User, error) {
+// CreateUser는 활성 계정을 만든다. 서버 명령으로 만들면 actorID는 nil이다.
+func (s *Service) CreateUser(ctx context.Context, actorID *uuid.UUID, input NewUser) (sqlcgen.User, error) {
 	login, err := NormalizeLogin(input.Login)
 	if err != nil {
 		return sqlcgen.User{}, err
@@ -68,7 +68,7 @@ func (s *Service) CreateUser(ctx context.Context, actorID uuid.UUID, input NewUs
 		}
 
 		return audit.Record(ctx, queries, audit.Event{
-			Action: "user.created", ActorUserID: &actorID, TargetUserID: &user.ID,
+			Action: "user.created", ActorUserID: actorID, TargetUserID: &user.ID,
 			Detail: audit.Detail{"login": login, "is_system_admin": input.IsSystemAdmin},
 		})
 	})

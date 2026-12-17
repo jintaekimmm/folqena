@@ -1,6 +1,6 @@
 // Package logging은 고정 이벤트 이름과 식별자·수치만 JSON 한 줄로 표준 출력에 기록한다.
 //
-// 형식은 Python API의 로그(src/domain/common/logging.py)와 같다. 질의·문서 본문·파일 이름·인증 헤더를
+// 형식은 worker의 로그(src/domain/common/logging.py)와 같다. 질의·문서 본문·파일 이름·인증 헤더를
 // 넘기지 않는 것은 호출자의 책임이다. 오류 문구는 입력값이 섞일 수 있어 설정으로 켰을 때만 기록한다.
 package logging
 

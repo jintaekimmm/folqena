@@ -2,9 +2,9 @@
 # docker/backup으로 만든 디렉터리를 선택한 환경에 복원한다. 현재 DB·Garage·OpenSearch 데이터를 백업 시점으로
 # 바꾸므로 `--confirm-overwrite`가 있어야만 실행한다.
 #
-# 순서: manifest의 파일별 SHA-256 확인 → api·mcp·worker·gateway·garage·opensearch 중지 → 앱 DB·Gateway DB를
+# 순서: manifest의 파일별 SHA-256 확인 → api·worker·gateway·garage·opensearch 중지 → 앱 DB·Gateway DB를
 # 지우고 다시 만든 뒤 pg_restore → Garage·OpenSearch 볼륨 내용을 비우고 tar.gz 풀기 → migration(백업이
-# 이전 revision이면 올림) → 원래 실행 중이던 서비스 시작 → docker/doctor.
+# 이전 버전이면 올림) → 원래 실행 중이던 서비스 시작 → docker/doctor.
 # env 파일·인증서는 덮어쓰지 않는다(백업의 env는 비교용으로만 쓰고, 다르면 경고만 출력한다).
 # 체크섬이 맞지 않거나 어느 단계든 실패하면 종료 코드 1로 끝난다. 실패하면 서비스를 자동으로 시작하지 않는다.
 set -eu
@@ -93,14 +93,14 @@ verify_manifest
 
 running=$(docker/compose "$environment" --profile gateway ps --status running --services 2>/dev/null || true)
 restart_list=""
-for service in api mcp worker gateway garage opensearch proxy; do
+for service in api worker gateway garage opensearch proxy; do
   if printf '%s\n' "$running" | grep -qx "$service"; then
     restart_list="$restart_list $service"
   fi
 done
 
 echo "stopping services"
-docker/compose "$environment" --profile gateway stop api mcp worker gateway garage opensearch
+docker/compose "$environment" --profile gateway stop api worker gateway garage opensearch
 docker/compose "$environment" up -d --wait postgres
 
 app_database=$(env_value DB_NAME folqena)

@@ -1,6 +1,6 @@
 // Package config는 프로세스 환경변수에서 Go 서버 설정을 읽고 검증한다.
 //
-// 변수 이름·기본값·허용 범위는 Python API(src/domain/common/config.py, src/api/config.py)와 같다.
+// worker와 함께 쓰는 변수의 기본값·허용 범위는 src/domain/common/config.py와 같다.
 // env 파일은 읽지 않는다(Compose가 환경변수로 넘긴다). 오류 문구에는 변수 이름만 넣고 값은 넣지 않는다.
 package config
 

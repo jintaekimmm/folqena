@@ -63,7 +63,7 @@ func checkPasswordPolicy(password string) error {
 }
 
 // hashPassword는 비밀번호를 무작위 솔트의 scrypt로 해시해 `scrypt$N$r$p$솔트$해시` 문자열로 만든다.
-// Python 관리 명령(src/api/services/accounts.py)과 같은 형식이다.
+// v0.4까지 만든 계정의 해시와 같은 형식이다.
 func hashPassword(password string) (string, error) {
 	salt := make([]byte, saltBytes)
 	// crypto/rand.Read는 실패하면 프로세스를 멈추므로 오류를 돌려주지 않는다.

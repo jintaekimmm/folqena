@@ -14,18 +14,18 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from api.search_generation import alias_indexes, move_alias
-from api.search_index import (
+from domain.search.chunk_index import (
+    CHUNK_INDEX_GENERATION,
+    EMBEDDING_DIMENSION,
+    chunk_index_definition,
+)
+from provision.search_generation import alias_indexes, move_alias
+from provision.search_index import (
     SearchIndexError,
     SearchIndexSettings,
     create_client,
     ensure_index,
     verify_analysis,
-)
-from domain.search.chunk_index import (
-    CHUNK_INDEX_GENERATION,
-    EMBEDDING_DIMENSION,
-    chunk_index_definition,
 )
 
 pytestmark = pytest.mark.integration

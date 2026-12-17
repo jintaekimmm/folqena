@@ -32,7 +32,7 @@ var sourceFields = []string{
 	"body", "page_nos", "source_refs", "review_issue_ids", "content_sha256",
 }
 
-// buildBody는 OpenSearch 검색 요청 본문을 만든다. Python API의 build_search_body와 같은 본문이며,
+// buildBody는 OpenSearch 검색 요청 본문을 만든다. 평가로 정한 검색식이며,
 // 두 구현은 tests/fixtures/search_bodies.json으로 함께 검사한다.
 //
 // 프로젝트·삭제 필터는 키워드와 벡터 후보 단계에 모두 넣는다. extraTerms는 키워드 검색에만 더한다.

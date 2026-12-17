@@ -25,7 +25,7 @@ import (
 const (
 	requestTimeout = 10 * time.Second
 	// 업로드 원본의 최대 크기(src/domain/common/system_settings.py의 MAX_UPLOAD_BYTES 최대치)다.
-	// 결과 크기 상한을 낮춘 뒤에도 이전에 저장한 결과를 읽을 수 있게 Python API와 같은 값까지 받는다.
+	// 결과 크기 상한을 낮춘 뒤에도 이전에 저장한 결과를 읽을 수 있게 설정 상한보다 크게 받는다.
 	maxUploadBytes = 10 << 20
 	// 저장소에서 동시에 읽을 객체 수. 결과 JSON을 메모리에 모두 올리므로 컨테이너 메모리 안으로 제한한다.
 	concurrentReads = 4

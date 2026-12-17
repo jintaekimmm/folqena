@@ -1,5 +1,5 @@
 """
-APP_ENV로 선택한 환경 파일과 프로세스 환경변수에서 API·워커 공통 설정을 읽는다.
+APP_ENV로 선택한 환경 파일과 프로세스 환경변수에서 worker와 운영 명령의 설정을 읽는다.
 
 LOCAL은 .env.local, DEVELOPMENT는 .env.dev, PRODUCTION은 .env를 선택한다.
 APP_ENV를 지정하지 않으면 PRODUCTION을 사용하며, 다른 환경 파일로 대체하지 않는다.
@@ -35,7 +35,7 @@ ENV_FILES = {
 
 class Settings(BaseSettings):
     """
-    API와 worker가 함께 쓰는 설정(DB 연결·시간 제한·heartbeat 등)이다.
+    worker와 운영 명령이 쓰는 설정(DB 연결·시간 제한·heartbeat 등)이다.
     """
 
     model_config = SettingsConfigDict(
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_policy(self) -> Self:
         """
-        API와 워커가 공유하는 heartbeat 만료 간격과 문서·색인 작업의 필수 설정을 검증한다.
+        heartbeat 만료 간격과 문서·색인 작업의 필수 설정을 검증한다.
 
         :return: 처리 정책 검증을 마친 설정 객체 자신.
         :raises ValueError: heartbeat 만료 시간이 기록 간격에 비해 너무 짧은 경우, 문서 처리에

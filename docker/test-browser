@@ -23,7 +23,7 @@ PY
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
-docker/documents-test-compose build api-test server-test worker-test checks
+docker/documents-test-compose build api-test worker-test checks
 docker/documents-test-compose up -d --wait postgres-test
 docker/documents-test-compose up -d garage-test
 docker/documents-test-compose run --rm garage-test-init
@@ -31,5 +31,5 @@ docker/documents-test-compose up -d --wait garage-test
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --no-deps --rm checks /app/.venv/bin/pytest tests/integration/test_document_queue.py
-docker/documents-test-compose up -d --wait api-test server-test worker-test proxy-test
+docker/documents-test-compose up -d --wait api-test worker-test proxy-test
 docker/documents-test-compose run --no-deps --rm checks

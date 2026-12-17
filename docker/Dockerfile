@@ -31,21 +31,11 @@ COPY .env.example .env.local.example ./
 RUN uv sync --locked
 CMD ["/app/.venv/bin/pytest", "tests/unit"]
 
-# 관리·채팅 화면(React SPA)은 Node로 빌드만 하고 결과 정적 파일만 runtime에 복사한다.
-FROM node:22.23.5-bookworm-slim AS frontend
-WORKDIR /frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
-COPY frontend/ ./
-RUN npm run build
-
+# 운영 명령(검색 준비·Gateway DB 준비)과 OCR 없는 worker가 쓰는 기본 이미지. HTTP 서버는 docker/Dockerfile.server다.
 FROM python:3.13.18-slim-bookworm AS runtime
 ARG DEBIAN_SECURITY_UPDATES
 RUN echo "Debian security updates as of ${DEBIAN_SECURITY_UPDATES}" \
     && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
-# 비포함 한글 폰트가 있는 PDF도 페이지 미리보기에서 렌더할 수 있도록 공개 폰트를 고정한다.
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum=20200506-1 \
-    && rm -rf /var/lib/apt/lists/*
 # 실행 이미지는 uv로 만든 가상환경만 쓴다. 기본 이미지의 pip(내장 msgpack·urllib3 등)는 쓰지 않으면서
 # 스캔에서 취약점으로 잡히므로 지운다.
 RUN python -m pip uninstall --yes pip
@@ -53,13 +43,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/.venv/bin:$PATH"
 RUN groupadd --gid 10001 folqena && useradd --uid 10001 --gid 10001 --no-create-home folqena
 WORKDIR /app
 COPY --from=base /app/.venv /app/.venv
-COPY --from=frontend /frontend/dist /app/web
 # 배포 이미지에 프로젝트 라이선스와 제3자 고지·폰트 라이선스 원문을 함께 둔다.
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
 USER 10001:10001
-EXPOSE 8000
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--timeout-graceful-shutdown", "25", "--no-access-log"]
+CMD ["python", "-m", "worker.main"]
 
 # RapidOCR/ONNX Runtime wheel은 소스·문서 변경과 별도 계층에서 설치한다.
 FROM toolchain AS ocr-dependencies
@@ -95,7 +83,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cp /usr/share/tesseract-ocr/5/tessdata/eng.traineddata /opt/word-spacing/tessdata/ \
     && rm -rf /var/lib/apt/lists/*
 
-# 레이아웃·표 구조 모델과 공백 보조 인식기는 API/기본 OCR 이미지와 분리한 구조 worker에만 설치한다.
+# 레이아웃·표 구조 모델과 공백 보조 인식기는 기본 이미지·OCR 이미지와 분리한 구조 worker에만 설치한다.
 FROM ocr-dependencies AS structure-runtime
 # torch 등 큰 의존성은 소스와 분리한 계층에 먼저 설치한다. 소스만 바뀌면 이 계층(수 GB)을 다시 만들지 않는다.
 RUN uv sync --locked --no-dev --no-install-project --extra ocr --extra structure
@@ -117,7 +105,7 @@ FROM ocr-checks AS ocr-tests
 ARG OCR_EXTRA=ocr
 RUN uv sync --locked --extra "$OCR_EXTRA"
 
-# OCR worker의 추론 wheel은 분리하고 API의 기본 이미지는 유지한다.
+# OCR worker의 추론 wheel은 기본 이미지와 분리한다.
 FROM ocr-checks AS ocr-runtime
 ENV PATH="/app/.venv/bin:$PATH" XDG_CACHE_HOME=/tmp/cache
 # 실행 이미지는 uv로 만든 가상환경만 쓴다. 기본 이미지의 pip(내장 msgpack·urllib3 등)는 쓰지 않으면서

@@ -1,5 +1,5 @@
 // 프로젝트 아이콘·색 목록과 표시 부품, 아이콘·색 고르기 부품.
-// 아이콘·색 이름은 서버 허용 목록(src/api/services/projects.py의 ProjectIconName·ProjectColor)과 같아야 한다.
+// 아이콘·색 이름은 서버 허용 목록(server/internal/projects/projects.go의 Icons·Colors)과 같아야 한다.
 // Tailwind가 클래스를 찾을 수 있도록 색별 클래스는 문자열 그대로 적는다.
 import {
     BookOpenText,

@@ -2,7 +2,7 @@
 # 선택한 환경(LOCAL·DEVELOPMENT·PRODUCTION)의 설치·실행 상태를 읽기만 하여 점검한다.
 #
 # 검사: env 파일, 인증서 만료일(HTTPS·OpenSearch), Docker 데몬, 공용 네트워크 folqena-net, 저장소 디스크 여유, 서비스별 컨테이너 상태와
-# healthcheck, DB schema revision, 활성 시스템 관리자 수, 문서·색인 작업 상태별 개수, HTTPS /health 응답.
+# healthcheck, DB schema 버전, 활성 시스템 관리자 수, 문서·색인 작업 상태별 개수, HTTPS /health 응답.
 # 각 줄을 OK·WARN·FAIL로 출력하고 FAIL이 하나라도 있으면 종료 코드 1, 아니면 0으로 끝난다.
 # 서비스를 시작·중지하거나 DB·파일을 바꾸지 않는다. 비밀 값·문서 이름·본문은 출력하지 않는다.
 set -eu
@@ -163,7 +163,7 @@ else
   report OK "repository disk ${available_gb}GB free"
 fi
 
-for service in postgres api mcp proxy worker; do
+for service in postgres api proxy worker; do
   check_service "$service" required
 done
 
@@ -174,7 +174,7 @@ if [ "$(env_value SEARCH_ENABLED false)" = true ]; then
   check_service opensearch required
   # 컨테이너가 healthy여도 OpenSearch가 임베딩 모델을 다시 올리는 동안(재시작 뒤 1~3분)은 검색이 안 된다.
   # 실제 검색 요청 한 번으로 확인하고, 일시적일 수 있어 경고로 둔다.
-  search_state=$(docker/compose "$environment" exec -T api python -m api.search_ready 2>/dev/null || true)
+  search_state=$(docker/compose "$environment" exec -T api /usr/local/bin/folqena-server search-ready 2>/dev/null || true)
   if [ "$search_state" = ready ]; then
     report OK "search responds (embedding model deployed)"
   else
@@ -194,14 +194,14 @@ else
   report OK "answers disabled: chat shows relevant passages without a model"
 fi
 
-expected_revision=$(sed -n 's/^SCHEMA_REVISION = "\(.*\)"$/\1/p' src/domain/common/database.py)
-current_revision=$(query 'SELECT version_num FROM alembic_version' || true)
-if [ -z "$current_revision" ]; then
-  report FAIL "database revision unknown (database not reachable or not migrated)"
-elif [ "$current_revision" = "$expected_revision" ]; then
-  report OK "database revision $current_revision"
+expected_schema=$(sed -n 's/^SCHEMA_VERSION = \([0-9]*\)$/\1/p' src/domain/common/database.py)
+current_schema=$(query 'SELECT max(version_id) FROM goose_db_version WHERE is_applied' || true)
+if [ -z "$current_schema" ]; then
+  report FAIL "database schema version unknown (database not reachable, or not migrated: docker/compose $environment run --rm migrate)"
+elif [ "$current_schema" = "$expected_schema" ]; then
+  report OK "database schema version $current_schema"
 else
-  report FAIL "database revision $current_revision, code expects $expected_revision (run docker/compose $environment run --rm migrate)"
+  report FAIL "database schema version $current_schema, code expects $expected_schema (run docker/compose $environment run --rm migrate)"
 fi
 
 admins=$(query 'SELECT count(*) FROM users WHERE is_system_admin AND is_active' || true)
@@ -217,7 +217,7 @@ if [ "$environment" = LOCAL ] && [ -f .runtime/local/initial-admin-password ]; t
   report OK "first administrator password still in .runtime/local/initial-admin-password (delete it after changing the password)"
 fi
 
-if [ -n "$current_revision" ]; then
+if [ -n "$current_schema" ]; then
   documents=$(query "SELECT coalesce(string_agg(status || '=' || total, ' ' ORDER BY status), 'none') FROM (SELECT status, count(*) AS total FROM documents WHERE deleted_at IS NULL GROUP BY status) AS counts")
   failed_documents=$(query "SELECT count(*) FROM documents WHERE deleted_at IS NULL AND status = 'failed'")
   if [ "$failed_documents" -gt 0 ]; then

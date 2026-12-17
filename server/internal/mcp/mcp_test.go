@@ -133,7 +133,7 @@ func TestOriginAllowed(t *testing.T) {
 	}
 }
 
-// TestIsoTime은 Python isoformat처럼 마이크로초가 0이면 생략하는지 확인한다.
+// TestIsoTime은 마이크로초가 0이면 생략하는지 확인한다.
 func TestIsoTime(t *testing.T) {
 	value := time.Date(2026, 12, 17, 9, 0, 0, 1000, time.FixedZone("KST", 9*3600))
 	if text := isoTime(value); text != "2026-12-17T00:00:00.000001+00:00" {

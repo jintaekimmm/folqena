@@ -1,8 +1,13 @@
-// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 화면과 API 키 클라이언트가 쓰는 /api 경로와
-// MCP 서버(/mcp), /health를 제공한다.
+// folqena-server는 화면과 HTTP API(/api, /mcp, /health)를 제공하고 운영 명령을 실행한다.
 //
-// 인자 없이 실행하면 서버를 시작하고, healthcheck 인자는 같은 컨테이너의 /health가 200이면 종료 코드 0으로
-// 끝난다. 설정이 잘못됐으면 변수 이름만 출력하고 종료 코드 1로 끝난다.
+// 인자 없이 실행하면 서버를 시작한다. 명령은 다음과 같으며 성공하면 종료 코드 0, 실패하면 1이다.
+//
+//	healthcheck    같은 컨테이너의 서버가 응답하는지 확인한다
+//	migrate        DB 구조를 최신 버전으로 올린다
+//	create-admin   시스템 관리자 계정을 만든다(비밀번호는 표준 입력)
+//	search-ready   검색이 실제로 답하는지 확인한다
+//
+// 설정이 잘못됐으면 변수 이름만 출력하고 종료 코드 1로 끝난다.
 package main
 
 import (
@@ -33,20 +38,25 @@ import (
 	"folqena/server/internal/storage"
 	"folqena/server/internal/systemsettings"
 	"folqena/server/internal/webapi"
+	"folqena/server/internal/webui"
 )
 
 const (
-	listenAddress      = ":8000"
-	shutdownTimeout    = 25 * time.Second
-	healthcheckTimeout = 3 * time.Second
+	listenAddress   = ":8000"
+	shutdownTimeout = 25 * time.Second
+	// webRoot는 이미지를 만들 때 빌드한 화면을 넣은 폴더다(docker/Dockerfile.server).
+	webRoot = "/app/web"
 	// previewFontRoot는 이미지를 만들 때 usr/share/fonts 아래에 글꼴만 넣은 폴더다(docker/Dockerfile.server).
 	previewFontRoot = "/app/preview-fonts"
 )
 
+// errStartFailed는 서버가 시작하지 못했다는 것만 알린다. 이유는 로그 정책에 맞춰 로그에 남긴다.
+var errStartFailed = errors.New("API_START_FAILED")
+
 // version은 빌드할 때 pyproject.toml의 version으로 채운다.
 var version = "development"
 
-// main은 인자에 따라 서버나 상태 검사를 실행하고 실패하면 종료 코드 1로 끝난다.
+// main은 설정을 읽어 명령을 실행하고 실패하면 종료 코드 1로 끝난다.
 func main() {
 	settings, err := config.Load()
 	if err != nil {
@@ -54,51 +64,43 @@ func main() {
 		os.Exit(1)
 	}
 
-	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
-		err = checkHealth(settings.AllowedHosts[0])
-	} else {
-		err = serve(settings)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	err = run(ctx, settings, os.Args[1:])
+	stop()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// checkHealth는 허용된 Host 헤더로 /health를 불러 200인지 확인한다.
-func checkHealth(allowedHost string) error {
-	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1"+listenAddress+"/health", nil)
-	if err != nil {
-		return err
-	}
-	request.Host = allowedHost
-	if allowedHost == "*" {
-		request.Host = "localhost"
+// run은 첫 인자로 고른 명령을 실행한다. 인자가 없으면 서버를 실행한다.
+func run(ctx context.Context, settings config.Settings, arguments []string) error {
+	root := logging.New(os.Stdout, settings.LogErrorMessages)
+	if len(arguments) == 0 {
+		return serve(ctx, settings, root)
 	}
 
-	client := &http.Client{Timeout: healthcheckTimeout}
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return errors.New("unhealthy")
+	switch arguments[0] {
+	case "healthcheck":
+		return checkHealth(settings)
+	case "migrate":
+		return migrate(ctx, settings, root)
+	case "create-admin":
+		return createAdmin(ctx, settings, root, arguments[1:])
+	case "search-ready":
+		return checkSearch(ctx, settings, root)
 	}
 
-	return nil
+	return errors.New("unknown command: use healthcheck, migrate, create-admin, or search-ready")
 }
 
-// serve는 연결을 준비해 HTTP 서버를 실행하고, SIGTERM·SIGINT를 받으면 처리 중인 요청을 기다린 뒤 끝낸다.
-func serve(settings config.Settings) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-
-	root := logging.New(os.Stdout, settings.LogErrorMessages)
+// serve는 연결을 준비해 HTTP 서버를 실행하고, ctx가 끝나면 처리 중인 요청을 기다린 뒤 끝낸다.
+func serve(ctx context.Context, settings config.Settings, root logging.Logger) error {
 	logger := root.Component("folqena.server")
 	handler, closeConnections, err := newHandler(ctx, settings, root)
 	if err != nil {
 		logger.Failure("API_START_FAILED", err)
-		return err
+		return errStartFailed
 	}
 	defer closeConnections()
 
@@ -116,7 +118,7 @@ func serve(settings config.Settings) error {
 	select {
 	case err := <-failed:
 		logger.Failure("API_START_FAILED", err)
-		return err
+		return errStartFailed
 	case <-ctx.Done():
 	}
 
@@ -192,6 +194,8 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		SecureCookie:     settings.SecureCookie,
 		Logger:           root.Component("folqena.api"),
 	}).Register(router)
+
+	webui.Register(router, webRoot)
 
 	return router, store.Close, nil
 }

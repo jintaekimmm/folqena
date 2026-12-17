@@ -1,10 +1,10 @@
 """
 실행 중인 MCP 서버(`/mcp`)를 실제 HTTP로 호출해 외부 AI 도구가 기대하는 동작을 검사한다.
 
-검사 대상은 TEST_MCP_URL의 서버다. 서버 코드를 불러오지 않으므로 구현 언어가 바뀌어도 같은 검사를
-쓴다. 같은 서버의 HTTP 검색·사용량 API도 함께 검사한다.
+배포와 같은 HTTPS 프록시로 요청하며 서버 코드를 불러오지 않는다.
+HTTP 검색·사용량 API도 함께 검사한다.
 
-프로젝트·API 키·문서는 api-test의 HTTP API와 실제 worker로 준비한다. 임베딩 모델이 없는
+프로젝트·API 키·문서는 HTTP API와 실제 worker로 준비한다. 임베딩 모델이 없는
 환경이라 검색용 chunk는 테스트 OpenSearch에 직접 넣고 키워드 검색으로 확인한다.
 
 문서 테스트 전용 DB가 아니거나 OpenSearch 호스트가 opensearch-test가 아니면 실행을 거부한다.
@@ -28,14 +28,14 @@ from docx import Document as WordDocument
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.search_index import SearchIndexSettings, create_client
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models.account import ProjectApiKey
 from domain.models.document import Document
 from domain.models.usage import UsageRun
 from domain.search.chunk_index import CHUNK_INDEX_ALIAS, chunk_document_id
-from tests.fixtures.accounts import admin_client, check_target, create_project
+from provision.search_index import SearchIndexSettings, create_client
+from tests.fixtures.accounts import admin_client, api_client, check_target, create_project
 from tests.fixtures.documents import make_docx
 from tests.fixtures.office import make_pptx
 
@@ -44,7 +44,6 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("TEST_MCP") != "1", reason="isolated MCP stack required"),
 ]
 
-MCP_URL = os.environ.get("TEST_MCP_URL", "http://api-test:8000")
 FINISHED_STATUSES = ("succeeded", "needs_review", "failed", "cancelled")
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -121,7 +120,7 @@ async def post_mcp(
     if key is not None:
         sent["Authorization"] = f"Bearer {key}"
 
-    async with httpx.AsyncClient(base_url=MCP_URL, timeout=30, trust_env=False) as client:
+    async with api_client() as client:
         return await client.post("/mcp", content=content, headers=sent | (headers or {}))
 
 
@@ -383,7 +382,7 @@ async def test_transport_rules() -> None:
     """
 
     async with mcp_project() as project:
-        async with httpx.AsyncClient(base_url=MCP_URL, timeout=30, trust_env=False) as client:
+        async with api_client() as client:
             stream = await client.get("/mcp", headers={"Authorization": f"Bearer {project.key}"})
         assert stream.status_code == 405
         assert stream.headers["allow"] == "POST"
@@ -799,7 +798,7 @@ async def test_search_api_returns_locations_and_records_usage() -> None:
             :return: HTTP 응답.
             """
 
-            async with httpx.AsyncClient(base_url=MCP_URL, timeout=30, trust_env=False) as client:
+            async with api_client() as client:
                 return await client.post(
                     f"{path}/search", json=payload, headers={"Authorization": f"Bearer {key}"}
                 )
@@ -848,10 +847,8 @@ async def test_search_api_returns_locations_and_records_usage() -> None:
         await assert_refused(await search(keyword, key="fq_wrong"), 401, "API_KEY_INVALID")
         await assert_refused(await search(keyword, path=other.path), 404, "PROJECT_NOT_FOUND")
 
-        cookies = dict(project.admin.cookies)
-        async with httpx.AsyncClient(
-            base_url=MCP_URL, cookies=cookies, timeout=30, trust_env=False
-        ) as admin:
+        async with api_client() as admin:
+            admin.cookies.update(project.admin.cookies)
             usage = (await admin.get(f"{project.path}/usage")).json()
 
     totals = usage["totals"]

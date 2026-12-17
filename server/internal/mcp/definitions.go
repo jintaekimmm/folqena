@@ -1,6 +1,6 @@
 package mcp
 
-// 안내 문구와 도구 정의는 Python 구현(src/api/routes/mcp.py, src/api/services/mcp_tools.py)과 같은 내용이다.
+// 안내 문구와 도구 이름·인자는 외부 AI 도구가 쓰는 계약이므로 기존 이름과 뜻을 바꾸지 않는다.
 // 입력 조건을 바꾸면 arguments.go의 검증도 함께 바꾼다.
 
 const serverName = "folqena"

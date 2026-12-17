@@ -21,6 +21,14 @@ x-runtime: &runtime
   networks: [folqena]
   stop_grace_period: 30s
 
+x-server: &server
+  <<: *runtime
+  image: folqena-server:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.server
+    target: runtime
+
 x-app-environment: &app-environment
   APP_ENV: ${APP_ENV:?Use docker/compose}
   DB_HOST: ${DB_HOST:?Set DB_HOST}
@@ -41,21 +49,6 @@ x-app-environment: &app-environment
   LOG_EXCEPTION_MESSAGES: ${LOG_EXCEPTION_MESSAGES:-false}
   HEARTBEAT_INTERVAL_SECONDS: '10'
   HEARTBEAT_MAX_AGE_SECONDS: '45'
-
-x-answers-environment: &answers-environment
-  # 문서 근거 답변. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
-  ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
-  GATEWAY_HOST: ${GATEWAY_HOST:-}
-  GATEWAY_PORT: ${GATEWAY_PORT:-4000}
-  GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
-  # 서버 기본 모델(GATEWAY_UPSTREAM_MODEL)을 정했을 때만 Gateway의 `local-chat`을 기본으로 쓴다.
-  # 비어 있으면 시스템 관리자가 웹에서 고를 때까지 답변 모델이 없다(채팅은 근거 문단).
-  GATEWAY_MODEL: ${GATEWAY_UPSTREAM_MODEL:+local-chat}
-  # 시스템 관리자의 답변 모델 변경. 비우면 꺼진다. 이 키로 Gateway에 사용자 지정 모델을 등록한다.
-  GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:-}
-  GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
-  # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
-  ANSWER_MODE: ${ANSWER_MODE:-rag}
 
 services:
   postgres:
@@ -92,11 +85,12 @@ services:
       driver: json-file
       options: {max-size: 10m, max-file: '3'}
 
+  # DB 구조를 최신 버전으로 올리는 명시적 배포 단계. 서버와 worker는 시작할 때 구조를 바꾸지 않는다.
   migrate:
-    <<: *runtime
+    <<: *server
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.migrate]
+    command: [migrate]
     environment:
       <<: *app-environment
       DOCUMENTS_ENABLED: 'false'
@@ -106,23 +100,23 @@ services:
   # 명시적 계정 관리 명령(첫 시스템 관리자 생성). 비밀번호는 표준 입력으로 받는다.
   #   docker/compose LOCAL --profile tools run --rm -T manage create-admin --login admin --display-name 관리자
   manage:
-    <<: *runtime
+    <<: *server
     profiles: [tools]
     restart: 'no'
-    entrypoint: [python, -m, api.manage]
-    command: [--help]
+    command: [create-admin, --help]
     environment:
       <<: *app-environment
     depends_on:
       postgres: {condition: service_healthy}
 
+  # HTTP 서버(Go). 화면, /api/, MCP(/mcp)를 처리한다.
   api:
-    <<: *runtime
-    # 자원 상한. 기본값은 공통 실행 설정과 같다(.env.example의 자원 배분 참고).
+    <<: *server
+    # 자원 상한. 기본값은 .env.example의 자원 배분과 같다.
     mem_limit: ${API_MEM_LIMIT:-512m}
     cpus: ${API_CPUS:-1.0}
     environment:
-      <<: [*app-environment, *answers-environment]
+      <<: *app-environment
       # 인증된 프로젝트의 chunk 검색 API. 켜려면 인덱스·모델 준비가 먼저 필요하다.
       SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
       SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
@@ -130,44 +124,26 @@ services:
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
       # 로그인 세션 쿠키 Secure. HTTPS 프록시 뒤라 기본 true(운영 필수).
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      # 컨테이너 메모리 상한에 닿기 전에 메모리를 정리하게 한다.
+      GOMEMLIMIT: ${API_GOMEMLIMIT:-400MiB}
+      # 문서 근거 답변. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
+      ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
+      GATEWAY_HOST: ${GATEWAY_HOST:-}
+      GATEWAY_PORT: ${GATEWAY_PORT:-4000}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      # 서버 기본 모델(GATEWAY_UPSTREAM_MODEL)을 정했을 때만 Gateway의 `local-chat`을 기본으로 쓴다.
+      # 비어 있으면 시스템 관리자가 웹에서 고를 때까지 답변 모델이 없다(채팅은 근거 문단).
+      GATEWAY_MODEL: ${GATEWAY_UPSTREAM_MODEL:+local-chat}
+      # 시스템 관리자의 답변 모델 변경. 비우면 꺼진다. 이 키로 Gateway에 사용자 지정 모델을 등록한다.
+      GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:-}
+      GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
+      # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
+      ANSWER_MODE: ${ANSWER_MODE:-rag}
     volumes:
       - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
     networks:
       folqena:
         aliases: ["${API_HOST:?Set unique API_HOST}"]
-    depends_on:
-      postgres: {condition: service_healthy}
-    healthcheck:
-      test: [CMD, python, -m, api.healthcheck, api]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-
-  # Go 서버. /api/ 경로와 MCP(/mcp)를 처리한다. 정적 화면은 api 서비스가 보낸다.
-  mcp:
-    <<: *runtime
-    image: folqena-server:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.server
-      target: runtime
-    mem_limit: ${MCP_MEM_LIMIT:-512m}
-    cpus: ${MCP_CPUS:-1.0}
-    environment:
-      <<: [*app-environment, *answers-environment]
-      SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
-      SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
-      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
-      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
-      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
-      # 컨테이너 메모리 상한에 닿기 전에 메모리를 정리하게 한다.
-      GOMEMLIMIT: ${MCP_GOMEMLIMIT:-400MiB}
-    volumes:
-      - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
-    networks:
-      folqena:
-        aliases: ["${API_HOST:?Set unique API_HOST}-mcp"]
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
@@ -198,7 +174,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -m, api.healthcheck, worker]
+      test: [CMD, python, -m, worker.healthcheck]
       interval: 15s
       timeout: 8s
       retries: 3
@@ -511,7 +487,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.search_index]
+    command: [python, -m, provision.search_index]
     environment:
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
@@ -525,7 +501,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.search_model]
+    command: [python, -m, provision.search_model]
     environment:
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
@@ -541,7 +517,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    entrypoint: [python, -m, api.search_generation]
+    entrypoint: [python, -m, provision.search_generation]
     command: [status]
     environment:
       <<: *app-environment
@@ -561,11 +537,7 @@ services:
     user: '101:101'
     environment:
       API_UPSTREAM: ${API_HOST:?Set API_HOST}:8000
-      # /mcp를 처리할 서버. Python API로 되돌리려면 env에 MCP_UPSTREAM=<API_HOST 값>:8000을 넣는다.
-      MCP_UPSTREAM: ${MCP_UPSTREAM:-${API_HOST}-mcp:8000}
-      # /api/ 경로를 처리할 서버. 되돌리는 방법은 MCP_UPSTREAM과 같다.
-      WEB_API_UPSTREAM: ${WEB_API_UPSTREAM:-${API_HOST}-mcp:8000}
-      NGINX_ENVSUBST_FILTER: '^(API|WEB_API|MCP)_UPSTREAM$$'
+      NGINX_ENVSUBST_FILTER: '^API_UPSTREAM$$'
     ports:
       - '${HTTPS_PORT:?Set HTTPS_PORT}:8443'
     volumes:
@@ -579,7 +551,6 @@ services:
     networks: [folqena]
     depends_on:
       api: {condition: service_healthy}
-      mcp: {condition: service_healthy}
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64

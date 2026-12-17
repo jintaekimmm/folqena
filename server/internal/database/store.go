@@ -1,6 +1,6 @@
 // Package database는 PostgreSQL 연결 풀을 만들고, 서버가 쓰는 조회·기록을 제한 시간과 함께 제공한다.
 //
-// SQL은 db/queries에 있고 sqlcgen은 sqlc가 생성한다. DB 구조는 Alembic(src/api/migrations)만 바꾼다.
+// SQL은 db/queries에 있고 sqlcgen은 sqlc가 생성한다. DB 구조는 db/migrations의 새 파일로만 바꾼다.
 // 연결은 쿼리마다 풀에서 빌려 바로 돌려주므로, 검색 엔진·저장소를 기다리는 동안 연결을 쥐지 않는다.
 package database
 
@@ -27,6 +27,8 @@ import (
 var (
 	// ErrUnavailable은 연결·제한 시간·SQL 실패다. HTTP 503 DATABASE_UNAVAILABLE로 알린다.
 	ErrUnavailable = errors.New("database unavailable")
+	// errInvalidSettings에는 비밀번호가 섞일 수 있는 원래 오류를 넣지 않는다.
+	errInvalidSettings = errors.New("invalid database settings")
 	// ErrNotFound는 조건에 맞는 행이 없는 경우다.
 	ErrNotFound = errors.New("row not found")
 )
@@ -77,15 +79,9 @@ type ModelCall struct {
 
 // Open은 연결 풀을 만든다. 실제 연결은 첫 쿼리 때 맺는다. 다 쓴 뒤 Close는 호출자가 한다.
 func Open(ctx context.Context, settings config.Database) (*Store, error) {
-	address := url.URL{
-		Scheme: "postgres",
-		User:   url.UserPassword(settings.Username, settings.Password),
-		Host:   net.JoinHostPort(settings.Host, strconv.Itoa(settings.Port)),
-		Path:   settings.Name,
-	}
-	poolConfig, err := pgxpool.ParseConfig(address.String())
+	poolConfig, err := pgxpool.ParseConfig(address(settings))
 	if err != nil {
-		return nil, errors.New("invalid database settings")
+		return nil, errInvalidSettings
 	}
 
 	poolConfig.MaxConns = int32(settings.PoolSize)
@@ -98,6 +94,30 @@ func Open(ctx context.Context, settings config.Database) (*Store, error) {
 	}
 
 	return &Store{pool: pool, queries: sqlcgen.New(pool), timeout: settings.Timeout}, nil
+}
+
+// ConnectionConfig는 풀 없이 직접 연결하는 명령(migrate)의 접속 설정을 만든다.
+func ConnectionConfig(settings config.Database) (*pgx.ConnConfig, error) {
+	connectionConfig, err := pgx.ParseConfig(address(settings))
+	if err != nil {
+		return nil, errInvalidSettings
+	}
+	connectionConfig.ConnectTimeout = settings.Timeout
+	connectionConfig.RuntimeParams["application_name"] = "folqena"
+
+	return connectionConfig, nil
+}
+
+// address는 접속 정보를 PostgreSQL URL로 만든다. 비밀번호가 들어 있으므로 오류나 로그에 넣지 않는다.
+func address(settings config.Database) string {
+	location := url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(settings.Username, settings.Password),
+		Host:   net.JoinHostPort(settings.Host, strconv.Itoa(settings.Port)),
+		Path:   settings.Name,
+	}
+
+	return location.String()
 }
 
 // Close는 연결 풀을 닫는다.

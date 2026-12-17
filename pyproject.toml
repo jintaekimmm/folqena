@@ -7,19 +7,16 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "botocore==1.44.5",
     "defusedxml==0.7.1",
     "docling-slim[convert-core,format-docx,format-pptx,format-xlsx]==2.150.1",
-    "fastapi>=0.163.1",
     "httpx==0.28.1",
     "pillow==13.0.0",
     "pypdfium2==5.15.2",
     "pydantic-settings>=2.16.3",
     "sqlalchemy[asyncio]==2.1.9",
     "tokenizers==0.23.3",
-    "uvicorn>=0.54.0",
 ]
 
 [project.entry-points.docling]
@@ -47,7 +44,7 @@ requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/api", "src/worker", "src/domain"]
+packages = ["src/worker", "src/provision", "src/domain"]
 
 [tool.ruff]
 target-version = "py313"

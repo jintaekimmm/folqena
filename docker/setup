@@ -354,8 +354,8 @@ if [ "$images_current" = true ]; then
 else
   # 빌드 입력이 바뀌었으면 실행 중인 이미지를 둔 채 새 이미지를 만든다. 캐시가 없으면 약 15GB가 더 필요하다.
   rm -f "$BUILD_STAMP"
-  run_task "docker compose build (API, MCP, worker, OpenSearch, Garage)" \
-    docker/compose LOCAL build api mcp worker migrate manage opensearch garage garage-init
+  run_task "docker compose build (API, worker, OpenSearch, Garage)" \
+    docker/compose LOCAL build api worker migrate manage opensearch garage garage-init
   run_task "docker compose build (search tools)" \
     docker/compose LOCAL --profile tools build search-index-init search-model-init
   run_task "docker compose build (model gateway)" docker/compose LOCAL --profile gateway build gateway
@@ -379,7 +379,7 @@ else
 fi
 
 step "Starting PostgreSQL and API, applying migrations"
-run_task "Starting PostgreSQL, API, MCP, proxy" docker/compose LOCAL up -d --wait postgres api mcp proxy
+run_task "Starting PostgreSQL, API, proxy" docker/compose LOCAL up -d --wait postgres api proxy
 run_task "Database migrations" docker/compose LOCAL run --rm migrate
 
 step "Starting Garage object storage"
@@ -423,11 +423,11 @@ run_task "Gateway service key" docker/compose LOCAL --profile gateway run --rm g
 step "Enabling indexing, search, and answers, starting the worker"
 run_task "Feature flags (indexing, search, answers)" docker/tools python docker/set-feature-flags.py \
   SEARCH_INDEXING_ENABLED=true SEARCH_ENABLED=true ANSWERS_ENABLED=true
-run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api mcp worker proxy
-# API·MCP·worker도 새 OpenSearch 클라이언트 인증서를 읽도록 다시 시작하고 healthy를 기다린다.
+run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api worker proxy
+# API 서버와 worker도 새 OpenSearch 클라이언트 인증서를 읽도록 다시 시작하고 healthy를 기다린다.
 if [ -f .runtime/local/.search-certificates-reissued ]; then
-  run_task "Reloading OpenSearch client certificates" docker/compose LOCAL restart api mcp worker
-  run_task "Waiting for API, MCP, worker" docker/compose LOCAL up -d --wait api mcp worker
+  run_task "Reloading OpenSearch client certificates" docker/compose LOCAL restart api worker
+  run_task "Waiting for API and worker" docker/compose LOCAL up -d --wait api worker
   rm -f .runtime/local/.search-certificates-reissued
 fi
 # 인증서를 새로 만들었으면 프록시가 새 인증서를 읽도록 다시 시작한다.

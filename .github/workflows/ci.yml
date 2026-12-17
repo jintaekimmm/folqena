@@ -39,11 +39,11 @@ jobs:
       - name: Go server checks (gofmt, vet, unit tests)
         run: docker build -f docker/Dockerfile.server --target checks .
 
-      - name: Go database code matches the Alembic schema
+      - name: Go database code matches the migrations
         run: docker/generate-queries --check
 
-      - name: Build Go server image
+      - name: Build server image (web UI, API, and MCP)
         run: docker build -f docker/Dockerfile.server --target runtime -t folqena-server:ci .
 
-      - name: Build runtime image (API and web UI)
+      - name: Build worker image
         run: docker build -f docker/Dockerfile --target runtime -t folqena:ci .

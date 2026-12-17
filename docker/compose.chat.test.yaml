@@ -18,7 +18,7 @@ services:
       interval: 2s
       timeout: 5s
       retries: 20
-  server-test:
+  api-test:
     environment:
       SEARCH_ENABLED: 'true'
       OPENSEARCH_HOST: opensearch-test
@@ -35,8 +35,4 @@ services:
     environment:
       TEST_CHAT: '1'
       TEST_MODEL_SERVER: http://gateway-test:4000
-      TEST_API_ROOT: https://proxy-test:8443
-      TEST_API_CA_FILE: /run/test-ca.crt
-    volumes:
-      - ./.runtime/integration/tls-ca.crt:/run/test-ca.crt:ro
     command: [/app/.venv/bin/pytest, tests/integration/test_chat_http.py]

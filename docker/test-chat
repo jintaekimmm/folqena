@@ -17,7 +17,7 @@ docker/tools python docker/prepare-search.py TEST
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
-docker/documents-test-compose build opensearch-test api-test server-test worker-test checks
+docker/documents-test-compose build opensearch-test api-test worker-test checks
 docker/documents-test-compose up -d --wait postgres-test
 docker/documents-test-compose up -d garage-test
 docker/documents-test-compose run --rm garage-test-init
@@ -25,5 +25,5 @@ docker/documents-test-compose up -d --wait garage-test
 docker/documents-test-compose run --rm migrate
 # 앞 검사의 문단과 호출 기록이 남지 않게 가짜 모델 서버를 새로 시작한다.
 docker/documents-test-compose up -d --wait --force-recreate opensearch-test
-docker/documents-test-compose up -d --wait api-test server-test worker-test proxy-test
+docker/documents-test-compose up -d --wait api-test worker-test proxy-test
 docker/documents-test-compose run --no-deps --rm checks

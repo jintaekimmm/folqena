@@ -76,7 +76,7 @@ func (h *Handler) createUser(c *gin.Context, session accounts.Session) {
 		return
 	}
 
-	user, err := h.options.Accounts.CreateUser(c.Request.Context(), session.User.ID, input)
+	user, err := h.options.Accounts.CreateUser(c.Request.Context(), &session.User.ID, input)
 	if err != nil {
 		h.fail(c, err)
 		return

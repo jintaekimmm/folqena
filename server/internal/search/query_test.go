@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestBuildBodyMatchesSharedFixture는 Python API와 함께 쓰는 고정 파일의 요청 본문과 같은지 확인한다.
+// TestBuildBodyMatchesSharedFixture는 평가로 정한 검색식을 담은 기준 파일의 요청 본문과 같은지 확인한다.
 func TestBuildBodyMatchesSharedFixture(t *testing.T) {
 	content, err := os.ReadFile("../../../tests/fixtures/search_bodies.json")
 	if err != nil {

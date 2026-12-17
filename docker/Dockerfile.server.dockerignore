@@ -7,4 +7,10 @@
 !NOTICE
 !THIRD_PARTY_NOTICES.md
 !tests/fixtures/search_bodies.json
-!docker/nginx/default.conf.template
+!src/domain/common/database.py
+!licenses/
+!licenses/**
+!frontend/
+!frontend/**
+frontend/node_modules
+frontend/dist

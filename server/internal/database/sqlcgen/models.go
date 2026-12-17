@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type AlembicVersion struct {
-	VersionNum string
-}
-
 type AnswerModelChange struct {
 	ID         uuid.UUID
 	Source     string

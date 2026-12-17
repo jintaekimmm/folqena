@@ -1,9 +1,9 @@
-# db/schema.sql(Alembic이 만든 DB 구조)과 db/queries의 SQL로 internal/database/sqlcgen을 생성한다.
+# db/migrations(DB 구조)와 db/queries의 SQL로 internal/database/sqlcgen을 생성한다.
 # 생성은 docker/generate-queries로 한다. 생성된 파일은 직접 고치지 않는다.
 version: "2"
 sql:
   - engine: postgresql
-    schema: db/schema.sql
+    schema: db/migrations
     queries: db/queries
     gen:
       go:

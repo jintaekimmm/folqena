@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from domain.common.config import Settings, load_settings
-from domain.common.database import SCHEMA_REVISION, create_database_engine
+from domain.common.database import SCHEMA_VERSION, create_database_engine
 from domain.common.logging import configure_logging, log_event
 from domain.common.ooxml import InvalidDocument
 from worker.documents import run_documents
@@ -37,14 +37,16 @@ async def heartbeat(engine: AsyncEngine, worker_id: str) -> None:
     :param engine: 연결 풀을 공유하는 비동기 DB 엔진.
     :param worker_id: heartbeat를 갱신할 워커의 고유 식별자.
     :return: 없음.
-    :raises RuntimeError: DB schema revision이 코드에서 기대하는 버전과 다른 경우.
+    :raises RuntimeError: DB schema 버전이 코드에서 기대하는 버전과 다른 경우.
     """
 
     async with engine.begin() as connection:
-        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        version = await connection.scalar(
+            text("SELECT max(version_id) FROM goose_db_version WHERE is_applied")
+        )
 
-        if revision != SCHEMA_REVISION:
-            raise RuntimeError("SCHEMA_REVISION_MISMATCH")
+        if version != SCHEMA_VERSION:
+            raise RuntimeError("SCHEMA_VERSION_MISMATCH")
 
         await connection.execute(
             text(

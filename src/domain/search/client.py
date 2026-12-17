@@ -1,5 +1,5 @@
 """
-API(검색)와 worker(색인·정리)가 chunk 인덱스에 요청을 보내는 비동기 OpenSearch 클라이언트다.
+worker가 chunk를 색인·정리할 때 쓰는 비동기 OpenSearch 클라이언트다.
 
 `folqena-search-client` 인증서(TLS 상호 인증)로 접속한다. 오류는 다시 시도할 수 있는 경우
 (SearchUnavailable: 연결 실패, 429, 5xx, 임베딩 모델 미준비)와 요청 자체가 잘못된 경우
@@ -159,75 +159,6 @@ class SearchClient:
         deleted: int = result.get("deleted", 0)
 
         return deleted
-
-    async def search(self, index: str, body: dict[str, Any]) -> list[dict[str, Any]]:
-        """
-        검색 요청을 보내고 결과 hit 목록을 반환한다. 인덱스의 기본 검색 pipeline이 적용된다.
-
-        :param index: 검색할 alias 또는 인덱스.
-        :param body: 검색 요청 본문.
-        :return: 점수 순 hit 목록.
-        """
-
-        result = await self.send("POST", f"/{index}/_search", json=body)
-        hits: list[dict[str, Any]] = result["hits"]["hits"]
-
-        return hits
-
-    async def aggregate(self, index: str, body: dict[str, Any]) -> dict[str, Any]:
-        """
-        집계 요청을 보내고 집계 결과만 반환한다.
-
-        :param index: 대상 alias 또는 인덱스.
-        :param body: 집계를 담은 검색 요청 본문.
-        :return: 응답의 aggregations 항목.
-        """
-
-        result = await self.send("POST", f"/{index}/_search", json=body)
-        aggregations: dict[str, Any] = result.get("aggregations", {})
-
-        return aggregations
-
-    async def analyze(self, index: str, analyzer: str, text: str) -> list[str]:
-        """
-        인덱스에 정의한 분석기로 문장을 토큰으로 나눈다.
-
-        :param index: 분석기를 정의한 인덱스(alias 가능).
-        :param analyzer: 분석기 이름.
-        :param text: 나눌 문장.
-        :return: 토큰 문자열 목록(나온 순서).
-        """
-
-        result = await self.send(
-            "POST", f"/{index}/_analyze", json={"analyzer": analyzer, "text": text}
-        )
-        return [token["token"] for token in result.get("tokens", [])]
-
-    async def get_many(self, index: str, ids: list[str]) -> list[dict[str, Any]]:
-        """
-        문서 ID 목록으로 저장된 필드(_source, 임베딩 제외)를 한 번에 읽는다. 없는 ID는 건너뛴다.
-
-        `_mget`은 보안 플러그인이 클러스터 수준 권한으로 검사하므로, 앱 역할의 인덱스 읽기 권한으로
-        충분한 ids 검색을 쓴다.
-
-        :param index: 대상 alias 또는 인덱스.
-        :param ids: 읽을 문서 ID 목록.
-        :return: 찾은 문서의 _source 목록(순서는 보장하지 않는다).
-        """
-
-        if not ids:
-            return []
-
-        hits = await self.search(
-            index,
-            {
-                "size": len(ids),
-                "_source": {"excludes": ["embedding"]},
-                "query": {"ids": {"values": ids}},
-            },
-        )
-
-        return [hit["_source"] for hit in hits]
 
     async def count(self, index: str, query: dict[str, Any]) -> int:
         """

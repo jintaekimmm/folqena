@@ -2,10 +2,10 @@
 # 선택한 환경의 데이터를 한 디렉터리에 백업한다: PostgreSQL 앱 DB·Gateway DB(pg_dump custom 형식),
 # Garage 메타데이터·데이터 볼륨, OpenSearch 데이터 볼륨(tar.gz), env 파일, LOCAL이면 .runtime/local 인증서.
 #
-# 일관성을 위해 백업 동안 api·mcp·worker·gateway·garage·opensearch를 멈추고(수 분간 서비스 중단), 끝나면
+# 일관성을 위해 백업 동안 api·worker·gateway·garage·opensearch를 멈추고(수 분간 서비스 중단), 끝나면
 # 원래 실행 중이던 서비스만 다시 시작한다. 실패해도 멈춘 서비스는 다시 시작한다.
 # 출력: <BACKUP_DIR 또는 ./backups>/<환경>-<UTC 시각>/ 아래 파일과 manifest.txt(파일별 SHA-256·schema
-# revision). 디렉터리 권한은 0700, 파일은 0600이다. env 파일에 비밀이 있으므로 백업은 별도 장치에 둔다.
+# 버전). 디렉터리 권한은 0700, 파일은 0600이다. env 파일에 비밀이 있으므로 백업은 별도 장치에 둔다.
 # 기존 백업을 지우거나 덮어쓰지 않는다. 실패하면 종료 코드 1로 끝나며 만들던 디렉터리는 남겨 둔다.
 set -eu
 cd "$(dirname "$0")/.."
@@ -42,7 +42,7 @@ env_value() {
 # 실행 중인 서비스 중 백업 동안 멈출 서비스를 고른다. 출력: 공백으로 구분한 서비스 이름.
 running_services() {
   running=$(docker/compose "$environment" --profile gateway ps --status running --services 2>/dev/null || true)
-  for service in api mcp worker gateway garage opensearch; do
+  for service in api worker gateway garage opensearch; do
     if printf '%s\n' "$running" | grep -qx "$service"; then
       printf '%s ' "$service"
     fi
@@ -107,7 +107,9 @@ mkdir "$target"
 target=$(cd "$target" && pwd)
 trap on_exit EXIT
 
-revision=$(query "SELECT version_num FROM alembic_version")
+# v0.4까지의 버전으로 만든 DB는 첫 migrate 전이면 alembic_version만 있다.
+schema_version=$(query "SELECT max(version_id) FROM goose_db_version WHERE is_applied" 2>/dev/null \
+  || query "SELECT version_num FROM alembic_version")
 
 stopped_services=$(running_services)
 if [ -n "$stopped_services" ]; then
@@ -143,7 +145,7 @@ fi
 {
   echo "environment=$environment"
   echo "created_at=$timestamp"
-  echo "schema_revision=$revision"
+  echo "schema_version=$schema_version"
   echo "gateway_database=$gateway_database"
   (cd "$target" && find . -type f ! -name manifest.txt | sort | while read -r file; do
     echo "sha256 $(sha256_of "$file") ${file#./}"

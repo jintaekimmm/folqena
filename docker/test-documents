@@ -1,6 +1,6 @@
 #!/bin/sh
 # 별도 DB/Garage에서 migration·queue 계약·실제 worker 문서 흐름을 검증한다.
-# HTTP 검사는 Python API에 직접 한 번, 배포와 같은 프록시(Go 서버 + Python API)로 한 번 실행한다.
+# HTTP 검사는 배포와 같은 HTTPS 프록시를 거친다.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,7 +17,7 @@ docker/tools python docker/prepare-search.py TEST
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
-docker/documents-test-compose build api-test server-test worker-test checks
+docker/documents-test-compose build api-test worker-test checks
 docker/documents-test-compose up -d --wait postgres-test
 docker/documents-test-compose up -d garage-test
 docker/documents-test-compose run --rm garage-test-init
@@ -26,12 +26,6 @@ docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --no-deps --rm checks /app/.venv/bin/pytest \
   tests/integration/test_document_queue.py tests/integration/test_search_index_queue.py \
-  tests/integration/test_search_generation.py tests/integration/test_usage_records.py \
-  tests/integration/test_answer_model_settings.py
-docker/documents-test-compose up -d --wait api-test server-test worker-test proxy-test
-echo 'Checking the Python API'
+  tests/integration/test_search_generation.py
+docker/documents-test-compose up -d --wait api-test worker-test proxy-test
 docker/documents-test-compose run --no-deps --rm checks
-echo 'Checking the proxy with the Go server'
-docker/documents-test-compose run --no-deps --rm \
-  -v "$PWD/.runtime/integration/tls-ca.crt:/run/test-ca.crt:ro" \
-  -e TEST_API_ROOT=https://proxy-test:8443 -e TEST_API_CA_FILE=/run/test-ca.crt checks

@@ -188,7 +188,7 @@ func asToolError(err error) error {
 	return err
 }
 
-// isoTime은 시각을 Python API와 같은 ISO 8601 UTC 문자열(마이크로초)로 바꾼다.
+// isoTime은 시각을 ISO 8601 UTC 문자열(마이크로초)로 바꾼다.
 func isoTime(value time.Time) string {
 	value = value.UTC()
 	if value.Nanosecond()/1000 == 0 {

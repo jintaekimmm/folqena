@@ -10,7 +10,7 @@ import (
 	"folqena/server/internal/systemsettings"
 )
 
-// pythonHash는 Python API(hash_password)가 만든 해시다. 기존 계정이 Go 서버에서도 로그인되는지 확인한다.
+// pythonHash는 v0.4의 Python API가 만든 해시다. 기존 계정이 Go 서버에서도 로그인되는지 확인한다.
 const pythonHash = "scrypt$32768$8$1$mUy4EBGGcWvFPdoveoyqtw==$2ZHsnHT8IBL88cz1CmnPiOrpbHXAFWGkgsr2ddwFwso="
 
 // TestPasswordHash는 Python이 만든 해시와 새 해시를 확인하고, 틀린 비밀번호와 깨진 해시를 거부하는지 확인한다.

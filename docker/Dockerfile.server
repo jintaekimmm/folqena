@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Go 서버 이미지. checks는 서식·정적 검사·단위 검사를 실행하고, runtime은 실행 파일과 고지 파일만 담는다.
+# HTTP 서버(Go) 이미지. checks는 서식·정적 검사·단위 검사를 실행하고, runtime은 실행 파일·빌드한 화면·미리보기 글꼴과
+# 고지 파일만 담는다.
 FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS source
 ENV CGO_ENABLED=0
 WORKDIR /workspace/server
@@ -22,10 +23,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum=202
 
 FROM source AS checks
 COPY --from=fonts /out/fonts /app/preview-fonts
-# Python API와 함께 쓰는 검색 요청 고정 파일.
+# 검색 요청의 기준 파일.
 COPY tests/fixtures/search_bodies.json /workspace/tests/fixtures/search_bodies.json
-# 프록시가 Go 서버로 보내는 경로 조건.
-COPY docker/nginx/default.conf.template /workspace/docker/nginx/default.conf.template
+# worker가 기대하는 DB schema 버전이 가장 새 migration과 같은지 비교한다.
+COPY src/domain/common/database.py /workspace/src/domain/common/database.py
 RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 
 FROM source AS build
@@ -43,13 +44,24 @@ RUN go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{
       done \
     && mkdir -p /out/licenses/go/go && cp /usr/local/go/LICENSE /out/licenses/go/go/
 
+# 관리·채팅 화면(React)은 Node로 빌드만 하고 결과 정적 파일만 runtime에 복사한다.
+FROM node:22.23.5-bookworm-slim AS frontend
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS runtime
 COPY --from=build /out/folqena-server /usr/local/bin/folqena-server
+COPY --from=frontend /frontend/dist /app/web
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
+# 화면에 든 글꼴의 라이선스 원문.
+COPY licenses /app/licenses
 COPY --from=build /out/licenses /app/licenses
 COPY --from=fonts /out/licenses /app/licenses
 COPY --from=fonts /out/fonts /app/preview-fonts
-# OpenSearch 클라이언트 인증서를 읽을 수 있도록 Python API와 같은 사용자로 실행한다.
+# OpenSearch 클라이언트 인증서를 읽을 수 있도록 worker와 같은 사용자로 실행한다.
 USER 10001:10001
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/folqena-server"]
