@@ -545,6 +545,8 @@ services:
       - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${TLS_CERT_FILE:?Set TLS_CERT_FILE}:/etc/nginx/tls/server.crt:ro
       - ${TLS_KEY_FILE:?Set TLS_KEY_FILE}:/etc/nginx/tls/server.key:ro
+      # 전달 중인 업로드·다운로드의 임시 파일. nginx가 다 쓰면 지운다.
+      - proxy_temp:/var/tmp
     tmpfs:
       - /tmp:size=32m,mode=1777
       - /etc/nginx/conf.d:size=1m,uid=101,gid=101,mode=0750
@@ -589,3 +591,4 @@ volumes:
   model_data: {}
   postgres_data: {}
   opensearch_data: {}
+  proxy_temp: {}

@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import os
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from io import BytesIO
 from uuid import uuid4
@@ -484,3 +485,49 @@ async def test_document_list_pages_searches_and_counts() -> None:
 
         assert (await api.get("/documents", params={"limit": 101})).status_code == 422
         assert (await api.get("/documents", params={"state": "other"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_proxy_holds_many_large_uploads_at_once() -> None:
+    """
+    4.9MB 업로드 12개(약 59MB)가 동시에 프록시에 머물러도 프록시가 500으로 실패하지 않는지 확인한다.
+
+    로그인하지 않고 보내므로 프록시가 본문을 모두 받은 뒤 서버가 401로 거부한다.
+    파일은 저장되지 않는다.
+
+    :return: 없음.
+    """
+
+    uploads = 12
+    content = bytes(4_900_000)
+    all_waiting = asyncio.Barrier(uploads)
+
+    async def body() -> AsyncIterator[bytes]:
+        """
+        마지막 1바이트를 남기고 보낸 뒤 모든 업로드가 같은 지점에 올 때까지 기다린다.
+
+        :return: 요청 본문 조각을 차례로 yield한다.
+        """
+
+        yield content[:-1]
+        await all_waiting.wait()
+        yield content[-1:]
+
+    async def upload() -> int:
+        """
+        로그인하지 않은 업로드 하나를 보낸다.
+
+        :return: HTTP 상태 코드.
+        """
+
+        async with api_client() as api:
+            response = await api.post(
+                f"/api/projects/{uuid4()}/documents",
+                params={"filename": "large.pdf"},
+                headers={"Idempotency-Key": str(uuid4()), "Content-Length": str(len(content))},
+                content=body(),
+            )
+            return response.status_code
+
+    statuses = await asyncio.gather(*(upload() for _ in range(uploads)))
+    assert statuses == [401] * uploads
