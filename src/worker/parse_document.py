@@ -21,14 +21,22 @@ import resource
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from docling_core.types.doc.document import DoclingDocument
 from pydantic import ValidationError
 
 from domain.common.logging import exception_fields
 from domain.common.reading import build_reading_result
 from domain.common.recognition import RecognitionResult
 from worker.converted_document import ConvertedDocument, quality_of
+from worker.legacy_office import (
+    CONVERSIONS,
+    MAX_CONVERTED_BYTES,
+    MAX_OPEN_FILES,
+    convert_legacy_office,
+    converter_version,
+)
 from worker.ocr import PDFOCR
 from worker.office_images import (
     OfficeImageText,
@@ -78,6 +86,24 @@ STRUCTURE_PRELOAD_MODULES = (
 MAX_REQUEST_BYTES = 4096
 
 
+def document_fields(document: DoclingDocument) -> dict[str, Any]:
+    """
+    결과에 저장할 문서 JSON을 만든다.
+
+    표의 grid는 칸 목록(table_cells)으로 다시 계산되는 값이다. 함께 저장하면 표가 큰 문서의 결과가
+    두 배가 되므로 뺀다.
+
+    :param document: 변환을 마친 문서.
+    :return: JSON으로 쓸 수 있는 값.
+    """
+
+    fields = document.export_to_dict()
+    for table in fields["tables"]:
+        table["data"].pop("grid", None)
+
+    return fields
+
+
 def convert_document(input_path: Path, content: bytes, limits: ParseLimits) -> ConvertedDocument:
     """
     PDF·이미지가 아닌 원본을 확장자에 맞는 변환기로 변환한다.
@@ -95,7 +121,14 @@ def convert_document(input_path: Path, content: bytes, limits: ParseLimits) -> C
     if input_path.suffix.lower() in HANGUL_SUFFIXES:
         return parse_hangul(input_path, content)
 
-    return parse_office(input_path, content, limits.pptx_max_slides)
+    if input_path.suffix.lower() not in CONVERSIONS:
+        return parse_office(input_path, content, limits.pptx_max_slides)
+
+    modern_path = convert_legacy_office(input_path)
+    result = parse_office(modern_path, modern_path.read_bytes(), limits.pptx_max_slides)
+    result.parser["converter"] = f"libreoffice {converter_version()}"
+
+    return result
 
 
 def parse(
@@ -195,7 +228,7 @@ def parse(
         "checksum": hashlib.sha256(content).hexdigest(),
         "parser": parser,
         "quality": {"status": "passed", "issues": [], "low_confidence_lines": 0, "pages": []},
-        "document": document.export_to_dict(),
+        "document": document_fields(document),
     }
     if converted is not None:
         # 변환한 문서의 품질은 읽지 않은 부분·수식 캐시 누락·그림 OCR 검토 사유로 정한다.
@@ -307,6 +340,9 @@ def main() -> None:
             "DOCX_ARCHIVE_LIMIT",
             "DOCX_FEATURE_NOT_SUPPORTED",
             "OFFICE_PARTIAL_RESULT",
+            "OFFICE_CONVERTER_UNAVAILABLE",
+            "OFFICE_CONVERSION_TIMEOUT",
+            "OFFICE_CONVERSION_FAILED",
             "PPTX_SLIDE_LIMIT",
             "XLSX_SHEET_LIMIT",
             "XLSX_CELL_LIMIT",
@@ -384,11 +420,13 @@ def set_resource_limits() -> None:
     """
     결과 파일 크기·열린 파일 수·(Linux) 주소 공간 상한을 이 프로세스에 건다.
 
+    파일 크기와 열린 파일 수의 최댓값(hard limit)은 LibreOffice가 올려 쓸 수 있게 더 크게 둔다.
+
     :return: 없음.
     """
 
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_RESULT_BYTES))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_CONVERTED_BYTES))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, MAX_OPEN_FILES))
 
     if sys.platform == "linux":
         address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3

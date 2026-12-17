@@ -88,6 +88,9 @@ var officeFormats = map[string]officeFormat{
 // 안의 구조와 암호는 worker가 확인한다.
 var oleFormats = map[string][]string{
 	".hwp": {"FileHeader"},
+	".doc": {"WordDocument"},
+	".ppt": {"PowerPoint Document"},
+	".xls": {"Workbook", "Book"},
 }
 
 // invalidFile은 받을 수 없는 파일의 고정 오류 코드다. 파일 내용은 담지 않는다.
@@ -117,7 +120,7 @@ func checkFormat(filename string, content []byte) error {
 	}
 
 	if streams, isOLE := oleFormats[extension]; isOLE {
-		return checkOLE(content, streams)
+		return checkOLE(strings.ToUpper(extension[1:]), content, streams)
 	}
 
 	signature, supported := signatures[extension]
@@ -151,21 +154,34 @@ func checkText(content []byte) error {
 	return nil
 }
 
-// checkOLE는 OLE 복합 파일이고 streams 중 하나의 이름이 들어 있는지 확인한다.
-func checkOLE(content []byte, streams []string) error {
+// checkOLE는 OLE 복합 파일이고 streams 중 하나의 이름이 들어 있으며, Word·Excel 매크로가 없는지 확인한다.
+func checkOLE(code string, content []byte, streams []string) error {
 	if !bytes.HasPrefix(content, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) {
 		return invalidFile{unsupportedType}
 	}
 
-	for _, stream := range streams {
-		// 이름은 UTF-16LE로 적고 NUL로 끝난다.
-		name := strings.Join(strings.Split(stream, ""), "\x00") + "\x00\x00\x00"
-		if bytes.Contains(content, []byte(name)) {
-			return nil
-		}
+	// 이름은 UTF-16LE로 적고 NUL로 끝난다.
+	hasStream := slices.ContainsFunc(streams, func(stream string) bool {
+		return bytes.Contains(content, utf16Name(stream+"\x00"))
+	})
+	if !hasStream {
+		return invalidFile{unsupportedType}
+	}
+	if bytes.Contains(content, utf16Name("_VBA_PROJECT")) {
+		return invalidFile{code + "_FEATURE_NOT_SUPPORTED"}
 	}
 
-	return invalidFile{unsupportedType}
+	return nil
+}
+
+// utf16Name은 ASCII 이름을 OLE 디렉터리가 쓰는 UTF-16LE로 바꾼다.
+func utf16Name(name string) []byte {
+	encoded := make([]byte, 0, 2*len(name))
+	for _, char := range []byte(name) {
+		encoded = append(encoded, char, 0)
+	}
+
+	return encoded
 }
 
 // check는 ZIP 구조·필수 파일·해제 크기·매크로·XML 문법을 확인한다. 압축은 메모리에서 흘려 읽고 저장하지 않는다.

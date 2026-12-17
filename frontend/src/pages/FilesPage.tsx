@@ -19,7 +19,7 @@ const DEFAULT_UPLOAD_BYTES = 5 * 1024 * 1024;
 // 서버 값을 받기 전 기본값(시스템 설정의 PDF 최대 쪽수 기본 50쪽).
 const DEFAULT_PDF_PAGES = 50;
 // 고를 수 있는 파일 확장자. 실제 형식은 서버가 내용으로 확인한다.
-const ACCEPTED_EXTENSIONS = '.pdf,.png,.jpg,.jpeg,.docx,.pptx,.xlsx,.hwp,.hwpx,.txt,.md,.markdown,.csv,.html,.htm,.zip';
+const ACCEPTED_EXTENSIONS = '.pdf,.png,.jpg,.jpeg,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.hwp,.hwpx,.txt,.md,.markdown,.csv,.html,.htm,.zip';
 // 한 번에 고를 수 있는 파일 수. 업로드는 화면에서 한 파일씩 차례로 보낸다(서버 API는 요청마다 한 파일).
 const MAX_FILES_PER_UPLOAD = 20;
 // 처리 중 문서가 있으면 처음 2분은 2초마다, 그 뒤로는 10초마다 다시 읽는다.
@@ -36,9 +36,15 @@ const PROBLEM_STATES = new Set(['failed', 'cancelled']);
 // 형식 표시는 무채색 타일에 확장자만 작게 색을 입힌다.
 const FILE_TONES: Record<string, string> = {
     pdf: 'text-red-600',
+    doc: 'text-blue-600',
     docx: 'text-blue-600',
+    hwp: 'text-sky-600',
+    hwpx: 'text-sky-600',
+    ppt: 'text-orange-600',
     pptx: 'text-orange-600',
+    xls: 'text-emerald-600',
     xlsx: 'text-emerald-600',
+    csv: 'text-emerald-600',
     png: 'text-slate-500',
     jpg: 'text-slate-500',
     jpeg: 'text-slate-500',

@@ -8,10 +8,10 @@ export function pageNumbersLabel(filename: string, pageNos: number[]): string {
     }
     const numbers = pageNos.join(', ');
     const lower = filename.toLowerCase();
-    if (lower.endsWith('.pptx')) {
+    if (/\.pptx?$/.test(lower)) {
         return `슬라이드 ${numbers}`;
     }
-    if (lower.endsWith('.xlsx')) {
+    if (/\.xlsx?$/.test(lower)) {
         return `시트 ${numbers}`;
     }
     return `${numbers}쪽`;

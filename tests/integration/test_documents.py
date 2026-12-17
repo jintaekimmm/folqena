@@ -18,6 +18,7 @@ import pytest
 from tests.fixtures.accounts import api_client, project_client
 from tests.fixtures.documents import make_docx
 from tests.fixtures.hangul import make_hwp, make_hwpx
+from tests.fixtures.legacy_office import make_legacy_office
 from tests.fixtures.office import make_pptx, make_xlsx
 from tests.fixtures.pdf import make_pdf
 
@@ -491,7 +492,7 @@ async def test_document_list_pages_searches_and_counts() -> None:
 @pytest.mark.asyncio
 async def test_added_formats_are_parsed() -> None:
     """
-    TXT·Markdown·CSV·HTML·HWP·HWPX를 올리면 실제 worker가 분석해 글자가 결과에 남는지 확인한다.
+    새 형식(글자 파일·한글·구형 Office)을 올리면 실제 worker가 분석해 글자가 결과에 남는지 확인한다.
 
     :return: 없음.
     """
@@ -503,6 +504,9 @@ async def test_added_formats_are_parsed() -> None:
         "안내.html": "<h1>안내</h1><p>신청은 3일 전까지 한다.</p>".encode(),
         "여비.hwp": make_hwp(),
         "여비.hwpx": make_hwpx(),
+        "계획.doc": make_legacy_office(".doc", make_docx()),
+        "계획.ppt": make_legacy_office(".ppt", make_pptx()),
+        "예산.xls": make_legacy_office(".xls", make_xlsx()),
     }
     expected = {
         "규정.txt": "연차는 15일이다.",
@@ -511,9 +515,12 @@ async def test_added_formats_are_parsed() -> None:
         "안내.html": "신청은 3일 전까지 한다.",
         "여비.hwp": "신청은 3일 전까지 한다.",
         "여비.hwpx": "신청은 3일 전까지 한다.",
+        "계획.doc": "libreoffice",
+        "계획.ppt": "예산 요약",
+        "예산.xls": "예산",
     }
-    # 그림이 있으면 검토 필요로 끝난다.
-    with_pictures = ("여비.hwp", "여비.hwpx")
+    # 읽지 않은 그림이 있으면 검토 필요로 끝난다.
+    needs_review = ("여비.hwp", "여비.hwpx")
 
     async with client() as api:
         for filename, content in files.items():
@@ -525,7 +532,7 @@ async def test_added_formats_are_parsed() -> None:
             )
             assert response.status_code == 202, response.text
             finished = await wait_finished(api, response.json()["id"])
-            status = "needs_review" if filename in with_pictures else "succeeded"
+            status = "needs_review" if filename in needs_review else "succeeded"
             assert finished["status"] == status, (filename, finished["error_code"])
             result = await api.get(f"/documents/{finished['id']}/result")
             assert expected[filename] in result.text

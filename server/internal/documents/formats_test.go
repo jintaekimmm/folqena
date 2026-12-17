@@ -151,29 +151,45 @@ func TestCheckFormatAcceptsReadableText(t *testing.T) {
 	}
 }
 
-// TestCheckFormatAcceptsHangul은 HWP의 OLE 서명·스트림 이름과 HWPX의 형식 표시를 확인한다.
-func TestCheckFormatAcceptsHangul(t *testing.T) {
-	ole := "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-	streamName := strings.TrimPrefix(utf16Text("FileHeader\x00"), "\xff\xfe")
+// TestCheckFormatAcceptsOLEAndHWPX는 OLE 파일(HWP·DOC·PPT·XLS)의 서명·스트림 이름·매크로와 HWPX의 형식 표시를 확인한다.
+func TestCheckFormatAcceptsOLEAndHWPX(t *testing.T) {
+	ole := func(names ...string) []byte {
+		content := []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+		for _, name := range names {
+			content = append(content, utf16Name(name+"\x00")...)
+		}
+		return content
+	}
 	hwpx := []part{
 		{"mimetype", "application/hwp+zip"}, {"Contents/header.xml", "<head/>"},
 		{"Contents/content.hpf", "<package/>"}, {"Contents/section0.xml", "<sec/>"},
 	}
 
-	for name, test := range map[string]struct {
+	for _, test := range []struct {
 		filename string
 		content  []byte
-		accepted bool
+		code     string
 	}{
-		"HWP":           {"a.hwp", []byte(ole + streamName), true},
-		"다른 OLE 파일":     {"a.hwp", []byte(ole + "WordDocument"), false},
-		"HWP 3.0":       {"a.hwp", []byte("HWP Document File V3.00"), false},
-		"HWPX":          {"a.hwpx", makeZIP(t, hwpx), true},
-		"형식 표시가 다른 ZIP": {"a.hwpx", makeZIP(t, append([]part{{"mimetype", "application/zip"}}, hwpx[1:]...)), false},
-		"필수 파일 없음":      {"a.hwpx", makeZIP(t, hwpx[:2]), false},
+		{"a.hwp", ole("FileHeader"), ""},
+		{"a.doc", ole("WordDocument"), ""},
+		{"a.PPT", ole("PowerPoint Document"), ""},
+		{"a.xls", ole("Workbook"), ""},
+		{"a.xls", ole("Book"), ""},
+		{"a.hwp", ole("WordDocument"), unsupportedType},
+		{"a.hwp", []byte("HWP Document File V3.00"), unsupportedType},
+		{"a.xls", []byte("<html><table>"), unsupportedType},
+		{"a.doc", ole("WordDocument", "_VBA_PROJECT"), "DOC_FEATURE_NOT_SUPPORTED"},
+		{"a.xls", ole("Workbook", "_VBA_PROJECT_CUR"), "XLS_FEATURE_NOT_SUPPORTED"},
+		{"a.hwpx", makeZIP(t, hwpx), ""},
+		{"a.hwpx", makeZIP(t, append([]part{{"mimetype", "application/zip"}}, hwpx[1:]...)), unsupportedType},
+		{"a.hwpx", makeZIP(t, hwpx[:2]), "INVALID_HWPX_STRUCTURE"},
 	} {
-		if err := checkFormat(test.filename, test.content); (err == nil) != test.accepted {
-			t.Errorf("%s: got %v", name, err)
+		code := ""
+		if err := checkFormat(test.filename, test.content); err != nil {
+			code = err.Error()
+		}
+		if code != test.code {
+			t.Errorf("%s: got %q, want %q", test.filename, code, test.code)
 		}
 	}
 }
