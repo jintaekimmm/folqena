@@ -1,5 +1,5 @@
-// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 지금은 로그인·계정·프로젝트·문서·검색·
-// 사용량·시스템 관리 API와 MCP 서버(/mcp), /health를 제공한다.
+// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 화면과 API 키 클라이언트가 쓰는 /api 경로와
+// MCP 서버(/mcp), /health를 제공한다.
 //
 // 인자 없이 실행하면 서버를 시작하고, healthcheck 인자는 같은 컨테이너의 /health가 200이면 종료 코드 0으로
 // 끝난다. 설정이 잘못됐으면 변수 이름만 출력하고 종료 코드 1로 끝난다.
@@ -16,10 +16,15 @@ import (
 	"time"
 
 	"folqena/server/internal/accounts"
+	"folqena/server/internal/answermodels"
+	"folqena/server/internal/answers"
+	"folqena/server/internal/chat"
 	"folqena/server/internal/config"
 	"folqena/server/internal/database"
 	"folqena/server/internal/documents"
+	"folqena/server/internal/gateway"
 	"folqena/server/internal/httpapi"
+	"folqena/server/internal/keywords"
 	"folqena/server/internal/logging"
 	"folqena/server/internal/mcp"
 	"folqena/server/internal/preview"
@@ -152,6 +157,13 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 	}
 	projectService := projects.NewService(store)
 	documentService := documents.NewService(store, storage.New(settings.Storage), root.Component("folqena.api.documents"))
+	// 모델 호출은 한 번에 하나만 보내야 하므로 클라이언트를 하나만 만들어 함께 쓴다.
+	var gatewayClient *gateway.Client
+	if settings.Answers.Enabled {
+		gatewayClient = gateway.NewClient(settings.Answers)
+	}
+	modelService := answermodels.NewService(store, settings.Answers, gatewayClient, root.Component("folqena.api.models"))
+	answerService := answers.NewService(searchService)
 	mcp.NewHandler(mcp.Options{
 		Projects:         projectService,
 		Documents:        documentService,
@@ -169,6 +181,12 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		Documents:        documentService,
 		Previews:         preview.New(ctx, previewFontRoot, root.Component("folqena.api.previews")),
 		Search:           searchService,
+		Keywords:         keywords.NewService(store, searchService, modelService, gatewayClient, root.Component("folqena.api.keywords")),
+		Answers:          answerService,
+		Chat:             chat.NewService(store, answerService, modelService, gatewayClient, root.Component("folqena.api.conversations")),
+		Models:           modelService,
+		Gateway:          gatewayClient,
+		AnswerSettings:   settings.Answers,
 		HeartbeatMaxAge:  settings.HeartbeatMaxAge,
 		DocumentsEnabled: settings.DocumentsEnabled,
 		SecureCookie:     settings.SecureCookie,

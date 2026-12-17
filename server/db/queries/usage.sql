@@ -3,6 +3,20 @@
 INSERT INTO usage_runs (id, project_id, user_id, kind, status, error_code, elapsed_ms, started_at)
 VALUES (@id, @project_id, @user_id, @kind, @status, @error_code, @elapsed_ms, @started_at);
 
+-- name: InsertUsageModelCall :exec
+-- 실행 한 건 안의 모델 호출 시도를 기록한다. 관측하지 못한 토큰·비용은 NULL이다.
+INSERT INTO usage_model_calls (id, run_id, attempt, model, gateway_call_id, status, error_code, prompt_tokens,
+                               completion_tokens, cost_usd, latency_ms, created_at)
+VALUES (@id, @run_id, @attempt, @model, sqlc.narg('gateway_call_id'), @status, sqlc.narg('error_code'),
+        sqlc.narg('prompt_tokens'), sqlc.narg('completion_tokens'), (sqlc.narg('cost_usd')::text)::numeric,
+        @latency_ms, @created_at);
+
+-- name: ListUsageModelNames :many
+-- Gateway 공개 이름을 지금 등록된 실제 모델 이름으로 바꿀 짝을 읽는다.
+SELECT c.gateway_name, c.model FROM model_catalog AS c WHERE c.gateway_name = ANY(@gateway_names::text[])
+UNION ALL
+SELECT 'custom-chat', s.model FROM answer_model_settings AS s WHERE s.source = 'custom' AND s.model IS NOT NULL;
+
 -- 아래 집계에서 known_으로 시작하는 값은 토큰·비용을 관측한 호출 수다. 0이면 합계를 모르는 것이므로 화면에
 -- 0이 아니라 "모름"으로 보여 준다.
 

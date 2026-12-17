@@ -1,0 +1,189 @@
+{
+  "bodies": [
+    "머리말\n출장비는 여비다 <td rowspan=\"2\">KTX &amp; 버스</td>",
+    "머리말\n출장비 정산",
+    "머리말\n버스 요금 ktx",
+    "머리말 다름\n없음"
+  ],
+  "cases": [
+    {
+      "content": "{\"suggestions\":[{\"term\":\" 출장비 \",\"counterpart\":\"travel cost\",\"reason\":\"이유\"},{\"term\":\"출장비\"},{\"term\":\"x\"},{\"term\":\"bus\",\"counterpart\":\"버스\"},{\"term\":\"KTX\",\"counterpart\":\"NULL\",\"extra\":1},{\"term\":\"없는말\",\"counterpart\":\"\"},{\"term\":\"reason\",\"reason\":null},3]}",
+      "suggestions": [
+        {
+          "term": "출장비",
+          "counterpart": "travel cost",
+          "reason": "이유",
+          "evidence": [
+            [
+              "f0.docx",
+              0
+            ],
+            [
+              "f1.docx",
+              1
+            ]
+          ]
+        },
+        {
+          "term": "bus",
+          "counterpart": "버스",
+          "reason": "",
+          "evidence": [
+            [
+              "f0.docx",
+              0
+            ],
+            [
+              "f2.docx",
+              2
+            ]
+          ]
+        },
+        {
+          "term": "KTX",
+          "counterpart": null,
+          "reason": "",
+          "evidence": [
+            [
+              "f0.docx",
+              0
+            ],
+            [
+              "f2.docx",
+              2
+            ]
+          ]
+        },
+        {
+          "term": "없는말",
+          "counterpart": "",
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "reason",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "content": "설명 {\"suggestions\": [{\"term\":\"버스\"}]} 끝",
+      "suggestions": [
+        {
+          "term": "버스",
+          "counterpart": null,
+          "reason": "",
+          "evidence": [
+            [
+              "f0.docx",
+              0
+            ],
+            [
+              "f2.docx",
+              2
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "content": "{}",
+      "suggestions": []
+    },
+    {
+      "content": "{\"suggestions\":3}",
+      "suggestions": []
+    },
+    {
+      "content": "깨짐 {",
+      "suggestions": []
+    },
+    {
+      "content": "} {",
+      "suggestions": []
+    },
+    {
+      "content": "<think>{</think>{\"suggestions\":[{\"term\":\"여비\"}]}",
+      "suggestions": [
+        {
+          "term": "여비",
+          "counterpart": null,
+          "reason": "",
+          "evidence": [
+            [
+              "f0.docx",
+              0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "content": "{\"suggestions\":[{\"term\":\"용어0\"},{\"term\":\"용어1\"},{\"term\":\"용어2\"},{\"term\":\"용어3\"},{\"term\":\"용어4\"},{\"term\":\"용어5\"},{\"term\":\"용어6\"},{\"term\":\"용어7\"},{\"term\":\"용어8\"},{\"term\":\"용어9\"},{\"term\":\"용어10\"},{\"term\":\"용어11\"}]}",
+      "suggestions": [
+        {
+          "term": "용어0",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어1",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어2",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어3",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어4",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어5",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어6",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어7",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어8",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        },
+        {
+          "term": "용어9",
+          "counterpart": null,
+          "reason": "",
+          "evidence": []
+        }
+      ]
+    }
+  ]
+}

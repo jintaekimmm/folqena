@@ -38,10 +38,7 @@ var sourceFields = []string{
 // 프로젝트·삭제 필터는 키워드와 벡터 후보 단계에 모두 넣는다. extraTerms는 키워드 검색에만 더한다.
 // vector가 nil이면 OpenSearch가 질문 문장으로 임베딩을 만든다(neural).
 func buildBody(query string, mode Mode, projectID uuid.UUID, extraTerms []string, vector []float32) map[string]any {
-	filters := []any{
-		map[string]any{"term": map[string]any{"project_id": projectID.String()}},
-		map[string]any{"term": map[string]any{"deleted": false}},
-	}
+	filters := projectFilters(projectID)
 
 	var searchQuery any
 	switch mode {
@@ -57,6 +54,14 @@ func buildBody(query string, mode Mode, projectID uuid.UUID, extraTerms []string
 	}
 
 	return map[string]any{"size": candidateDepth, "_source": sourceFields, "query": searchQuery}
+}
+
+// projectFilters는 프로젝트의 삭제하지 않은 문단만 남기는 조건이다.
+func projectFilters(projectID uuid.UUID) []any {
+	return []any{
+		map[string]any{"term": map[string]any{"project_id": projectID.String()}},
+		map[string]any{"term": map[string]any{"deleted": false}},
+	}
 }
 
 // keywordClause는 질의와 동의어 중 하나라도 맞는 문단을 찾는 절을 만든다.
@@ -93,18 +98,17 @@ func vectorClause(query string, vector []float32, filters []any) map[string]any 
 // matchingSynonyms는 질의에 들어 있는 단어와 같은 묶음의 나머지 단어를 묶음·단어 순서대로 최대 20개 모은다.
 // 대소문자를 무시하고, 조사가 붙어도 글자가 들어 있으면 찾는다.
 func matchingSynonyms(query string, groups [][]string) []string {
-	folder := cases.Fold()
-	text := folder.String(query)
+	text := Fold(query)
 	seen := map[string]bool{}
 	var found []string
 
 	for _, group := range groups {
-		if !containsAny(text, group, folder) {
+		if !containsAny(text, group) {
 			continue
 		}
 
 		for _, term := range group {
-			if strings.Contains(text, folder.String(term)) || seen[term] {
+			if strings.Contains(text, Fold(term)) || seen[term] {
 				continue
 			}
 			seen[term] = true
@@ -116,12 +120,17 @@ func matchingSynonyms(query string, groups [][]string) []string {
 }
 
 // containsAny는 묶음의 단어가 하나라도 text에 들어 있는지 확인한다.
-func containsAny(text string, group []string, folder cases.Caser) bool {
+func containsAny(text string, group []string) bool {
 	for _, term := range group {
-		if strings.Contains(text, folder.String(term)) {
+		if strings.Contains(text, Fold(term)) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// Fold는 대소문자를 무시하고 비교할 수 있는 글자로 바꾼다.
+func Fold(text string) string {
+	return cases.Fold().String(text)
 }

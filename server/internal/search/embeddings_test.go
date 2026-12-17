@@ -154,7 +154,7 @@ func TestCurrentResults(t *testing.T) {
 		newHit(known, resultKey, "셋째"),
 	}
 
-	results := currentResults(hits, documents, 2)
+	results := collapse(verify(hits, documents), 2)
 	if len(results) != 2 || results[0].Body != "첫째" || results[1].Body != "둘째" {
 		t.Fatalf("unexpected results: %v", results)
 	}

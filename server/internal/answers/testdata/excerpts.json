@@ -1,0 +1,42 @@
+[
+  {
+    "body": "<table><tr><th>구분</th><th>금액</th></tr><tr><td>숙박</td><td>10</td></tr><tr><td>식비</td><td></td></tr></table>",
+    "excerpt": "[표] - 구분=숙박; 금액=10 - 구분=식비"
+  },
+  {
+    "body": "앞 글\n<table><tr><th rowspan=\"2\">부서</th><th colspan=\"2\">예산</th></tr><tr><th>상반기</th><th>하반기</th></tr><tr><th>개발 &amp; 연구</th><td>1</td><td>0</td></tr></table> 뒤 글",
+    "excerpt": "앞 글 [표] - 개발 & 연구: 예산 / 상반기=1; 예산 / 하반기=0 뒤 글"
+  },
+  {
+    "body": "<table><tr><td>가</td><td>나</td></tr></table>",
+    "excerpt": "[표] - 열1=가; 열2=나"
+  },
+  {
+    "body": "<table></table>",
+    "excerpt": "<table></table>"
+  },
+  {
+    "body": "<table><tr><th>한 줄</th></tr></table>",
+    "excerpt": "[표] - 열1=한 줄"
+  },
+  {
+    "body": "<table><tr><th></th><th>값</th></tr><tr><th></th><td>  a\n b </td></tr></table>",
+    "excerpt": "[표] - 값=a b"
+  },
+  {
+    "body": "표 없음   두  칸",
+    "excerpt": "표 없음 두 칸"
+  },
+  {
+    "body": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가 나다",
+    "excerpt": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가…"
+  },
+  {
+    "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "excerpt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  },
+  {
+    "body": "<table><tr><td rowspan=\"2\">A</td><td>1</td></tr><tr><td>2</td><td>3</td></tr></table>",
+    "excerpt": "[표] - 열1=A; 열2=1 - 열1=A; 열2=2; 열3=3"
+  }
+]

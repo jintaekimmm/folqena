@@ -1,0 +1,49 @@
+[
+  {
+    "content": "출장비, 여비,교통비\n- 정산·'회계'",
+    "question": "출장비 정산 기한은?",
+    "terms": [
+      "여비",
+      "교통비",
+      "회계"
+    ]
+  },
+  {
+    "content": "<think>음</think>KTX, ktx , a, 가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가,가나다",
+    "question": "ktx 요금",
+    "terms": [
+      "가나다"
+    ]
+  },
+  {
+    "content": "a1,b2,c3,d4,e5,f6,g7",
+    "question": "질문",
+    "terms": [
+      "a1",
+      "b2",
+      "c3",
+      "d4",
+      "e5",
+      "f6"
+    ]
+  },
+  {
+    "content": "",
+    "question": "",
+    "terms": []
+  },
+  {
+    "content": "→ 숙박비.  ",
+    "question": "질문",
+    "terms": [
+      "숙박비"
+    ]
+  },
+  {
+    "content": "여비,여비",
+    "question": "질문",
+    "terms": [
+      "여비"
+    ]
+  }
+]

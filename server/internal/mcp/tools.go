@@ -106,11 +106,8 @@ func (t tools) searchDocuments(ctx context.Context, arguments searchArguments, f
 		Mode:      arguments.Mode,
 		Size:      arguments.Size,
 	})
-	if code := search.ErrorCode(err); code != "" {
-		return nil, toolError{code: code}
-	}
 	if err != nil {
-		return nil, err
+		return nil, asToolError(err)
 	}
 
 	results := make([]searchResult, 0, len(found))

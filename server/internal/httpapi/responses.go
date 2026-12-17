@@ -45,8 +45,8 @@ func RejectInput(c *gin.Context) {
 	c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"error": gin.H{"code": "INVALID_REQUEST"}})
 }
 
-// Fail은 처리하지 못한 오류로 응답을 끝낸다. 업무 규칙으로 거부한 오류는 그 상태·코드로, DB 실패는 503으로,
-// 나머지는 500으로 답한다. 응답에는 고정 코드만 넣고 원인은 로그에 종류만 남긴다.
+// Fail은 처리하지 못한 오류로 응답을 끝낸다. 응답에는 고정 코드만 넣는다.
+// 업무 규칙으로 거부한 오류는 detail에, 서버 쪽 실패는 error에 코드를 담는다.
 func Fail(c *gin.Context, logger logging.Logger, err error) {
 	var refused *refusal.Error
 	if errors.As(err, &refused) {
@@ -54,17 +54,32 @@ func Fail(c *gin.Context, logger logging.Logger, err error) {
 		return
 	}
 
-	// 응답을 받을 쪽이 먼저 끊은 요청은 서버 장애가 아니다.
-	if errors.Is(c.Request.Context().Err(), context.Canceled) {
-		c.AbortWithStatus(statusClientClosed)
+	status, code := Classify(c, logger, err)
+	if status == statusClientClosed {
+		c.AbortWithStatus(status)
 		return
+	}
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code}})
+}
+
+// Classify는 오류의 상태와 고정 코드를 정한다. 업무 규칙으로 거부한 오류는 그 상태·코드이고, DB 실패는 503,
+// 나머지는 500이며 원인의 종류를 로그에 남긴다.
+func Classify(c *gin.Context, logger logging.Logger, err error) (status int, code string) {
+	var refused *refusal.Error
+	if errors.As(err, &refused) {
+		return refused.Status, refused.Code
+	}
+
+	// 받을 쪽이 먼저 끊었거나 응답을 받지 않아 취소한 요청은 서버 장애가 아니다.
+	if errors.Is(c.Request.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return statusClientClosed, "REQUEST_CANCELLED"
 	}
 
 	status, code, event := http.StatusInternalServerError, "INTERNAL_ERROR", "API_REQUEST_FAILED"
 	if errors.Is(err, database.ErrUnavailable) {
 		status, code, event = http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "API_DATABASE_UNAVAILABLE"
 	}
-
 	logger.Failure(event, err, "request_id", RequestID(c), "http_status", status, "error_code", code)
-	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code}})
+
+	return status, code
 }

@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const minPasswordLength = 24
+const (
+	minPasswordLength   = 24
+	minGatewayKeyLength = 32
+)
 
 // Database는 PostgreSQL 접속 정보와 연결 수·제한 시간이다.
 type Database struct {
@@ -47,6 +50,23 @@ type Search struct {
 	QueryCacheSize int
 }
 
+// Answers는 모델 Gateway 접속 정보와 답변 기본값이다.
+type Answers struct {
+	Enabled bool
+	Host    string
+	Port    int
+	// APIKey는 모델·요청 수가 제한된 서비스 호출 키다.
+	APIKey string
+	// MasterKey는 관리자가 고른 모델을 Gateway에 등록할 때만 쓴다. 비어 있으면 모델 관리 API를 끈다.
+	MasterKey string
+	// DefaultModel은 서버 기본 모델의 Gateway 공개 이름이다. 비어 있으면 관리자가 고를 때까지 모델이 없다.
+	DefaultModel string
+	// DefaultMode는 rag 또는 agentic이다.
+	DefaultMode string
+	// ExternalAllowed가 참일 때만 외부 제공자의 모델을 고를 수 있다. 웹에서 바꿀 수 없다.
+	ExternalAllowed bool
+}
+
 // Settings는 서버 실행에 필요한 모든 설정이다.
 type Settings struct {
 	Environment      string
@@ -60,6 +80,7 @@ type Settings struct {
 	Database        Database
 	Storage         Storage
 	Search          Search
+	Answers         Answers
 }
 
 // reader는 환경변수를 읽으면서 잘못된 변수 이름을 모은다.
@@ -168,6 +189,16 @@ func Load() (Settings, error) {
 			CertsDirectory: r.text("OPENSEARCH_CLIENT_CERTS_DIR", "/run/search-client"),
 			QueryCacheSize: r.number("SEARCH_QUERY_CACHE_SIZE", 1024, 0, 100_000),
 		},
+		Answers: Answers{
+			Enabled:         r.flag("ANSWERS_ENABLED", false),
+			Host:            os.Getenv("GATEWAY_HOST"),
+			Port:            r.number("GATEWAY_PORT", 4000, 1, 65535),
+			APIKey:          os.Getenv("GATEWAY_API_KEY"),
+			MasterKey:       os.Getenv("GATEWAY_MASTER_KEY"),
+			DefaultModel:    os.Getenv("GATEWAY_MODEL"),
+			DefaultMode:     r.text("ANSWER_MODE", "rag"),
+			ExternalAllowed: r.flag("GATEWAY_ALLOW_EXTERNAL_UPSTREAM", false),
+		},
 	}
 	r.validatePolicy(settings)
 
@@ -198,5 +229,25 @@ func (r *reader) validatePolicy(settings Settings) {
 
 	if settings.Search.Enabled && (!settings.DocumentsEnabled || settings.Search.Host == "") {
 		r.reject("SEARCH_ENABLED", "requires DOCUMENTS_ENABLED=true and OPENSEARCH_HOST")
+	}
+
+	r.validateAnswers(settings)
+}
+
+// validateAnswers는 답변을 켰을 때 필요한 설정과 두 Gateway 키를 검사한다. 꺼져 있으면 키를 쓰지 않으므로 검사하지 않는다.
+func (r *reader) validateAnswers(settings Settings) {
+	answers := settings.Answers
+	if answers.DefaultMode != "rag" && answers.DefaultMode != "agentic" {
+		r.reject("ANSWER_MODE", "must be rag or agentic")
+	}
+	if !answers.Enabled {
+		return
+	}
+
+	if !settings.Search.Enabled || answers.Host == "" || len(answers.APIKey) < minGatewayKeyLength {
+		r.reject("ANSWERS_ENABLED", "requires SEARCH_ENABLED=true, GATEWAY_HOST, and a GATEWAY_API_KEY of at least 32 characters")
+	}
+	if key := answers.MasterKey; key != "" && (len(key) < minGatewayKeyLength || key == answers.APIKey) {
+		r.reject("GATEWAY_MASTER_KEY", "must have at least 32 characters and differ from GATEWAY_API_KEY")
 	}
 }

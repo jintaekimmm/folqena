@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,6 +12,13 @@ import (
 	"folqena/server/internal/database"
 	"folqena/server/internal/database/sqlcgen"
 	"folqena/server/internal/logging"
+	"folqena/server/internal/refusal"
+	"folqena/server/internal/usage"
+)
+
+var (
+	errSearchUnavailable = refusal.New(http.StatusServiceUnavailable, "SEARCH_UNAVAILABLE")
+	errSearchFailed      = refusal.New(http.StatusBadGateway, "SEARCH_FAILED")
 )
 
 // Request는 확인한 프로젝트의 검색 요청이다. RequestID는 사용량 기록의 ID로도 쓴다.
@@ -27,6 +35,8 @@ type Request struct {
 type Result struct {
 	Location
 	DocumentStatus string
+	// ResultKey는 이 문단을 만든 문서의 현재 분석 결과 위치다.
+	ResultKey      string
 	HeadingPath    []string
 	Kind           string
 	Body           string
@@ -34,6 +44,7 @@ type Result struct {
 	ReviewIssueIDs []string
 	Score          float64
 	Duplicates     []Location
+	contentHash    string
 }
 
 // Location은 문단이 있는 문서와 위치다.
@@ -70,28 +81,20 @@ func NewService(settings config.Search, store *database.Store, logger logging.Lo
 // Search는 동의어를 더해 검색하고, 현재 프로젝트의 최신 분석 결과로 만든 문단만 점수 순으로 돌려준다.
 //
 // 실행 한 건을 성공·실패 모두 사용량에 남긴다. 기록에 실패하면 로그만 남기고 결과는 그대로 돌려준다.
-// 실패는 ErrUnavailable, ErrRejected, database.ErrUnavailable 중 하나를 감싼 오류다.
+// 검색 엔진 실패는 503 SEARCH_UNAVAILABLE이나 502 SEARCH_FAILED 거부 오류로 돌려준다.
 func (s *Service) Search(ctx context.Context, request Request) ([]Result, error) {
 	started := time.Now()
-	groups, err := s.store.Synonyms(ctx, request.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-
-	runStarted := time.Now()
-	results, err := s.run(ctx, request, matchingSynonyms(request.Query, groups))
-	recordErr := s.store.RecordRun(ctx, database.Run{
-		ID:        request.ID,
-		ProjectID: request.ProjectID,
-		UserID:    request.UserID,
-		Kind:      "search",
-		ErrorCode: runErrorCode(ctx, err),
-		StartedAt: runStarted.UTC(),
-		Elapsed:   time.Since(runStarted),
+	var results []Result
+	run := usage.Execution{ID: request.ID, ProjectID: request.ProjectID, UserID: request.UserID, Kind: "search"}
+	err := usage.Track(ctx, s.store, s.logger, run, func(*usage.Tracker) error {
+		terms, err := s.Synonyms(ctx, request.ProjectID, request.Query)
+		if err != nil {
+			return err
+		}
+		chunks, err := s.currentChunks(ctx, request, terms)
+		results = collapse(chunks, request.Size)
+		return err
 	})
-	if recordErr != nil {
-		s.logger.Failure("USAGE_RECORD_FAILED", recordErr, "request_id", request.ID, "stage", "search")
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -111,38 +114,48 @@ func (s *Service) DiskSpace(ctx context.Context) (total, free int64, err error) 
 	return s.client.diskSpace(ctx)
 }
 
-// ErrorCode는 검색 실패를 사용자에게 알릴 고정 코드로 바꾼다. 검색 엔진 실패가 아니면 빈 문자열이다.
-func ErrorCode(err error) string {
+// Synonyms는 질의에 들어 있는 단어의 프로젝트 동의어를 최대 20개 찾는다.
+func (s *Service) Synonyms(ctx context.Context, projectID uuid.UUID, query string) ([]string, error) {
+	groups, err := s.store.Synonyms(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	return matchingSynonyms(query, groups), nil
+}
+
+// Passages는 hybrid 검색으로 본문이 서로 다른 문단을 점수 순으로 최대 size개 찾는다.
+// extraTerms는 키워드 검색에만 덧붙인다. 사용량은 호출자가 기록한다.
+func (s *Service) Passages(ctx context.Context, projectID uuid.UUID, query string, extraTerms []string, size int) ([]Result, error) {
+	chunks, err := s.Chunks(ctx, projectID, query, extraTerms)
+
+	return collapse(chunks, size), err
+}
+
+// Chunks는 Passages와 같지만 본문이 같은 문단도 합치지 않고 검색 후보를 모두 돌려준다.
+func (s *Service) Chunks(ctx context.Context, projectID uuid.UUID, query string, extraTerms []string) ([]Result, error) {
+	return s.currentChunks(ctx, Request{ProjectID: projectID, Query: query, Mode: Hybrid}, extraTerms)
+}
+
+// asRefusal은 검색 엔진 실패를 사용자에게 알릴 고정 코드로 바꾼다. 취소와 다른 오류는 그대로 둔다.
+func asRefusal(ctx context.Context, err error) error {
 	switch {
+	case ctx.Err() != nil:
+		return err
 	case errors.Is(err, ErrUnavailable):
-		return "SEARCH_UNAVAILABLE"
+		return errSearchUnavailable
 	case errors.Is(err, ErrRejected):
-		return "SEARCH_FAILED"
+		return errSearchFailed
 	}
 
-	return ""
+	return err
 }
 
-// runErrorCode는 사용량에 남길 오류 코드를 고른다. 성공이면 빈 문자열이다.
-func runErrorCode(ctx context.Context, err error) string {
-	if err == nil {
-		return ""
-	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return "REQUEST_CANCELLED"
-	}
-	if code := ErrorCode(err); code != "" {
-		return code
-	}
-
-	return "INTERNAL_ERROR"
-}
-
-// run은 후보를 찾고 DB로 확인한 뒤 같은 본문을 합친다.
-func (s *Service) run(ctx context.Context, request Request, extraTerms []string) ([]Result, error) {
+// currentChunks는 후보를 찾고 DB로 확인한 문단만 남긴다.
+func (s *Service) currentChunks(ctx context.Context, request Request, extraTerms []string) ([]Result, error) {
 	hits, err := s.candidates(ctx, request, extraTerms)
 	if err != nil || len(hits) == 0 {
-		return []Result{}, err
+		return nil, asRefusal(ctx, err)
 	}
 
 	documents, err := s.store.SearchableDocuments(ctx, request.ProjectID, documentIDs(hits))
@@ -150,7 +163,7 @@ func (s *Service) run(ctx context.Context, request Request, extraTerms []string)
 		return nil, err
 	}
 
-	return currentResults(hits, documents, request.Size), nil
+	return verify(hits, documents), nil
 }
 
 // candidates는 검색 후보를 가져온다. 키워드 검색이거나 벡터를 보관하지 않으면 alias를 그대로 검색한다.
@@ -189,12 +202,10 @@ func documentIDs(hits []hit) []uuid.UUID {
 	return ids
 }
 
-// currentResults는 문서의 현재 분석 결과로 만든 문단만 점수 순으로 최대 size개 돌려준다.
-// 본문이 같은 문단은 점수가 가장 높은 결과의 Duplicates에 모은다.
+// verify는 문서의 현재 분석 결과로 만든 문단만 점수 순으로 남긴다.
 // documents에는 같은 프로젝트의 검색 가능한 문서만 있어야 한다.
-func currentResults(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDocumentsRow, size int) []Result {
-	results := []Result{}
-	positions := map[string]int{}
+func verify(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDocumentsRow) []Result {
+	var results []Result
 	for _, found := range hits {
 		source := found.Source
 		document, known := documents[source.DocumentID]
@@ -203,21 +214,12 @@ func currentResults(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDo
 			continue
 		}
 
-		location := Location{
-			DocumentID: source.DocumentID, Filename: document.Filename, ChunkIndex: source.ChunkIndex, PageNos: source.PageNos,
-		}
-		if position, seen := positions[source.ContentSHA256]; seen {
-			results[position].Duplicates = append(results[position].Duplicates, location)
-			continue
-		}
-		if len(results) == size {
-			continue
-		}
-
-		positions[source.ContentSHA256] = len(results)
 		results = append(results, Result{
-			Location:       location,
+			Location: Location{
+				DocumentID: source.DocumentID, Filename: document.Filename, ChunkIndex: source.ChunkIndex, PageNos: source.PageNos,
+			},
 			DocumentStatus: document.Status,
+			ResultKey:      source.ResultKey,
 			HeadingPath:    source.HeadingPath,
 			Kind:           source.Kind,
 			Body:           source.Body,
@@ -225,7 +227,26 @@ func currentResults(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDo
 			ReviewIssueIDs: source.ReviewIssueIDs,
 			Score:          found.Score,
 			Duplicates:     []Location{},
+			contentHash:    source.ContentSHA256,
 		})
+	}
+
+	return results
+}
+
+// collapse는 본문이 다른 문단을 점수 순으로 최대 size개 고르고, 본문이 같은 문단의 위치는 Duplicates에 모은다.
+func collapse(chunks []Result, size int) []Result {
+	results := []Result{}
+	positions := map[string]int{}
+	for _, chunk := range chunks {
+		if position, seen := positions[chunk.contentHash]; seen {
+			results[position].Duplicates = append(results[position].Duplicates, chunk.Location)
+			continue
+		}
+		if len(results) < size {
+			positions[chunk.contentHash] = len(results)
+			results = append(results, chunk)
+		}
 	}
 
 	return results

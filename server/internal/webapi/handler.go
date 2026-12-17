@@ -1,7 +1,7 @@
-// Package webapi는 화면이 쓰는 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 HTTP API다.
+// Package webapi는 화면과 API 키 클라이언트가 쓰는 HTTP API다.
 //
 // 세션 쿠키로 로그인 사용자를 확인하고, 상태를 바꾸는 요청은 X-CSRF-Token 헤더를 세션의 토큰과 비교한다.
-// 문서 조회·업로드와 검색은 세션 대신 프로젝트 API 키(Authorization: Bearer)도 받는다.
+// 문서 조회·업로드와 검색·키워드·답변은 세션 대신 프로젝트 API 키(Authorization: Bearer)도 받는다.
 // 프로젝트 권한은 경로의 프로젝트와 로그인 사용자로만 정하며 본문의 ID로 권한을 주지 않는다.
 package webapi
 
@@ -16,9 +16,15 @@ import (
 	"github.com/google/uuid"
 
 	"folqena/server/internal/accounts"
+	"folqena/server/internal/answermodels"
+	"folqena/server/internal/answers"
+	"folqena/server/internal/chat"
+	"folqena/server/internal/config"
 	"folqena/server/internal/database"
 	"folqena/server/internal/documents"
+	"folqena/server/internal/gateway"
 	"folqena/server/internal/httpapi"
+	"folqena/server/internal/keywords"
 	"folqena/server/internal/logging"
 	"folqena/server/internal/preview"
 	"folqena/server/internal/projects"
@@ -41,7 +47,15 @@ type Options struct {
 	Documents      *documents.Service
 	Previews       *preview.Renderer
 	// Search는 검색을 쓰지 않는 설치면 nil이다.
-	Search           *search.Service
+	Search *search.Service
+	// Keywords·Answers·Chat은 검색을 쓰지 않는 설치에서도 만들지만 검색이 필요한 요청은 처리기가 먼저 거부한다.
+	Keywords *keywords.Service
+	Answers  *answers.Service
+	Chat     *chat.Service
+	Models   *answermodels.Service
+	// Gateway는 답변을 쓰지 않는 설치면 nil이다.
+	Gateway          *gateway.Client
+	AnswerSettings   config.Answers
 	HeartbeatMaxAge  time.Duration
 	DocumentsEnabled bool
 	SecureCookie     bool
@@ -59,9 +73,9 @@ func NewHandler(options Options) *Handler {
 }
 
 // Register는 경로와 필요한 권한을 등록한다.
-// 경로를 더하거나 빼면 docker/nginx/default.conf.template의 Go 서버 경로 조건도 바꾼다.
 func (h *Handler) Register(router gin.IRoutes) {
 	viewer := projects.Requirement{Minimum: projects.Viewer}
+	viewerWritable := projects.Requirement{Minimum: projects.Viewer, Writable: true}
 	admin := projects.Requirement{Minimum: projects.Admin}
 	adminWritable := projects.Requirement{Minimum: projects.Admin, Writable: true}
 	member := projects.Requirement{Minimum: projects.Member}
@@ -85,6 +99,14 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.PUT("/api/admin/system-settings/security", h.systemAdmin(h.saveSecuritySettings))
 
 	router.GET("/api/admin/system-status", h.systemAdmin(h.showSystemStatus))
+
+	router.GET("/api/admin/answer-model", h.modelAdmin(h.showAnswerModel))
+	router.PUT("/api/admin/answer-model", h.modelAdmin(h.setAnswerModel))
+	router.POST("/api/admin/answer-model/reset", h.modelAdmin(h.resetAnswerModel))
+	router.PUT("/api/admin/answer-mode", h.modelAdmin(h.setAnswerMode))
+	router.GET("/api/admin/models", h.modelAdmin(h.listCatalogModels))
+	router.POST("/api/admin/models", h.modelAdmin(h.addCatalogModel))
+	router.DELETE("/api/admin/models/:model_id", h.modelAdmin(h.removeCatalogModel))
 
 	router.GET("/api/projects", h.signedIn(h.listProjects))
 	router.POST("/api/projects", h.systemAdmin(h.createProject))
@@ -118,6 +140,23 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.POST("/api/projects/:project_id/jobs/:job_id/cancel", h.project(member, h.cancelJob))
 
 	router.POST("/api/projects/:project_id/search", h.projectOrKey(viewer, h.searchDocuments))
+	router.POST("/api/projects/:project_id/keywords", h.projectOrKey(viewer, h.findKeywords))
+	router.POST("/api/projects/:project_id/keywords/suggestions", h.projectOrKey(viewer, h.suggestKeywords))
+	router.GET("/api/projects/:project_id/answer-status", h.projectOrKey(viewer, h.showAnswerStatus))
+	router.POST("/api/projects/:project_id/answers", h.projectOrKey(viewerWritable, h.answerQuestion))
+
+	router.GET("/api/projects/:project_id/conversations", h.project(viewer, h.listConversations))
+	router.POST("/api/projects/:project_id/conversations", h.project(viewerWritable, h.createConversation))
+	router.GET("/api/projects/:project_id/conversations/:conversation_id", h.project(viewer, h.showConversation))
+	router.DELETE("/api/projects/:project_id/conversations/:conversation_id", h.project(viewer, h.deleteConversation))
+	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages", h.project(viewerWritable, h.sendMessage))
+	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages/stream", h.project(viewerWritable, h.streamMessage))
+	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages/stop", h.project(viewer, h.stopMessage))
+
+	router.GET("/api/projects/:project_id/settings", h.project(viewer, h.showProjectSettings))
+	router.PUT("/api/projects/:project_id/settings", h.project(adminWritable, h.saveProjectSettings))
+	router.GET("/api/projects/:project_id/synonyms", h.project(viewer, h.showSynonyms))
+	router.PUT("/api/projects/:project_id/synonyms", h.project(adminWritable, h.saveSynonyms))
 	router.GET("/api/projects/:project_id/usage", h.project(admin, h.showUsage))
 }
 

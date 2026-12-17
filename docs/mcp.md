@@ -25,6 +25,6 @@ Model Context Protocol(MCP)을 지원하는 AI 도구(Claude Desktop, Claude Cod
 
 ## 실행 구성
 
-`/mcp` 요청은 HTTPS 프록시가 별도 컨테이너(`mcp` 서비스, Go)로 보낸다. 같은 컨테이너가 로그인·계정·프로젝트·시스템 설정 API도 처리하고, 나머지 요청은 `api` 서비스가 처리한다. 로그는 `docker/compose LOCAL logs mcp`로 본다.
+`/mcp` 요청은 HTTPS 프록시가 별도 컨테이너(`mcp` 서비스, Go)로 보낸다. 같은 컨테이너가 `/api/` 요청도 모두 처리하고, 정적 화면은 `api` 서비스가 보낸다. 로그는 `docker/compose LOCAL logs mcp`로 본다.
 
-문제가 생기면 `api` 서비스가 `/mcp`를 처리하게 되돌릴 수 있다. `.env.local`에 `MCP_UPSTREAM=<API_HOST 값>:8000`을 넣고(기본 설치는 `folqena-local-api:8000`) `docker/compose LOCAL up -d proxy`를 실행한다. 이 줄을 지우고 같은 명령을 실행하면 다시 `mcp` 서비스를 쓴다. 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 API는 같은 방법으로 `WEB_API_UPSTREAM`을 쓴다. 로그인 상태는 어느 쪽으로 바꿔도 유지된다.
+문제가 생기면 `api` 서비스가 `/mcp`를 처리하게 되돌릴 수 있다. `.env.local`에 `MCP_UPSTREAM=<API_HOST 값>:8000`을 넣고(기본 설치는 `folqena-local-api:8000`) `docker/compose LOCAL up -d proxy`를 실행한다. 이 줄을 지우고 같은 명령을 실행하면 다시 `mcp` 서비스를 쓴다. `/api/` 요청은 같은 방법으로 `WEB_API_UPSTREAM`을 쓴다. 로그인 상태는 어느 쪽으로 바꿔도 유지된다.

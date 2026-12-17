@@ -40,6 +40,48 @@ func (q *Queries) CountRunsInPeriod(ctx context.Context, arg CountRunsInPeriodPa
 	return i, err
 }
 
+const insertUsageModelCall = `-- name: InsertUsageModelCall :exec
+INSERT INTO usage_model_calls (id, run_id, attempt, model, gateway_call_id, status, error_code, prompt_tokens,
+                               completion_tokens, cost_usd, latency_ms, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7,
+        $8, $9, ($10::text)::numeric,
+        $11, $12)
+`
+
+type InsertUsageModelCallParams struct {
+	ID               uuid.UUID
+	RunID            uuid.UUID
+	Attempt          int32
+	Model            string
+	GatewayCallID    *string
+	Status           string
+	ErrorCode        *string
+	PromptTokens     *int32
+	CompletionTokens *int32
+	CostUsd          *string
+	LatencyMs        int32
+	CreatedAt        time.Time
+}
+
+// 실행 한 건 안의 모델 호출 시도를 기록한다. 관측하지 못한 토큰·비용은 NULL이다.
+func (q *Queries) InsertUsageModelCall(ctx context.Context, arg InsertUsageModelCallParams) error {
+	_, err := q.db.Exec(ctx, insertUsageModelCall,
+		arg.ID,
+		arg.RunID,
+		arg.Attempt,
+		arg.Model,
+		arg.GatewayCallID,
+		arg.Status,
+		arg.ErrorCode,
+		arg.PromptTokens,
+		arg.CompletionTokens,
+		arg.CostUsd,
+		arg.LatencyMs,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const insertUsageRun = `-- name: InsertUsageRun :exec
 INSERT INTO usage_runs (id, project_id, user_id, kind, status, error_code, elapsed_ms, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -125,6 +167,38 @@ func (q *Queries) ListRecentRuns(ctx context.Context, arg ListRecentRunsParams) 
 			&i.KnownTokenCalls,
 			&i.Tokens,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsageModelNames = `-- name: ListUsageModelNames :many
+SELECT c.gateway_name, c.model FROM model_catalog AS c WHERE c.gateway_name = ANY($1::text[])
+UNION ALL
+SELECT 'custom-chat', s.model FROM answer_model_settings AS s WHERE s.source = 'custom' AND s.model IS NOT NULL
+`
+
+type ListUsageModelNamesRow struct {
+	GatewayName string
+	Model       string
+}
+
+// Gateway 공개 이름을 지금 등록된 실제 모델 이름으로 바꿀 짝을 읽는다.
+func (q *Queries) ListUsageModelNames(ctx context.Context, gatewayNames []string) ([]ListUsageModelNamesRow, error) {
+	rows, err := q.db.Query(ctx, listUsageModelNames, gatewayNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageModelNamesRow
+	for rows.Next() {
+		var i ListUsageModelNamesRow
+		if err := rows.Scan(&i.GatewayName, &i.Model); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -41,8 +41,7 @@ type resultView struct {
 
 // searchDocuments는 프로젝트 문서에서 관련 문단을 찾는다.
 func (h *Handler) searchDocuments(c *gin.Context, access projects.Access) {
-	if h.options.Search == nil {
-		httpapi.Refuse(c, http.StatusNotFound, "SEARCH_DISABLED")
+	if !h.searchReady(c) {
 		return
 	}
 
@@ -62,14 +61,7 @@ func (h *Handler) searchDocuments(c *gin.Context, access projects.Access) {
 	}
 
 	results, err := h.options.Search.Search(c.Request.Context(), request)
-	switch code := search.ErrorCode(err); {
-	case code == "SEARCH_UNAVAILABLE":
-		httpapi.Refuse(c, http.StatusServiceUnavailable, code)
-		return
-	case code != "":
-		httpapi.Refuse(c, http.StatusBadGateway, code)
-		return
-	case err != nil:
+	if err != nil {
 		h.fail(c, err)
 		return
 	}

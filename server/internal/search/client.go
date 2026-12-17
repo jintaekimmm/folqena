@@ -52,6 +52,8 @@ type hit struct {
 		SourceRefs     []string  `json:"source_refs"`
 		ReviewIssueIDs []string  `json:"review_issue_ids"`
 		ContentSHA256  string    `json:"content_sha256"`
+		// Deleted는 문단을 ID로 읽을 때만 온다. 검색은 삭제한 문단을 조건으로 뺀다.
+		Deleted *bool `json:"deleted"`
 	} `json:"_source"`
 }
 

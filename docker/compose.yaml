@@ -42,6 +42,21 @@ x-app-environment: &app-environment
   HEARTBEAT_INTERVAL_SECONDS: '10'
   HEARTBEAT_MAX_AGE_SECONDS: '45'
 
+x-answers-environment: &answers-environment
+  # 문서 근거 답변. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
+  ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
+  GATEWAY_HOST: ${GATEWAY_HOST:-}
+  GATEWAY_PORT: ${GATEWAY_PORT:-4000}
+  GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+  # 서버 기본 모델(GATEWAY_UPSTREAM_MODEL)을 정했을 때만 Gateway의 `local-chat`을 기본으로 쓴다.
+  # 비어 있으면 시스템 관리자가 웹에서 고를 때까지 답변 모델이 없다(채팅은 근거 문단).
+  GATEWAY_MODEL: ${GATEWAY_UPSTREAM_MODEL:+local-chat}
+  # 시스템 관리자의 답변 모델 변경. 비우면 꺼진다. 이 키로 Gateway에 사용자 지정 모델을 등록한다.
+  GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:-}
+  GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
+  # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
+  ANSWER_MODE: ${ANSWER_MODE:-rag}
+
 services:
   postgres:
     image: postgres:17.12-bookworm
@@ -107,25 +122,12 @@ services:
     mem_limit: ${API_MEM_LIMIT:-512m}
     cpus: ${API_CPUS:-1.0}
     environment:
-      <<: *app-environment
+      <<: [*app-environment, *answers-environment]
       # 인증된 프로젝트의 chunk 검색 API. 켜려면 인덱스·모델 준비가 먼저 필요하다.
       SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
       SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
-      # 문서 근거 답변 API. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
-      ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
-      GATEWAY_HOST: ${GATEWAY_HOST:-}
-      GATEWAY_PORT: ${GATEWAY_PORT:-4000}
-      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
-      # 서버 기본 모델(GATEWAY_UPSTREAM_MODEL)을 정했을 때만 Gateway의 `local-chat`을 기본으로 쓴다.
-      # 비어 있으면 시스템 관리자가 웹에서 고를 때까지 답변 모델이 없다(채팅은 근거 문단).
-      GATEWAY_MODEL: ${GATEWAY_UPSTREAM_MODEL:+local-chat}
-      # 시스템 관리자의 답변 모델 변경. 비우면 꺼진다. 이 키로 Gateway에 사용자 지정 모델을 등록한다.
-      GATEWAY_MASTER_KEY: ${GATEWAY_MASTER_KEY:-}
-      GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
-      # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
-      ANSWER_MODE: ${ANSWER_MODE:-rag}
       # 로그인 세션 쿠키 Secure. HTTPS 프록시 뒤라 기본 true(운영 필수).
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
     volumes:
@@ -142,7 +144,7 @@ services:
       retries: 3
       start_period: 15s
 
-  # Go 서버. MCP(/mcp)와 로그인·계정·프로젝트·시스템 설정 API를 처리한다(나머지 API는 api 서비스).
+  # Go 서버. /api/ 경로와 MCP(/mcp)를 처리한다. 정적 화면은 api 서비스가 보낸다.
   mcp:
     <<: *runtime
     image: folqena-server:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
@@ -153,7 +155,7 @@ services:
     mem_limit: ${MCP_MEM_LIMIT:-512m}
     cpus: ${MCP_CPUS:-1.0}
     environment:
-      <<: *app-environment
+      <<: [*app-environment, *answers-environment]
       SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
       SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
@@ -561,7 +563,7 @@ services:
       API_UPSTREAM: ${API_HOST:?Set API_HOST}:8000
       # /mcp를 처리할 서버. Python API로 되돌리려면 env에 MCP_UPSTREAM=<API_HOST 값>:8000을 넣는다.
       MCP_UPSTREAM: ${MCP_UPSTREAM:-${API_HOST}-mcp:8000}
-      # 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 API를 처리할 서버. 되돌리는 방법은 MCP_UPSTREAM과 같다.
+      # /api/ 경로를 처리할 서버. 되돌리는 방법은 MCP_UPSTREAM과 같다.
       WEB_API_UPSTREAM: ${WEB_API_UPSTREAM:-${API_HOST}-mcp:8000}
       NGINX_ENVSUBST_FILTER: '^(API|WEB_API|MCP)_UPSTREAM$$'
     ports:

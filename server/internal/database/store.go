@@ -60,6 +60,19 @@ type Run struct {
 	ErrorCode string
 	StartedAt time.Time
 	Elapsed   time.Duration
+	Calls     []ModelCall
+}
+
+// ModelCall은 실행 안의 모델 호출 시도 하나다. 관측하지 못한 토큰·비용은 nil이다.
+// Model은 Gateway 공개 이름이며, 저장할 때 등록된 실제 모델 이름으로 바꾼다.
+type ModelCall struct {
+	Model            string
+	GatewayCallID    *string
+	ErrorCode        string
+	PromptTokens     *int32
+	CompletionTokens *int32
+	CostUSD          *string
+	Latency          time.Duration
 }
 
 // Open은 연결 풀을 만든다. 실제 연결은 첫 쿼리 때 맺는다. 다 쓴 뒤 Close는 호출자가 한다.
@@ -197,30 +210,75 @@ func (s *Store) Synonyms(ctx context.Context, projectID uuid.UUID) ([][]string, 
 	return groups, nil
 }
 
-// RecordRun은 실행 한 건을 사용량에 저장한다. 요청이 취소돼도 실패 기록은 남도록 취소만 무시한다.
+// RecordRun은 실행 한 건과 모델 호출 시도를 사용량에 저장한다. 요청이 취소돼도 기록은 남도록 취소만 무시한다.
 func (s *Store) RecordRun(ctx context.Context, run Run) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
-	defer cancel()
+	return s.Write(context.WithoutCancel(ctx), func(ctx context.Context, queries *sqlcgen.Queries) error {
+		status, errorCode := outcome(run.ErrorCode)
+		err := queries.InsertUsageRun(ctx, sqlcgen.InsertUsageRunParams{
+			ID:        run.ID,
+			ProjectID: run.ProjectID,
+			UserID:    &run.UserID,
+			Kind:      run.Kind,
+			Status:    status,
+			ErrorCode: errorCode,
+			ElapsedMs: int32(run.Elapsed.Milliseconds()),
+			StartedAt: run.StartedAt,
+		})
+		if err != nil || len(run.Calls) == 0 {
+			return err
+		}
 
-	status := "succeeded"
-	var errorCode *string
-	if run.ErrorCode != "" {
-		status = "failed"
-		errorCode = &run.ErrorCode
+		return recordCalls(ctx, queries, run)
+	})
+}
+
+// outcome은 오류 코드로 저장할 상태를 정한다. 빈 코드는 성공이다.
+func outcome(code string) (status string, errorCode *string) {
+	if code == "" {
+		return "succeeded", nil
 	}
 
-	err := s.queries.InsertUsageRun(ctx, sqlcgen.InsertUsageRunParams{
-		ID:        run.ID,
-		ProjectID: run.ProjectID,
-		UserID:    &run.UserID,
-		Kind:      run.Kind,
-		Status:    status,
-		ErrorCode: errorCode,
-		ElapsedMs: int32(run.Elapsed.Milliseconds()),
-		StartedAt: run.StartedAt,
-	})
+	return "failed", &code
+}
+
+// recordCalls는 모델 호출 시도를 순서대로 저장한다.
+func recordCalls(ctx context.Context, queries *sqlcgen.Queries, run Run) error {
+	aliases := make([]string, 0, len(run.Calls))
+	for _, call := range run.Calls {
+		aliases = append(aliases, call.Model)
+	}
+	rows, err := queries.ListUsageModelNames(ctx, aliases)
 	if err != nil {
-		return unavailable(err)
+		return err
+	}
+	names := map[string]string{}
+	for _, row := range rows {
+		names[row.GatewayName] = row.Model
+	}
+
+	for number, call := range run.Calls {
+		model, known := names[call.Model]
+		if !known {
+			model = call.Model
+		}
+		status, errorCode := outcome(call.ErrorCode)
+		err := queries.InsertUsageModelCall(ctx, sqlcgen.InsertUsageModelCallParams{
+			ID:               uuid.New(),
+			RunID:            run.ID,
+			Attempt:          int32(number + 1),
+			Model:            model,
+			GatewayCallID:    call.GatewayCallID,
+			Status:           status,
+			ErrorCode:        errorCode,
+			PromptTokens:     call.PromptTokens,
+			CompletionTokens: call.CompletionTokens,
+			CostUsd:          call.CostUSD,
+			LatencyMs:        int32(call.Latency.Milliseconds()),
+			CreatedAt:        run.StartedAt,
+		})
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
