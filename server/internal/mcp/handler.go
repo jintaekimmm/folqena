@@ -9,8 +9,6 @@
 package mcp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,29 +16,27 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
 	"folqena/server/internal/database"
+	"folqena/server/internal/documents"
 	"folqena/server/internal/httpapi"
 	"folqena/server/internal/logging"
+	"folqena/server/internal/projects"
 	"folqena/server/internal/search"
-	"folqena/server/internal/storage"
 )
 
 const (
 	maxBodyBytes  = 64 << 10
 	bearerPrefix  = "Bearer "
-	keyPrefix     = "fq_"
-	maxKeyLength  = 128
 	jsonMediaType = "application/json"
 )
 
 // Options는 MCP 서버가 쓰는 연결과 정책이다. 검색이 꺼져 있으면 Search는 nil이다.
 type Options struct {
-	Store            *database.Store
-	Storage          *storage.Client
+	Projects         *projects.Service
+	Documents        *documents.Service
 	Search           *search.Service
 	AllowedHosts     []string
 	DocumentsEnabled bool
@@ -58,7 +54,7 @@ type Handler struct {
 func NewHandler(options Options) *Handler {
 	return &Handler{
 		options: options,
-		tools:   tools{store: options.Store, storage: options.Storage, search: options.Search},
+		tools:   tools{documents: options.Documents, search: options.Search},
 	}
 }
 
@@ -122,16 +118,9 @@ func (h *Handler) authenticate(c *gin.Context) (caller, bool) {
 		return caller{}, false
 	}
 
-	key = strings.TrimSpace(key)
-	if !strings.HasPrefix(key, keyPrefix) || utf8.RuneCountInString(key) > maxKeyLength {
-		refuseKey(c, "API_KEY_INVALID")
-		return caller{}, false
-	}
-
-	hash := sha256.Sum256([]byte(key))
-	found, err := h.options.Store.UsableAPIKey(c.Request.Context(), hex.EncodeToString(hash[:]))
-	if errors.Is(err, database.ErrNotFound) {
-		refuseKey(c, "API_KEY_INVALID")
+	found, err := h.options.Projects.FindAPIKey(c.Request.Context(), strings.TrimSpace(key))
+	if errors.Is(err, projects.ErrAPIKeyInvalid) {
+		refuseKey(c, projects.ErrAPIKeyInvalid.Code)
 		return caller{}, false
 	}
 	if err != nil {

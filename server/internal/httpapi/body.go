@@ -117,6 +117,16 @@ func (b *Body) VisibleText(name string, maximum int) string {
 	return value
 }
 
+// TrimmedText는 앞뒤 공백을 뺀 글자 수가 1 이상 maximum 이하인 문자열을 읽는다.
+func (b *Body) TrimmedText(name string, maximum int) string {
+	value := strings.TrimSpace(b.Text(name, 1, maxBodyBytes))
+	if value == "" || utf8.RuneCountInString(value) > maximum {
+		b.invalid = true
+	}
+
+	return value
+}
+
 // Choice는 allowed 중 하나인 문자열을 읽는다.
 func (b *Body) Choice(name string, allowed ...string) string {
 	var value *string

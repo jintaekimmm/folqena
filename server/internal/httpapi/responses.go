@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -36,6 +37,9 @@ func OptionalTimestamp(moment *time.Time) *Timestamp {
 	return &converted
 }
 
+// statusClientClosed는 클라이언트가 먼저 연결을 끊은 요청의 로그용 상태다. nginx와 같은 값을 쓴다.
+const statusClientClosed = 499
+
 // RejectInput은 입력 원문 없이 HTTP 422 INVALID_REQUEST로 답한다.
 func RejectInput(c *gin.Context) {
 	c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"error": gin.H{"code": "INVALID_REQUEST"}})
@@ -47,6 +51,12 @@ func Fail(c *gin.Context, logger logging.Logger, err error) {
 	var refused *refusal.Error
 	if errors.As(err, &refused) {
 		Refuse(c, refused.Status, refused.Code)
+		return
+	}
+
+	// 응답을 받을 쪽이 먼저 끊은 요청은 서버 장애가 아니다.
+	if errors.Is(c.Request.Context().Err(), context.Canceled) {
+		c.AbortWithStatus(statusClientClosed)
 		return
 	}
 

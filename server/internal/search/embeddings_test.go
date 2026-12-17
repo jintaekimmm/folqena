@@ -156,6 +156,9 @@ func TestCurrentResults(t *testing.T) {
 
 	results := currentResults(hits, documents, 2)
 	if len(results) != 2 || results[0].Body != "첫째" || results[1].Body != "둘째" {
-		t.Errorf("unexpected results: %v", results)
+		t.Fatalf("unexpected results: %v", results)
+	}
+	if len(results[0].Duplicates) != 1 || len(results[1].Duplicates) != 0 {
+		t.Errorf("unexpected duplicates: %v", results)
 	}
 }

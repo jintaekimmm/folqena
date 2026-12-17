@@ -1,5 +1,5 @@
-// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 지금은 로그인·계정·프로젝트·시스템 설정
-// API와 MCP 서버(/mcp), /health를 제공한다.
+// folqena-server는 Go로 옮긴 HTTP API를 실행한다. 지금은 로그인·계정·프로젝트·문서·검색·
+// 사용량·시스템 관리 API와 MCP 서버(/mcp), /health를 제공한다.
 //
 // 인자 없이 실행하면 서버를 시작하고, healthcheck 인자는 같은 컨테이너의 /health가 200이면 종료 코드 0으로
 // 끝난다. 설정이 잘못됐으면 변수 이름만 출력하고 종료 코드 1로 끝난다.
@@ -18,9 +18,11 @@ import (
 	"folqena/server/internal/accounts"
 	"folqena/server/internal/config"
 	"folqena/server/internal/database"
+	"folqena/server/internal/documents"
 	"folqena/server/internal/httpapi"
 	"folqena/server/internal/logging"
 	"folqena/server/internal/mcp"
+	"folqena/server/internal/preview"
 	"folqena/server/internal/projects"
 	"folqena/server/internal/search"
 	"folqena/server/internal/storage"
@@ -32,6 +34,8 @@ const (
 	listenAddress      = ":8000"
 	shutdownTimeout    = 25 * time.Second
 	healthcheckTimeout = 3 * time.Second
+	// previewFontRoot는 이미지를 만들 때 usr/share/fonts 아래에 글꼴만 넣은 폴더다(docker/Dockerfile.server).
+	previewFontRoot = "/app/preview-fonts"
 )
 
 // version은 빌드할 때 pyproject.toml의 version으로 채운다.
@@ -146,9 +150,11 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		store.Close()
 		return nil, nil, err
 	}
+	projectService := projects.NewService(store)
+	documentService := documents.NewService(store, storage.New(settings.Storage), root.Component("folqena.api.documents"))
 	mcp.NewHandler(mcp.Options{
-		Store:            store,
-		Storage:          storage.New(settings.Storage),
+		Projects:         projectService,
+		Documents:        documentService,
 		Search:           searchService,
 		AllowedHosts:     settings.AllowedHosts,
 		DocumentsEnabled: settings.DocumentsEnabled,
@@ -158,8 +164,12 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 	webapi.NewHandler(webapi.Options{
 		Store:            store,
 		Accounts:         accountService,
-		Projects:         projects.NewService(store),
+		Projects:         projectService,
 		SystemSettings:   systemsettings.NewService(store),
+		Documents:        documentService,
+		Previews:         preview.New(ctx, previewFontRoot, root.Component("folqena.api.previews")),
+		Search:           searchService,
+		HeartbeatMaxAge:  settings.HeartbeatMaxAge,
 		DocumentsEnabled: settings.DocumentsEnabled,
 		SecureCookie:     settings.SecureCookie,
 		Logger:           root.Component("folqena.api"),

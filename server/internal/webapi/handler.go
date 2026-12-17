@@ -1,12 +1,15 @@
-// Package webapi는 화면이 쓰는 로그인·계정·프로젝트·시스템 설정 HTTP API다.
+// Package webapi는 화면이 쓰는 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 HTTP API다.
 //
 // 세션 쿠키로 로그인 사용자를 확인하고, 상태를 바꾸는 요청은 X-CSRF-Token 헤더를 세션의 토큰과 비교한다.
+// 문서 조회·업로드와 검색은 세션 대신 프로젝트 API 키(Authorization: Bearer)도 받는다.
 // 프로젝트 권한은 경로의 프로젝트와 로그인 사용자로만 정하며 본문의 ID로 권한을 주지 않는다.
 package webapi
 
 import (
 	"crypto/subtle"
 	"net/http"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -14,23 +17,32 @@ import (
 
 	"folqena/server/internal/accounts"
 	"folqena/server/internal/database"
+	"folqena/server/internal/documents"
 	"folqena/server/internal/httpapi"
 	"folqena/server/internal/logging"
+	"folqena/server/internal/preview"
 	"folqena/server/internal/projects"
+	"folqena/server/internal/search"
 	"folqena/server/internal/systemsettings"
 )
 
 const (
 	csrfHeader     = "X-CSRF-Token"
+	bearerPrefix   = "Bearer "
 	maxTokenLength = 128
 )
 
 // Options는 화면 API가 쓰는 업무 서비스와 정책이다.
 type Options struct {
-	Store            *database.Store
-	Accounts         *accounts.Service
-	Projects         *projects.Service
-	SystemSettings   *systemsettings.Service
+	Store          *database.Store
+	Accounts       *accounts.Service
+	Projects       *projects.Service
+	SystemSettings *systemsettings.Service
+	Documents      *documents.Service
+	Previews       *preview.Renderer
+	// Search는 검색을 쓰지 않는 설치면 nil이다.
+	Search           *search.Service
+	HeartbeatMaxAge  time.Duration
 	DocumentsEnabled bool
 	SecureCookie     bool
 	Logger           logging.Logger
@@ -52,6 +64,8 @@ func (h *Handler) Register(router gin.IRoutes) {
 	viewer := projects.Requirement{Minimum: projects.Viewer}
 	admin := projects.Requirement{Minimum: projects.Admin}
 	adminWritable := projects.Requirement{Minimum: projects.Admin, Writable: true}
+	member := projects.Requirement{Minimum: projects.Member}
+	memberWritable := projects.Requirement{Minimum: projects.Member, Writable: true}
 
 	router.POST("/api/auth/login", h.login)
 	router.POST("/api/auth/logout", h.signedIn(h.logout))
@@ -69,6 +83,8 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.PUT("/api/admin/system-settings/documents", h.systemAdmin(h.saveDocumentSettings))
 	router.PUT("/api/admin/system-settings/usage", h.systemAdmin(h.saveUsageSettings))
 	router.PUT("/api/admin/system-settings/security", h.systemAdmin(h.saveSecuritySettings))
+
+	router.GET("/api/admin/system-status", h.systemAdmin(h.showSystemStatus))
 
 	router.GET("/api/projects", h.signedIn(h.listProjects))
 	router.POST("/api/projects", h.systemAdmin(h.createProject))
@@ -88,6 +104,21 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.GET("/api/projects/:project_id/api-keys", h.project(admin, h.listAPIKeys))
 	router.POST("/api/projects/:project_id/api-keys", h.project(adminWritable, h.createAPIKey))
 	router.DELETE("/api/projects/:project_id/api-keys/:key_id", h.project(admin, h.revokeAPIKey))
+
+	router.GET("/api/projects/:project_id/documents", h.projectOrKey(viewer, h.listDocuments))
+	router.POST("/api/projects/:project_id/documents", h.projectOrKey(memberWritable, h.uploadDocument))
+	router.GET("/api/projects/:project_id/documents/:document_id", h.projectOrKey(viewer, h.showDocument))
+	router.DELETE("/api/projects/:project_id/documents/:document_id", h.project(adminWritable, h.deleteDocument))
+	router.POST("/api/projects/:project_id/documents/:document_id/restore", h.project(adminWritable, h.restoreDocument))
+	router.POST("/api/projects/:project_id/documents/:document_id/reprocess", h.project(memberWritable, h.reprocessDocument))
+	router.GET("/api/projects/:project_id/documents/:document_id/original", h.projectOrKey(viewer, h.downloadOriginal))
+	router.GET("/api/projects/:project_id/documents/:document_id/result", h.projectOrKey(viewer, h.downloadResult))
+	router.GET("/api/projects/:project_id/documents/:document_id/pages/:page_no/preview", h.project(viewer, h.previewPage))
+	router.GET("/api/projects/:project_id/jobs/:job_id", h.projectOrKey(viewer, h.showJob))
+	router.POST("/api/projects/:project_id/jobs/:job_id/cancel", h.project(member, h.cancelJob))
+
+	router.POST("/api/projects/:project_id/search", h.projectOrKey(viewer, h.searchDocuments))
+	router.GET("/api/projects/:project_id/usage", h.project(admin, h.showUsage))
 }
 
 // sessionHandler는 로그인한 사용자의 요청을 처리한다.
@@ -166,6 +197,36 @@ func (h *Handler) project(required projects.Requirement, run projectHandler) gin
 
 		run(c, access)
 	})
+}
+
+// projectOrKey는 Bearer API 키가 있으면 키로만, 없으면 로그인 세션으로 프로젝트 권한을 확인한다.
+// 키 요청은 브라우저가 자동으로 보내는 쿠키를 쓰지 않으므로 CSRF 토큰을 확인하지 않는다.
+func (h *Handler) projectOrKey(required projects.Requirement, run projectHandler) gin.HandlerFunc {
+	bySession := h.project(required, run)
+
+	return func(c *gin.Context) {
+		rawKey, isBearer := strings.CutPrefix(c.GetHeader("Authorization"), bearerPrefix)
+		if !isBearer {
+			bySession(c)
+			return
+		}
+		if !h.options.DocumentsEnabled {
+			httpapi.Refuse(c, http.StatusNotFound, "DOCUMENTS_DISABLED")
+			return
+		}
+		projectID, valid := pathID(c, "project_id")
+		if !valid {
+			return
+		}
+
+		access, err := h.options.Projects.CheckKeyAccess(c.Request.Context(), strings.TrimSpace(rawKey), projectID, required)
+		if err != nil {
+			h.fail(c, err)
+			return
+		}
+
+		run(c, access)
+	}
 }
 
 // pathID는 경로의 UUID를 읽는다. 형식이 틀리면 422로 답하고 false를 돌려준다.

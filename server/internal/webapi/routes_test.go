@@ -9,16 +9,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// proxyPattern은 nginx 설정에서 account_backend로 보내는 경로 조건을 읽는다.
+// proxyPattern은 nginx 설정에서 web_api_backend로 보내는 경로 조건을 읽는다.
 func proxyPattern(t *testing.T) *regexp.Regexp {
 	t.Helper()
 	template, err := os.ReadFile("../../../docker/nginx/default.conf.template")
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := regexp.MustCompile(`location ~ (\S+) \{\s+proxy_pass http://account_backend;`).FindSubmatch(template)
+	found := regexp.MustCompile(`location ~ (\S+) \{\s+proxy_pass http://web_api_backend;`).FindSubmatch(template)
 	if found == nil {
-		t.Fatal("account_backend location not found")
+		t.Fatal("web_api_backend location not found")
 	}
 
 	return regexp.MustCompile(string(found[1]))
@@ -42,9 +42,10 @@ func TestProxySendsEveryRoute(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		"/", "/mcp", "/health", "/api/admin/models", "/api/admin/system-status", "/api/admin/system-settings/other",
-		"/api/projects/" + id + "/documents", "/api/projects/" + id + "/settings", "/api/projects/" + id + "/synonyms",
-		"/api/projects/" + id + "/conversations/" + id, "/api/projects/" + id + "/search",
+		"/", "/mcp", "/health", "/api/admin/models", "/api/admin/system-settings/other",
+		"/api/projects/" + id + "/documents/" + id + "/other", "/api/projects/" + id + "/settings", "/api/projects/" + id + "/synonyms",
+		"/api/projects/" + id + "/conversations/" + id, "/api/projects/" + id + "/answers",
+		"/api/projects/" + id + "/keywords", "/api/projects/" + id + "/conversations",
 	} {
 		if pattern.MatchString(path) {
 			t.Errorf("proxy sends %s to this server", path)

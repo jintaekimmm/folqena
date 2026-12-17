@@ -7,7 +7,21 @@ COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 
+# PDF에 글꼴이 들어 있지 않을 때 미리보기가 쓰는 한글 글꼴. 미리보기는 이 폴더만 최상위로 본다.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fonts
+# 실행 파일에 든 PDFium WebAssembly의 라이선스 원문. go-pdfium에는 없어 uv.lock과 같은 pypdfium2 wheel에서 꺼낸다.
+ADD --checksum=sha256:dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37 \
+    https://files.pythonhosted.org/packages/c8/e5/2e668bc1bc6fe22f9006694b5571a2dd2c9b874d6a21d16ee839c8f7f6ea/pypdfium2-5.15.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+    /tmp/pypdfium2.zip
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum=20200506-1 unzip \
+    && mkdir -p /out/fonts/usr/share/fonts /out/licenses/fonts-nanum \
+    && cp -r /usr/share/fonts/truetype /out/fonts/usr/share/fonts/ \
+    && cp /usr/share/doc/fonts-nanum/copyright /out/licenses/fonts-nanum/ \
+    && unzip -q /tmp/pypdfium2.zip 'pypdfium2-*.dist-info/licenses/*' -d /tmp/pypdfium2 \
+    && mv /tmp/pypdfium2/pypdfium2-*.dist-info/licenses /out/licenses/pdfium
+
 FROM source AS checks
+COPY --from=fonts /out/fonts /app/preview-fonts
 # Python API와 함께 쓰는 검색 요청 고정 파일.
 COPY tests/fixtures/search_bodies.json /workspace/tests/fixtures/search_bodies.json
 # 프록시가 Go 서버로 보내는 경로 조건.
@@ -33,6 +47,8 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 COPY --from=build /out/folqena-server /usr/local/bin/folqena-server
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
 COPY --from=build /out/licenses /app/licenses
+COPY --from=fonts /out/licenses /app/licenses
+COPY --from=fonts /out/fonts /app/preview-fonts
 # OpenSearch 클라이언트 인증서를 읽을 수 있도록 Python API와 같은 사용자로 실행한다.
 USER 10001:10001
 EXPOSE 8000

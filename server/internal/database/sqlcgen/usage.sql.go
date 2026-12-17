@@ -12,6 +12,34 @@ import (
 	"github.com/google/uuid"
 )
 
+const countRunsInPeriod = `-- name: CountRunsInPeriod :one
+
+SELECT count(*) AS runs, count(*) FILTER (WHERE status = 'failed') AS failed
+FROM usage_runs
+WHERE project_id = $1 AND started_at >= $2 AND started_at < $3
+`
+
+type CountRunsInPeriodParams struct {
+	ProjectID uuid.UUID
+	StartAt   time.Time
+	EndAt     time.Time
+}
+
+type CountRunsInPeriodRow struct {
+	Runs   int64
+	Failed int64
+}
+
+// 아래 집계에서 known_으로 시작하는 값은 토큰·비용을 관측한 호출 수다. 0이면 합계를 모르는 것이므로 화면에
+// 0이 아니라 "모름"으로 보여 준다.
+// [start_at, end_at) 구간의 실행 수와 실패 수를 센다.
+func (q *Queries) CountRunsInPeriod(ctx context.Context, arg CountRunsInPeriodParams) (CountRunsInPeriodRow, error) {
+	row := q.db.QueryRow(ctx, countRunsInPeriod, arg.ProjectID, arg.StartAt, arg.EndAt)
+	var i CountRunsInPeriodRow
+	err := row.Scan(&i.Runs, &i.Failed)
+	return i, err
+}
+
 const insertUsageRun = `-- name: InsertUsageRun :exec
 INSERT INTO usage_runs (id, project_id, user_id, kind, status, error_code, elapsed_ms, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -41,4 +69,399 @@ func (q *Queries) InsertUsageRun(ctx context.Context, arg InsertUsageRunParams) 
 		arg.StartedAt,
 	)
 	return err
+}
+
+const listRecentRuns = `-- name: ListRecentRuns :many
+SELECT r.id, r.kind, r.status, r.error_code, r.elapsed_ms, r.started_at,
+       u.display_name AS user_display_name,
+       count(c.id) AS model_calls,
+       count(c.prompt_tokens + c.completion_tokens) AS known_token_calls,
+       coalesce(sum(c.prompt_tokens + c.completion_tokens), 0)::bigint AS tokens
+FROM usage_runs AS r
+LEFT JOIN usage_model_calls AS c ON c.run_id = r.id
+LEFT JOIN users AS u ON u.id = r.user_id
+WHERE r.project_id = $1
+GROUP BY r.id, u.display_name
+ORDER BY r.started_at DESC
+LIMIT $2
+`
+
+type ListRecentRunsParams struct {
+	ProjectID uuid.UUID
+	RowLimit  int32
+}
+
+type ListRecentRunsRow struct {
+	ID              uuid.UUID
+	Kind            string
+	Status          string
+	ErrorCode       *string
+	ElapsedMs       int32
+	StartedAt       time.Time
+	UserDisplayName *string
+	ModelCalls      int64
+	KnownTokenCalls int64
+	Tokens          int64
+}
+
+func (q *Queries) ListRecentRuns(ctx context.Context, arg ListRecentRunsParams) ([]ListRecentRunsRow, error) {
+	rows, err := q.db.Query(ctx, listRecentRuns, arg.ProjectID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentRunsRow
+	for rows.Next() {
+		var i ListRecentRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Status,
+			&i.ErrorCode,
+			&i.ElapsedMs,
+			&i.StartedAt,
+			&i.UserDisplayName,
+			&i.ModelCalls,
+			&i.KnownTokenCalls,
+			&i.Tokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumModelCallsInPeriod = `-- name: SumModelCallsInPeriod :one
+SELECT count(*) AS model_calls,
+       count(c.prompt_tokens + c.completion_tokens) AS known_token_calls,
+       coalesce(sum(c.prompt_tokens + c.completion_tokens), 0)::bigint AS tokens
+FROM usage_model_calls AS c
+JOIN usage_runs AS r ON r.id = c.run_id
+WHERE r.project_id = $1 AND r.started_at >= $2 AND r.started_at < $3
+`
+
+type SumModelCallsInPeriodParams struct {
+	ProjectID uuid.UUID
+	StartAt   time.Time
+	EndAt     time.Time
+}
+
+type SumModelCallsInPeriodRow struct {
+	ModelCalls      int64
+	KnownTokenCalls int64
+	Tokens          int64
+}
+
+// [start_at, end_at) 구간의 모델 호출 수와 입력·출력 토큰을 모두 관측한 호출의 토큰 합을 구한다.
+func (q *Queries) SumModelCallsInPeriod(ctx context.Context, arg SumModelCallsInPeriodParams) (SumModelCallsInPeriodRow, error) {
+	row := q.db.QueryRow(ctx, sumModelCallsInPeriod, arg.ProjectID, arg.StartAt, arg.EndAt)
+	var i SumModelCallsInPeriodRow
+	err := row.Scan(&i.ModelCalls, &i.KnownTokenCalls, &i.Tokens)
+	return i, err
+}
+
+const summarizeDayKinds = `-- name: SummarizeDayKinds :many
+SELECT to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+       kind,
+       count(*) AS runs,
+       count(*) FILTER (WHERE status = 'failed') AS failed,
+       (percentile_cont(0.5) WITHIN GROUP (ORDER BY elapsed_ms))::double precision AS p50_ms,
+       (percentile_cont(0.95) WITHIN GROUP (ORDER BY elapsed_ms))::double precision AS p95_ms
+FROM usage_runs
+WHERE project_id = $1 AND started_at >= $2
+GROUP BY day, kind
+ORDER BY day, kind
+`
+
+type SummarizeDayKindsParams struct {
+	ProjectID uuid.UUID
+	Since     time.Time
+}
+
+type SummarizeDayKindsRow struct {
+	Day    string
+	Kind   string
+	Runs   int64
+	Failed int64
+	P50Ms  float64
+	P95Ms  float64
+}
+
+func (q *Queries) SummarizeDayKinds(ctx context.Context, arg SummarizeDayKindsParams) ([]SummarizeDayKindsRow, error) {
+	rows, err := q.db.Query(ctx, summarizeDayKinds, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SummarizeDayKindsRow
+	for rows.Next() {
+		var i SummarizeDayKindsRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Kind,
+			&i.Runs,
+			&i.Failed,
+			&i.P50Ms,
+			&i.P95Ms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const summarizeDays = `-- name: SummarizeDays :many
+SELECT to_char(r.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+       count(DISTINCT r.id) AS runs,
+       count(DISTINCT r.id) FILTER (WHERE r.status = 'failed') AS failed,
+       count(c.id) AS model_calls,
+       sum(coalesce(c.prompt_tokens, 0) + coalesce(c.completion_tokens, 0))::bigint AS tokens
+FROM usage_runs AS r
+LEFT JOIN usage_model_calls AS c ON c.run_id = r.id
+WHERE r.project_id = $1 AND r.started_at >= $2
+GROUP BY day
+ORDER BY day
+`
+
+type SummarizeDaysParams struct {
+	ProjectID uuid.UUID
+	Since     time.Time
+}
+
+type SummarizeDaysRow struct {
+	Day        string
+	Runs       int64
+	Failed     int64
+	ModelCalls int64
+	Tokens     int64
+}
+
+// 날짜(UTC)별 합계다. 관측하지 못한 토큰은 0으로 더한다.
+func (q *Queries) SummarizeDays(ctx context.Context, arg SummarizeDaysParams) ([]SummarizeDaysRow, error) {
+	rows, err := q.db.Query(ctx, summarizeDays, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SummarizeDaysRow
+	for rows.Next() {
+		var i SummarizeDaysRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Runs,
+			&i.Failed,
+			&i.ModelCalls,
+			&i.Tokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const summarizeModels = `-- name: SummarizeModels :many
+SELECT c.model,
+       count(*) AS calls,
+       count(*) FILTER (WHERE c.status = 'failed') AS failed,
+       count(c.prompt_tokens) AS known_prompt_calls,
+       coalesce(sum(c.prompt_tokens), 0)::bigint AS prompt_tokens,
+       count(c.completion_tokens) AS known_completion_calls,
+       coalesce(sum(c.completion_tokens), 0)::bigint AS completion_tokens,
+       count(c.prompt_tokens + c.completion_tokens) AS known_token_calls,
+       count(c.cost_usd) AS known_cost_calls,
+       coalesce(sum(c.cost_usd), 0)::text AS cost_usd,
+       (percentile_cont(0.5) WITHIN GROUP (ORDER BY c.latency_ms))::double precision AS p50_ms
+FROM usage_model_calls AS c
+JOIN usage_runs AS r ON r.id = c.run_id
+WHERE r.project_id = $1 AND r.started_at >= $2
+GROUP BY c.model
+ORDER BY c.model
+`
+
+type SummarizeModelsParams struct {
+	ProjectID uuid.UUID
+	Since     time.Time
+}
+
+type SummarizeModelsRow struct {
+	Model                string
+	Calls                int64
+	Failed               int64
+	KnownPromptCalls     int64
+	PromptTokens         int64
+	KnownCompletionCalls int64
+	CompletionTokens     int64
+	KnownTokenCalls      int64
+	KnownCostCalls       int64
+	CostUsd              string
+	P50Ms                float64
+}
+
+func (q *Queries) SummarizeModels(ctx context.Context, arg SummarizeModelsParams) ([]SummarizeModelsRow, error) {
+	rows, err := q.db.Query(ctx, summarizeModels, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SummarizeModelsRow
+	for rows.Next() {
+		var i SummarizeModelsRow
+		if err := rows.Scan(
+			&i.Model,
+			&i.Calls,
+			&i.Failed,
+			&i.KnownPromptCalls,
+			&i.PromptTokens,
+			&i.KnownCompletionCalls,
+			&i.CompletionTokens,
+			&i.KnownTokenCalls,
+			&i.KnownCostCalls,
+			&i.CostUsd,
+			&i.P50Ms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const summarizeRunKinds = `-- name: SummarizeRunKinds :many
+SELECT kind,
+       count(*) AS runs,
+       count(*) FILTER (WHERE status = 'failed') AS failed,
+       (percentile_cont(0.5) WITHIN GROUP (ORDER BY elapsed_ms))::double precision AS p50_ms,
+       (percentile_cont(0.95) WITHIN GROUP (ORDER BY elapsed_ms))::double precision AS p95_ms
+FROM usage_runs
+WHERE project_id = $1 AND started_at >= $2
+GROUP BY kind
+ORDER BY kind
+`
+
+type SummarizeRunKindsParams struct {
+	ProjectID uuid.UUID
+	Since     time.Time
+}
+
+type SummarizeRunKindsRow struct {
+	Kind   string
+	Runs   int64
+	Failed int64
+	P50Ms  float64
+	P95Ms  float64
+}
+
+func (q *Queries) SummarizeRunKinds(ctx context.Context, arg SummarizeRunKindsParams) ([]SummarizeRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, summarizeRunKinds, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SummarizeRunKindsRow
+	for rows.Next() {
+		var i SummarizeRunKindsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.Runs,
+			&i.Failed,
+			&i.P50Ms,
+			&i.P95Ms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const summarizeUsers = `-- name: SummarizeUsers :many
+WITH calls AS (
+    SELECT run_id,
+           count(*) AS model_calls,
+           count(prompt_tokens + completion_tokens) AS known_token_calls,
+           sum(prompt_tokens + completion_tokens) AS tokens
+    FROM usage_model_calls
+    GROUP BY run_id
+)
+SELECT r.user_id,
+       u.display_name,
+       u.login,
+       count(*) AS runs,
+       count(*) FILTER (WHERE r.status = 'failed') AS failed,
+       coalesce(sum(calls.model_calls), 0)::bigint AS model_calls,
+       coalesce(sum(calls.known_token_calls), 0)::bigint AS known_token_calls,
+       coalesce(sum(calls.tokens), 0)::bigint AS tokens,
+       max(r.started_at)::timestamptz AS last_at
+FROM usage_runs AS r
+LEFT JOIN users AS u ON u.id = r.user_id
+LEFT JOIN calls ON calls.run_id = r.id
+WHERE r.project_id = $1 AND r.started_at >= $2
+GROUP BY r.user_id, u.display_name, u.login
+ORDER BY runs DESC, u.login
+`
+
+type SummarizeUsersParams struct {
+	ProjectID uuid.UUID
+	Since     time.Time
+}
+
+type SummarizeUsersRow struct {
+	UserID          *uuid.UUID
+	DisplayName     *string
+	Login           *string
+	Runs            int64
+	Failed          int64
+	ModelCalls      int64
+	KnownTokenCalls int64
+	Tokens          int64
+	LastAt          time.Time
+}
+
+// 실행이 많은 사용자부터 읽는다. 사용자가 없거나 지워진 실행은 user_id가 NULL인 한 행으로 모인다.
+func (q *Queries) SummarizeUsers(ctx context.Context, arg SummarizeUsersParams) ([]SummarizeUsersRow, error) {
+	rows, err := q.db.Query(ctx, summarizeUsers, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SummarizeUsersRow
+	for rows.Next() {
+		var i SummarizeUsersRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.DisplayName,
+			&i.Login,
+			&i.Runs,
+			&i.Failed,
+			&i.ModelCalls,
+			&i.KnownTokenCalls,
+			&i.Tokens,
+			&i.LastAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

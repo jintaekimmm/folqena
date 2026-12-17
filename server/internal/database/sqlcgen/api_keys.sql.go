@@ -24,7 +24,7 @@ func (q *Queries) CountUnrevokedAPIKeys(ctx context.Context, projectID uuid.UUID
 }
 
 const findUsableAPIKey = `-- name: FindUsableAPIKey :one
-SELECT k.id, k.project_id, k.created_by, k.last_used_at
+SELECT k.id, k.project_id, k.created_by, k.last_used_at, k.role, p.archived_at AS project_archived_at
 FROM project_api_keys AS k
 JOIN projects AS p ON p.id = k.project_id
 WHERE k.key_hash = $1
@@ -39,10 +39,12 @@ type FindUsableAPIKeyParams struct {
 }
 
 type FindUsableAPIKeyRow struct {
-	ID         uuid.UUID
-	ProjectID  uuid.UUID
-	CreatedBy  uuid.UUID
-	LastUsedAt *time.Time
+	ID                uuid.UUID
+	ProjectID         uuid.UUID
+	CreatedBy         uuid.UUID
+	LastUsedAt        *time.Time
+	Role              string
+	ProjectArchivedAt *time.Time
 }
 
 // 폐기·만료되지 않았고 프로젝트가 삭제되지 않은 키를 해시로 찾는다.
@@ -54,6 +56,8 @@ func (q *Queries) FindUsableAPIKey(ctx context.Context, arg FindUsableAPIKeyPara
 		&i.ProjectID,
 		&i.CreatedBy,
 		&i.LastUsedAt,
+		&i.Role,
+		&i.ProjectArchivedAt,
 	)
 	return i, err
 }

@@ -39,6 +39,7 @@ var (
 	ErrLastProjectAdmin = refusal.New(http.StatusConflict, "LAST_PROJECT_ADMIN")
 	ErrAPIKeyLimit      = refusal.New(http.StatusConflict, "API_KEY_LIMIT")
 	ErrAPIKeyNotFound   = refusal.New(http.StatusNotFound, "API_KEY_NOT_FOUND")
+	ErrAPIKeyInvalid    = refusal.New(http.StatusUnauthorized, "API_KEY_INVALID")
 )
 
 // Access는 프로젝트에서 확인한 사용자의 역할이다.

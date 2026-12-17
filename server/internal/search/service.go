@@ -23,15 +23,25 @@ type Request struct {
 	Size      int
 }
 
-// Result는 DB 상태까지 확인한 문단 하나다.
+// Result는 DB 상태까지 확인한 문단 하나다. Duplicates는 본문이 같은 다른 문단의 위치다.
 type Result struct {
-	DocumentID  uuid.UUID
-	Filename    string
-	PageNos     []int
-	HeadingPath []string
-	Kind        string
-	Body        string
-	Score       float64
+	Location
+	DocumentStatus string
+	HeadingPath    []string
+	Kind           string
+	Body           string
+	SourceRefs     []string
+	ReviewIssueIDs []string
+	Score          float64
+	Duplicates     []Location
+}
+
+// Location은 문단이 있는 문서와 위치다.
+type Location struct {
+	DocumentID uuid.UUID `json:"document_id"`
+	Filename   string    `json:"filename"`
+	ChunkIndex int       `json:"chunk_index"`
+	PageNos    []int     `json:"page_nos"`
 }
 
 // Service는 검색 한 건을 실행하고 사용량에 남긴다. 여러 요청에서 동시에 써도 된다.
@@ -94,6 +104,11 @@ func (s *Service) Search(ctx context.Context, request Request) ([]Result, error)
 	)
 
 	return results, nil
+}
+
+// DiskSpace는 검색 엔진 데이터 디스크의 전체 용량과 남은 용량(bytes)을 읽는다.
+func (s *Service) DiskSpace(ctx context.Context) (total, free int64, err error) {
+	return s.client.diskSpace(ctx)
 }
 
 // ErrorCode는 검색 실패를 사용자에게 알릴 고정 코드로 바꾼다. 검색 엔진 실패가 아니면 빈 문자열이다.
@@ -174,31 +189,42 @@ func documentIDs(hits []hit) []uuid.UUID {
 	return ids
 }
 
-// currentResults는 문서의 현재 분석 결과로 만든 문단만 남기고, 본문이 같은 문단은 점수가 가장 높은 하나만
-// 최대 size개 돌려준다. documents에는 같은 프로젝트의 검색 가능한 문서만 있어야 한다.
+// currentResults는 문서의 현재 분석 결과로 만든 문단만 점수 순으로 최대 size개 돌려준다.
+// 본문이 같은 문단은 점수가 가장 높은 결과의 Duplicates에 모은다.
+// documents에는 같은 프로젝트의 검색 가능한 문서만 있어야 한다.
 func currentResults(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDocumentsRow, size int) []Result {
 	results := []Result{}
-	seen := map[string]bool{}
+	positions := map[string]int{}
 	for _, found := range hits {
 		source := found.Source
 		document, known := documents[source.DocumentID]
 		isCurrent := known && document.ResultKey != nil && *document.ResultKey == source.ResultKey
-		if !isCurrent || seen[source.ContentSHA256] {
+		if !isCurrent {
+			continue
+		}
+
+		location := Location{
+			DocumentID: source.DocumentID, Filename: document.Filename, ChunkIndex: source.ChunkIndex, PageNos: source.PageNos,
+		}
+		if position, seen := positions[source.ContentSHA256]; seen {
+			results[position].Duplicates = append(results[position].Duplicates, location)
 			continue
 		}
 		if len(results) == size {
-			break
+			continue
 		}
 
-		seen[source.ContentSHA256] = true
+		positions[source.ContentSHA256] = len(results)
 		results = append(results, Result{
-			DocumentID:  source.DocumentID,
-			Filename:    document.Filename,
-			PageNos:     source.PageNos,
-			HeadingPath: source.HeadingPath,
-			Kind:        source.Kind,
-			Body:        source.Body,
-			Score:       found.Score,
+			Location:       location,
+			DocumentStatus: document.Status,
+			HeadingPath:    source.HeadingPath,
+			Kind:           source.Kind,
+			Body:           source.Body,
+			SourceRefs:     source.SourceRefs,
+			ReviewIssueIDs: source.ReviewIssueIDs,
+			Score:          found.Score,
+			Duplicates:     []Location{},
 		})
 	}
 

@@ -150,7 +150,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.server
       target: runtime
-    mem_limit: ${MCP_MEM_LIMIT:-256m}
+    mem_limit: ${MCP_MEM_LIMIT:-512m}
     cpus: ${MCP_CPUS:-1.0}
     environment:
       <<: *app-environment
@@ -160,7 +160,7 @@ services:
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
       # 컨테이너 메모리 상한에 닿기 전에 메모리를 정리하게 한다.
-      GOMEMLIMIT: ${MCP_GOMEMLIMIT:-200MiB}
+      GOMEMLIMIT: ${MCP_GOMEMLIMIT:-400MiB}
     volumes:
       - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
     networks:
@@ -561,9 +561,9 @@ services:
       API_UPSTREAM: ${API_HOST:?Set API_HOST}:8000
       # /mcp를 처리할 서버. Python API로 되돌리려면 env에 MCP_UPSTREAM=<API_HOST 값>:8000을 넣는다.
       MCP_UPSTREAM: ${MCP_UPSTREAM:-${API_HOST}-mcp:8000}
-      # 로그인·계정·프로젝트·시스템 설정 API를 처리할 서버. 되돌리는 방법은 MCP_UPSTREAM과 같다.
-      ACCOUNT_UPSTREAM: ${ACCOUNT_UPSTREAM:-${API_HOST}-mcp:8000}
-      NGINX_ENVSUBST_FILTER: '^(API|ACCOUNT|MCP)_UPSTREAM$$'
+      # 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 API를 처리할 서버. 되돌리는 방법은 MCP_UPSTREAM과 같다.
+      WEB_API_UPSTREAM: ${WEB_API_UPSTREAM:-${API_HOST}-mcp:8000}
+      NGINX_ENVSUBST_FILTER: '^(API|WEB_API|MCP)_UPSTREAM$$'
     ports:
       - '${HTTPS_PORT:?Set HTTPS_PORT}:8443'
     volumes:

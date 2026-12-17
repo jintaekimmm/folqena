@@ -1,0 +1,233 @@
+package documents
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"io"
+	"path"
+	"slices"
+	"strings"
+
+	"golang.org/x/text/encoding/ianaindex"
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
+)
+
+const (
+	contentTypesPart = "[Content_Types].xml"
+	encryptedFlag    = 0x1
+	// 그림과 반복 많은 시트 XML은 정상 파일도 100~250배로 압축된다. 압축 폭탄은 해제 크기 상한이 먼저 막는다.
+	maxCompressionRatio = 300
+	maxExpandedBytes    = 64 << 20
+	unsupportedType     = "UNSUPPORTED_FILE_TYPE"
+)
+
+// signatures는 Office가 아닌 형식의 파일 시작 bytes다.
+var signatures = map[string]string{
+	".pdf":  "%PDF-",
+	".png":  "\x89PNG\r\n\x1a\n",
+	".jpg":  "\xff\xd8\xff",
+	".jpeg": "\xff\xd8\xff",
+}
+
+// officeFormat은 Office Open XML 형식 하나의 필수 파일과 크기 상한이다.
+// 값은 worker가 분석 전에 쓰는 src/domain/common/ooxml.py와 같아야 한다.
+type officeFormat struct {
+	code            string
+	mainPart        string
+	mainContentType string
+	maxEntries      int
+	maxEntryBytes   uint64
+}
+
+var officeFormats = map[string]officeFormat{
+	".docx": {
+		code:            "DOCX",
+		mainPart:        "word/document.xml",
+		mainContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+		maxEntries:      1024,
+		maxEntryBytes:   16 << 20,
+	},
+	".pptx": {
+		code:            "PPTX",
+		mainPart:        "ppt/presentation.xml",
+		mainContentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+		maxEntries:      2048,
+		maxEntryBytes:   8 << 20,
+	},
+	".xlsx": {
+		code:            "XLSX",
+		mainPart:        "xl/workbook.xml",
+		mainContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+		maxEntries:      1024,
+		maxEntryBytes:   32 << 20,
+	},
+}
+
+// invalidFile은 받을 수 없는 파일의 고정 오류 코드다. 파일 내용은 담지 않는다.
+type invalidFile struct {
+	code string
+}
+
+// Error는 고정 오류 코드를 돌려준다.
+func (e invalidFile) Error() string {
+	return e.code
+}
+
+// checkFormat은 확장자에 맞는 파일 서명이나 Office 구조인지 확인한다.
+func checkFormat(filename string, content []byte) error {
+	extension := extensionOf(filename)
+	hasName := len(filename) > len(extension)
+	if !hasName || strings.ContainsAny(filename, "/\\\x00") {
+		return invalidFile{unsupportedType}
+	}
+
+	if format, isOffice := officeFormats[extension]; isOffice {
+		return format.check(content)
+	}
+
+	signature, supported := signatures[extension]
+	if !supported || !bytes.HasPrefix(content, []byte(signature)) {
+		return invalidFile{unsupportedType}
+	}
+
+	return nil
+}
+
+// check는 ZIP 구조·필수 파일·해제 크기·매크로·XML 문법을 확인한다. 압축은 메모리에서 흘려 읽고 저장하지 않는다.
+func (f officeFormat) check(content []byte) error {
+	if !bytes.HasPrefix(content, []byte("PK\x03\x04")) {
+		return invalidFile{unsupportedType}
+	}
+
+	broken := invalidFile{"INVALID_" + f.code + "_STRUCTURE"}
+	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+	if err != nil {
+		return broken
+	}
+
+	entries := map[string]*zip.File{}
+	for _, entry := range archive.File {
+		entries[entry.Name] = entry
+	}
+	if len(archive.File) > f.maxEntries || len(entries) != len(archive.File) {
+		return invalidFile{f.code + "_ARCHIVE_LIMIT"}
+	}
+	for _, required := range []string{contentTypesPart, f.mainPart, "_rels/.rels"} {
+		if entries[required] == nil {
+			return broken
+		}
+	}
+
+	var expanded uint64
+	for _, entry := range archive.File {
+		expanded += entry.UncompressedSize64
+		if err := f.checkEntry(entry, expanded); err != nil {
+			return err
+		}
+
+		isXML := strings.HasSuffix(entry.Name, ".xml") || strings.HasSuffix(entry.Name, ".rels")
+		if isXML && checkXML(entry) != nil {
+			return broken
+		}
+	}
+
+	contentTypes, err := readEntry(entries[contentTypesPart])
+	if err != nil {
+		return broken
+	}
+	if !bytes.Contains(contentTypes, []byte(f.mainContentType)) {
+		return invalidFile{unsupportedType}
+	}
+
+	return nil
+}
+
+// checkEntry는 ZIP 항목 하나의 경로·암호화·크기·압축률과 매크로 여부를 확인한다.
+// expanded는 이 항목까지 더한 해제 크기다.
+func (f officeFormat) checkEntry(entry *zip.File, expanded uint64) error {
+	isUnsafePath := path.IsAbs(entry.Name) || strings.Contains(entry.Name, `\`) ||
+		slices.Contains(strings.Split(entry.Name, "/"), "..")
+	if isUnsafePath {
+		return invalidFile{"INVALID_" + f.code + "_PATH"}
+	}
+
+	size := entry.UncompressedSize64
+	isTooLarge := expanded > maxExpandedBytes || size > f.maxEntryBytes ||
+		size > max(entry.CompressedSize64, 1)*maxCompressionRatio
+	if isTooLarge || entry.Flags&encryptedFlag != 0 {
+		return invalidFile{f.code + "_ARCHIVE_LIMIT"}
+	}
+
+	if strings.Contains(strings.ToLower(entry.Name), "vba") {
+		return invalidFile{f.code + "_FEATURE_NOT_SUPPORTED"}
+	}
+
+	return nil
+}
+
+// readEntry는 크기를 확인한 ZIP 항목의 내용을 읽는다.
+func readEntry(entry *zip.File) ([]byte, error) {
+	reader, err := entry.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+
+	return io.ReadAll(io.LimitReader(reader, int64(entry.UncompressedSize64)+1))
+}
+
+// checkXML은 ZIP 항목이 올바른 XML인지 끝까지 읽어 확인한다. entity를 선언한 문서는 거부한다.
+func checkXML(entry *zip.File) error {
+	reader, err := entry.Open()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
+	// UTF-16 문서는 BOM을 보고 UTF-8로 바꾼다. BOM이 없으면 그대로 읽는다.
+	input := transform.NewReader(reader, unicode.BOMOverride(transform.Nop))
+	decoder := xml.NewDecoder(input)
+	decoder.CharsetReader = decodeCharset
+
+	hasElement := false
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+
+		switch value := token.(type) {
+		case xml.StartElement:
+			hasElement = true
+		case xml.Directive:
+			if bytes.Contains(value, []byte("<!ENTITY")) {
+				return errors.New("entity declaration")
+			}
+		}
+	}
+	if !hasElement {
+		return errors.New("no element")
+	}
+
+	return nil
+}
+
+// decodeCharset은 XML 선언에 적힌 문자 집합을 UTF-8로 바꾼다. UTF-16은 checkXML이 이미 바꿨다.
+func decodeCharset(label string, input io.Reader) (io.Reader, error) {
+	if strings.HasPrefix(strings.ToLower(label), "utf-16") {
+		return input, nil
+	}
+
+	encoding, err := ianaindex.IANA.Encoding(label)
+	if err != nil || encoding == nil {
+		return nil, errors.New("unknown charset")
+	}
+
+	return encoding.NewDecoder().Reader(input), nil
+}

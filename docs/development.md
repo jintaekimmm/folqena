@@ -8,7 +8,7 @@
 src/api/        FastAPI 앱: 라우트, 서비스, 인증, DB migration, 관리 명령
 src/worker/     비동기 worker: 파싱, OCR, 청킹, 색인, 정리
 src/domain/     API와 worker가 함께 쓰는 설정·DB 모델·검색 인덱스 정의
-server/         Go HTTP 서버: 로그인·계정·프로젝트·시스템 설정 API, MCP(`/mcp`), DB 쿼리(sqlc)
+server/         Go HTTP 서버: 로그인·계정·프로젝트·문서·검색·사용량·시스템 관리 API, MCP(`/mcp`), DB 쿼리(sqlc)
 frontend/       React + TypeScript + Tailwind CSS 웹 화면
 docker/         Dockerfile, Compose 파일, 설치·백업·검사 스크립트
 tests/          단위·통합·종단 검사와 합성 fixture
@@ -46,7 +46,7 @@ GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 �
 | --- | --- |
 | `docker/test-integration` | PostgreSQL·OpenSearch·Garage·API·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
 | `docker/test-documents` | 작업 큐, 업로드와 문서 처리, 계정·프로젝트·대화·API 키. HTTP 검사는 Python API에 직접 한 번, 배포와 같은 프록시(Go 서버와 Python API)로 한 번 실행한다 |
-| `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답. Go 서버와 Python API를 같은 검사로 차례로 확인하고, `TEST_MCP_URL`로 하나만 고를 수 있다 |
+| `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답과 HTTP 검색·사용량 API. Go 서버와 Python API를 같은 검사로 차례로 확인하고, `TEST_MCP_URL`로 하나만 고를 수 있다 |
 | `docker/test-documents-ocr` | 실제 OCR 모델로 PDF 처리 |
 | `docker/test-ocr` | 네트워크 없이 OCR 인식 |
 | `docker/test-structure` | 구조 분석(레이아웃·표) 의존성이 있는 이미지에서 네트워크 없이 단위 검사 전체(기본 검사에서 건너뛰는 OpenCV 검사 포함) |

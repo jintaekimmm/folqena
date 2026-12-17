@@ -1,7 +1,8 @@
-// Package storage는 SigV4로 서명한 HTTP 요청으로 지정한 bucket의 분석 결과를 읽는다.
+// Package storage는 SigV4로 서명한 HTTP 요청으로 지정한 bucket의 원본과 분석 결과를 읽고 쓴다.
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,7 +31,7 @@ const (
 	concurrentReads = 4
 )
 
-// Client는 bucket 하나를 읽는다. 여러 요청에서 동시에 써도 된다.
+// Client는 bucket 하나를 읽고 쓴다. 여러 요청에서 동시에 써도 된다.
 type Client struct {
 	http        *http.Client
 	signer      *signer.Signer
@@ -87,35 +88,23 @@ func (c *Client) Read(ctx context.Context, key string, use func([]byte) error) e
 	return use(content)
 }
 
-// get은 서명한 GET 요청으로 객체 bytes를 받는다.
+// Write는 객체를 저장한다. 같은 key가 있으면 덮어쓴다. key는 projects/ 아래여야 한다.
+func (c *Client) Write(ctx context.Context, key string, content []byte) error {
+	response, err := c.send(ctx, http.MethodPut, key, content)
+	if err != nil {
+		return err
+	}
+
+	return response.Body.Close()
+}
+
+// get은 객체 bytes를 받는다.
 func (c *Client) get(ctx context.Context, key string) ([]byte, error) {
-	if !strings.HasPrefix(key, "projects/") {
-		return nil, errors.New("object key outside projects/")
-	}
-
-	address := c.bucketURL
-	address.Path += "/" + key
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	response, err := c.send(ctx, http.MethodGet, key, nil)
 	if err != nil {
-		return nil, errors.New("invalid object URL")
-	}
-
-	emptyBody := sha256.Sum256(nil)
-	payloadHash := hex.EncodeToString(emptyBody[:])
-	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	if err := c.signer.SignHTTP(ctx, c.credentials, request, payloadHash, "s3", c.region, time.Now()); err != nil {
-		return nil, fmt.Errorf("sign object request: %w", err)
-	}
-
-	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("read object: %w", err)
+		return nil, err
 	}
 	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("read object: status %d", response.StatusCode)
-	}
 
 	content, err := io.ReadAll(io.LimitReader(response.Body, int64(c.limit)+1))
 	if err != nil {
@@ -126,4 +115,36 @@ func (c *Client) get(ctx context.Context, key string) ([]byte, error) {
 	}
 
 	return content, nil
+}
+
+// send는 서명한 요청을 보내고 200 응답만 돌려준다. 응답 본문은 호출자가 닫는다.
+func (c *Client) send(ctx context.Context, method, key string, body []byte) (*http.Response, error) {
+	if !strings.HasPrefix(key, "projects/") {
+		return nil, errors.New("object key outside projects/")
+	}
+
+	address := c.bucketURL
+	address.Path += "/" + key
+	request, err := http.NewRequestWithContext(ctx, method, address.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("invalid object URL")
+	}
+
+	digest := sha256.Sum256(body)
+	payloadHash := hex.EncodeToString(digest[:])
+	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
+	if err := c.signer.SignHTTP(ctx, c.credentials, request, payloadHash, "s3", c.region, time.Now()); err != nil {
+		return nil, fmt.Errorf("sign object request: %w", err)
+	}
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("send object request: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("object request: status %d", response.StatusCode)
+	}
+
+	return response, nil
 }

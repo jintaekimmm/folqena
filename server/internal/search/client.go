@@ -42,13 +42,16 @@ var (
 type hit struct {
 	Score  float64 `json:"_score"`
 	Source struct {
-		DocumentID    uuid.UUID `json:"document_id"`
-		ResultKey     string    `json:"result_key"`
-		Kind          string    `json:"kind"`
-		HeadingPath   []string  `json:"heading_path"`
-		Body          string    `json:"body"`
-		PageNos       []int     `json:"page_nos"`
-		ContentSHA256 string    `json:"content_sha256"`
+		DocumentID     uuid.UUID `json:"document_id"`
+		ResultKey      string    `json:"result_key"`
+		ChunkIndex     int       `json:"chunk_index"`
+		Kind           string    `json:"kind"`
+		HeadingPath    []string  `json:"heading_path"`
+		Body           string    `json:"body"`
+		PageNos        []int     `json:"page_nos"`
+		SourceRefs     []string  `json:"source_refs"`
+		ReviewIssueIDs []string  `json:"review_issue_ids"`
+		ContentSHA256  string    `json:"content_sha256"`
 	} `json:"_source"`
 }
 
@@ -155,4 +158,35 @@ func (c *client) search(ctx context.Context, index string, body map[string]any) 
 	}
 
 	return response.Hits.Hits, nil
+}
+
+// diskSpace는 모든 노드의 데이터 디스크 전체 용량과 남은 용량을 더한다.
+func (c *client) diskSpace(ctx context.Context) (total, free int64, err error) {
+	var stats struct {
+		Nodes map[string]struct {
+			FS struct {
+				Total struct {
+					TotalBytes     *int64 `json:"total_in_bytes"`
+					AvailableBytes *int64 `json:"available_in_bytes"`
+				} `json:"total"`
+			} `json:"fs"`
+		} `json:"nodes"`
+	}
+	if err := c.send(ctx, http.MethodGet, "/_nodes/stats/fs", nil, &stats); err != nil {
+		return 0, 0, err
+	}
+
+	for _, node := range stats.Nodes {
+		disk := node.FS.Total
+		if disk.TotalBytes == nil || disk.AvailableBytes == nil {
+			return 0, 0, fmt.Errorf("%w: disk size missing", ErrRejected)
+		}
+		total += *disk.TotalBytes
+		free += *disk.AvailableBytes
+	}
+	if total <= 0 {
+		return 0, 0, fmt.Errorf("%w: disk size missing", ErrRejected)
+	}
+
+	return total, free, nil
 }

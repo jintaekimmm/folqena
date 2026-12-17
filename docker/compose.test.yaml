@@ -191,8 +191,8 @@ services:
       API_UPSTREAM: api-test:8000
       # 이 환경에는 Go 서버를 띄우지 않는다. Go 서버는 docker/test-documents와 docker/test-mcp가 검사한다.
       MCP_UPSTREAM: api-test:8000
-      ACCOUNT_UPSTREAM: api-test:8000
-      NGINX_ENVSUBST_FILTER: '^(API|ACCOUNT|MCP)_UPSTREAM$$'
+      WEB_API_UPSTREAM: api-test:8000
+      NGINX_ENVSUBST_FILTER: '^(API|WEB_API|MCP)_UPSTREAM$$'
     volumes:
       - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro

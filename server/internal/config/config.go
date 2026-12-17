@@ -55,9 +55,11 @@ type Settings struct {
 	LogErrorMessages bool
 	// SecureCookie는 세션 쿠키의 Secure 속성이다. HTTPS 프록시 없는 내부 검사에서만 끈다.
 	SecureCookie bool
-	Database     Database
-	Storage      Storage
-	Search       Search
+	// HeartbeatMaxAge 안에 신호를 보낸 worker를 응답 중으로 본다.
+	HeartbeatMaxAge time.Duration
+	Database        Database
+	Storage         Storage
+	Search          Search
 }
 
 // reader는 환경변수를 읽으면서 잘못된 변수 이름을 모은다.
@@ -139,6 +141,7 @@ func Load() (Settings, error) {
 		DocumentsEnabled: r.flag("DOCUMENTS_ENABLED", false),
 		LogErrorMessages: os.Getenv("LOG_EXCEPTION_MESSAGES") == "true",
 		SecureCookie:     r.flag("SESSION_COOKIE_SECURE", true),
+		HeartbeatMaxAge:  time.Duration(r.number("HEARTBEAT_MAX_AGE_SECONDS", 45, 5, 300)) * time.Second,
 		Database: Database{
 			Host:     r.required("DB_HOST"),
 			Port:     r.number("DB_PORT", 5432, 1, 65535),

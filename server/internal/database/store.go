@@ -43,10 +43,12 @@ type Store struct {
 	timeout time.Duration
 }
 
-// APIKey는 확인한 프로젝트 API 키의 프로젝트와 발급자다.
+// APIKey는 확인한 프로젝트 API 키의 프로젝트·역할과 발급자다.
 type APIKey struct {
-	ProjectID uuid.UUID
-	CreatedBy uuid.UUID
+	ProjectID       uuid.UUID
+	CreatedBy       uuid.UUID
+	Role            string
+	ProjectArchived bool
 }
 
 // Run은 사용량에 남길 실행 한 건이다. ErrorCode가 비어 있으면 성공이다.
@@ -151,50 +153,9 @@ func (s *Store) UsableAPIKey(ctx context.Context, keyHash string) (APIKey, error
 		}
 	}
 
-	return APIKey{ProjectID: key.ProjectID, CreatedBy: key.CreatedBy}, nil
-}
-
-// Documents는 삭제하지 않은 문서의 전체 수와 최근 올린 순 한 쪽을 읽는다.
-// filename이 비어 있지 않으면 이름에 그 글자가 든 문서만 찾는다(%·_도 글자 그대로, 대소문자 무시).
-func (s *Store) Documents(ctx context.Context, projectID uuid.UUID, filename string, limit, offset int) (int64, []sqlcgen.ListDocumentsRow, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
-	var pattern *string
-	if filename != "" {
-		escaped := ContainsPattern(filename)
-		pattern = &escaped
-	}
-
-	total, err := s.queries.CountDocuments(ctx, sqlcgen.CountDocumentsParams{ProjectID: projectID, FilenamePattern: pattern})
-	if err != nil {
-		return 0, nil, unavailable(err)
-	}
-
-	rows, err := s.queries.ListDocuments(ctx, sqlcgen.ListDocumentsParams{
-		ProjectID:       projectID,
-		FilenamePattern: pattern,
-		RowLimit:        int32(limit),
-		RowOffset:       int32(offset),
-	})
-	if err != nil {
-		return 0, nil, unavailable(err)
-	}
-
-	return total, rows, nil
-}
-
-// Document는 프로젝트의 삭제하지 않은 문서 하나를 읽는다. 다른 프로젝트 문서도 ErrNotFound다.
-func (s *Store) Document(ctx context.Context, projectID, documentID uuid.UUID) (sqlcgen.FindDocumentRow, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
-	document, err := s.queries.FindDocument(ctx, sqlcgen.FindDocumentParams{ID: documentID, ProjectID: projectID})
-	if err != nil {
-		return sqlcgen.FindDocumentRow{}, unavailable(err)
-	}
-
-	return document, nil
+	return APIKey{
+		ProjectID: key.ProjectID, CreatedBy: key.CreatedBy, Role: key.Role, ProjectArchived: key.ProjectArchivedAt != nil,
+	}, nil
 }
 
 // SearchableDocuments는 ids 중 같은 프로젝트의 삭제하지 않은 분석 완료 문서를 ID별로 돌려준다.

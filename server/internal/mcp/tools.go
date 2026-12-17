@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"folqena/server/internal/database"
+	"folqena/server/internal/documents"
+	"folqena/server/internal/refusal"
 	"folqena/server/internal/search"
-	"folqena/server/internal/storage"
 )
 
 // caller는 API 키로 확인한 프로젝트·발급자와 요청 ID다.
@@ -32,9 +32,8 @@ func (e toolError) Error() string {
 
 // tools는 읽기 전용 도구 세 개를 실행한다.
 type tools struct {
-	store   *database.Store
-	storage *storage.Client
-	search  *search.Service
+	documents *documents.Service
+	search    *search.Service
 }
 
 type searchResults struct {
@@ -132,46 +131,44 @@ func (t tools) searchDocuments(ctx context.Context, arguments searchArguments, f
 
 // listDocuments는 삭제하지 않은 문서를 최근 올린 순으로 돌려준다.
 func (t tools) listDocuments(ctx context.Context, arguments listArguments, from caller) (any, error) {
-	total, rows, err := t.store.Documents(ctx, from.projectID, arguments.Filename, arguments.Limit, arguments.Offset)
+	total, rows, err := t.documents.List(ctx, from.projectID, documents.Filter{
+		Filename: arguments.Filename, Offset: int32(arguments.Offset), Limit: int32(arguments.Limit),
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	documents := make([]documentItem, 0, len(rows))
+	items := make([]documentItem, 0, len(rows))
 	for _, row := range rows {
-		documents = append(documents, documentItem{
+		items = append(items, documentItem{
 			DocumentID: row.ID,
 			Filename:   row.Filename,
 			Status:     row.Status,
-			Readable:   isReadable(row.Status),
+			Readable:   documents.IsReadable(row.Status),
 			UploadedAt: isoTime(row.CreatedAt),
 		})
 	}
 
-	return documentList{Total: total, Documents: documents}, nil
+	return documentList{Total: total, Documents: items}, nil
 }
 
 // readDocument는 분석을 마친 문서의 블록을 일부씩 돌려준다.
 func (t tools) readDocument(ctx context.Context, arguments readArguments, from caller) (any, error) {
-	document, err := t.store.Document(ctx, from.projectID, arguments.DocumentID)
-	if errors.Is(err, database.ErrNotFound) {
-		return nil, toolError{code: "DOCUMENT_NOT_FOUND"}
-	}
+	document, err := t.documents.Find(ctx, from.projectID, arguments.DocumentID)
 	if err != nil {
-		return nil, err
-	}
-	if !isReadable(document.Status) || document.ResultKey == nil {
-		return nil, toolError{code: "RESULT_NOT_READY"}
+		return nil, asToolError(err)
 	}
 
 	var blocks []block
-	err = t.storage.Read(ctx, *document.ResultKey, func(content []byte) error {
-		var readErr error
-		blocks, readErr = readingBlocks(content)
-		return readErr
+	err = t.documents.ReadStoredResult(ctx, document, func(content []byte) error {
+		blocks, err = readingBlocks(content)
+		if err != nil {
+			return toolError{code: "RESULT_UNAVAILABLE"}
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, toolError{code: "RESULT_UNAVAILABLE"}
+		return nil, asToolError(err)
 	}
 	selected, next := selectBlocks(blocks, arguments)
 
@@ -184,9 +181,14 @@ func (t tools) readDocument(ctx context.Context, arguments readArguments, from c
 	}, nil
 }
 
-// isReadable은 분석 결과를 읽을 수 있는 상태인지 확인한다.
-func isReadable(status string) bool {
-	return status == "succeeded" || status == "needs_review"
+// asToolError는 업무 규칙으로 거부한 오류를 도구 실패로 바꾼다. 다른 오류는 그대로 둔다.
+func asToolError(err error) error {
+	var refused *refusal.Error
+	if errors.As(err, &refused) {
+		return toolError{code: refused.Code}
+	}
+
+	return err
 }
 
 // isoTime은 시각을 Python API와 같은 ISO 8601 UTC 문자열(마이크로초)로 바꾼다.

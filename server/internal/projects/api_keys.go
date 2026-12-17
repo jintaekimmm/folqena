@@ -7,12 +7,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"folqena/server/internal/audit"
+	"folqena/server/internal/database"
 	"folqena/server/internal/database/sqlcgen"
 )
 
@@ -21,6 +24,7 @@ const (
 	apiKeyRandomBytes   = 32
 	apiKeyDisplayLength = 10
 	maxKeysPerProject   = 50
+	maxAPIKeyLength     = 128
 )
 
 // NewAPIKey는 만들 키의 이름·역할과 만료까지 일수다. ExpiresInDays가 nil이면 만료하지 않는다.
@@ -113,4 +117,40 @@ func (s *Service) RevokeAPIKey(ctx context.Context, access Access, keyID uuid.UU
 			Detail: audit.Detail{"key_id": keyID, "name": key.Name},
 		})
 	})
+}
+
+// FindAPIKey는 요청의 키 원문으로 쓸 수 있는 키를 찾고 마지막 사용 시각을 남긴다.
+// 형식이 틀리거나, 없거나, 폐기·만료됐거나, 프로젝트가 삭제됐으면 ErrAPIKeyInvalid다.
+func (s *Service) FindAPIKey(ctx context.Context, rawKey string) (database.APIKey, error) {
+	if !strings.HasPrefix(rawKey, apiKeyPrefix) || utf8.RuneCountInString(rawKey) > maxAPIKeyLength {
+		return database.APIKey{}, ErrAPIKeyInvalid
+	}
+
+	digest := sha256.Sum256([]byte(rawKey))
+	key, err := s.store.UsableAPIKey(ctx, hex.EncodeToString(digest[:]))
+	if errors.Is(err, database.ErrNotFound) {
+		return database.APIKey{}, ErrAPIKeyInvalid
+	}
+
+	return key, err
+}
+
+// CheckKeyAccess는 키가 이 프로젝트의 것이고 조건을 만족하는지 확인한다. 요청한 사용자는 키를 만든 관리자다.
+func (s *Service) CheckKeyAccess(ctx context.Context, rawKey string, projectID uuid.UUID, required Requirement) (Access, error) {
+	key, err := s.FindAPIKey(ctx, rawKey)
+	if err != nil {
+		return Access{}, err
+	}
+
+	role := Role(key.Role)
+	switch {
+	case key.ProjectID != projectID:
+		return Access{}, ErrNotFound
+	case !role.allows(required.Minimum):
+		return Access{}, ErrRoleRequired
+	case required.Writable && key.ProjectArchived:
+		return Access{}, ErrArchived
+	}
+
+	return Access{ProjectID: projectID, UserID: key.CreatedBy, Role: role}, nil
 }
