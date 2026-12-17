@@ -42,6 +42,7 @@ current_step=start
 step_number=0
 TOTAL_STEPS=14
 BUILD_STAMP=.runtime/build-inputs.sha256
+PROXY_STAMP=.runtime/local/proxy-config.cksum
 INITIAL_PASSWORD_FILE=.runtime/local/initial-admin-password
 initial_password_created=false
 LOG=.runtime/setup.log
@@ -430,12 +431,15 @@ if [ -f .runtime/local/.search-certificates-reissued ]; then
   run_task "Waiting for API and worker" docker/compose LOCAL up -d --wait api worker
   rm -f .runtime/local/.search-certificates-reissued
 fi
-# 인증서를 새로 만들었으면 프록시가 새 인증서를 읽도록 다시 시작한다.
-if [ -f .runtime/local/.certificate-reissued ]; then
-  run_task "Reloading HTTPS certificate" docker/compose LOCAL restart proxy
+# nginx는 시작할 때만 설정과 인증서를 읽는다. 지난 setup 뒤 설정 파일이 바뀌었거나 인증서를 새로 만들었으면
+# 다시 시작한다. 설정 파일 내용만 바뀐 경우에는 Compose가 컨테이너를 다시 만들지 않는다.
+proxy_config=$(cat docker/nginx/nginx.conf docker/nginx/default.conf.template | cksum)
+if [ -f .runtime/local/.certificate-reissued ] || [ "$(cat "$PROXY_STAMP" 2>/dev/null || true)" != "$proxy_config" ]; then
+  run_task "Reloading proxy configuration and certificate" docker/compose LOCAL restart proxy
   # restart는 healthcheck를 기다리지 않으므로, 다음 단계(doctor) 전에 healthy가 될 때까지 기다린다.
   run_task "Waiting for proxy" docker/compose LOCAL up -d --wait proxy
   rm -f .runtime/local/.certificate-reissued
+  printf '%s\n' "$proxy_config" > "$PROXY_STAMP"
 fi
 
 step "Checking the first system administrator"
