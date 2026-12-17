@@ -95,6 +95,7 @@ The license and notice files of these modules and of the Go standard library (BS
 | --- | --- | --- | --- |
 | Python (`python:3.13.18-slim-bookworm` base) | 3.13.18 | PSF-2.0; Debian packages under their own licenses (see `/usr/share/doc/*/copyright`) | all |
 | fonts-nanum (Naver Nanum fonts) | 20200506-1 | SIL Open Font License 1.1 | Go server, OCR worker, checks |
+| LibreOffice (`libreoffice-writer-nogui`, `-calc-nogui`, `-impress-nogui`) and its libraries | Debian bookworm 7.4.7 | MPL-2.0, others per Debian copyright | Python images; runs as a separate process to convert DOC, PPT, and XLS |
 | tesseract-ocr and its shared libraries (Leptonica and others) | 5.3.0-2 | Apache-2.0 (Tesseract), BSD-2-Clause-like (Leptonica), others per Debian copyright | structure worker |
 | libgomp1, libgl1, libglib2.0-0 | Debian bookworm | GPL-3.0 with GCC Runtime Library Exception, MIT, LGPL-2.1 | OCR worker |
 

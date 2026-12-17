@@ -4,10 +4,18 @@
 # 이 날짜를 바꾸면 해당 계층의 빌드 캐시가 무효화되어 그날 기준 보안 수정을 다시 받는다(월간 스캔 때 갱신).
 ARG DEBIAN_SECURITY_UPDATES=2026-12-06
 FROM ghcr.io/astral-sh/uv:0.7.12 AS uv
-FROM python:3.13.18-slim-bookworm AS toolchain
+
+# 모든 Python 이미지가 함께 쓰는 시스템 계층. LibreOffice는 worker가 DOC·PPT·XLS를 DOCX·PPTX·XLSX로
+# 바꿀 때 화면 없이 쓴다. 한 계층에 설치해 이미지마다 따로 저장하지 않는다.
+FROM python:3.13.18-slim-bookworm AS system
 ARG DEBIAN_SECURITY_UPDATES
 RUN echo "Debian security updates as of ${DEBIAN_SECURITY_UPDATES}" \
-    && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
+    && apt-get update && apt-get -y upgrade \
+    && apt-get install -y --no-install-recommends \
+        libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM system AS toolchain
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 
@@ -32,10 +40,7 @@ RUN uv sync --locked
 CMD ["/app/.venv/bin/pytest", "tests/unit"]
 
 # 운영 명령(검색 준비·Gateway DB 준비)과 OCR 없는 worker가 쓰는 기본 이미지. HTTP 서버는 docker/Dockerfile.server다.
-FROM python:3.13.18-slim-bookworm AS runtime
-ARG DEBIAN_SECURITY_UPDATES
-RUN echo "Debian security updates as of ${DEBIAN_SECURITY_UPDATES}" \
-    && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
+FROM system AS runtime
 # 실행 이미지는 uv로 만든 가상환경만 쓴다. 기본 이미지의 pip(내장 msgpack·urllib3 등)는 쓰지 않으면서
 # 스캔에서 취약점으로 잡히므로 지운다.
 RUN python -m pip uninstall --yes pip

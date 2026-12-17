@@ -14,7 +14,7 @@ PDF·스캔본·이미지·Office 파일을 올리면 OCR과 레이아웃 분석
 
 ## 기능
 
-- **문서 분석**: PDF(텍스트·스캔·혼합), PNG/JPEG, DOCX, PPTX, XLSX. OCR과 레이아웃 분석으로 글자와 표를 추출하고, 문단마다 원래 페이지·슬라이드·셀 위치를 남깁니다.
+- **문서 분석**: PDF(텍스트·스캔·혼합), PNG/JPEG, Word, PowerPoint, Excel, 한글(HWP/HWPX), TXT, Markdown, CSV, HTML과 이 파일들을 묶은 ZIP. OCR과 레이아웃 분석으로 글자와 표를 추출하고, 형식에 있는 경우 원래 페이지·슬라이드·시트 위치를 남깁니다.
 - **하이브리드 검색**: 한국어·영어 문서를 키워드와 의미로 함께 찾습니다.
 - **인용이 있는 답변**: 실제로 찾은 문단만 인용하고, 근거를 찾지 못하면 근거가 부족하다고 답합니다. 답변 모델이 없으면 관련 문단을 보여 줍니다.
 - **모델 선택**: Ollama, vLLM 같은 OpenAI 호환 서버, OpenAI API, Claude API.
@@ -146,7 +146,7 @@ claude mcp add --transport http folqena https://folqena.internal/mcp --header "A
 ## 제약 사항
 
 - OCR과 표 인식은 틀릴 수 있습니다. 중요한 수치는 원본 페이지와 대조하세요.
-- HWP/HWPX와 구형 DOC/PPT/XLS 파일은 지원하지 않습니다.
+- 암호가 걸린 파일, 매크로가 있는 Office 파일, 배포용 HWP 파일은 지원하지 않습니다.
 
 ## 보안
 

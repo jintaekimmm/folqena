@@ -152,7 +152,29 @@ const MESSAGES: Record<string, string> = {
     MEMBER_NOT_FOUND: '구성원이 아닙니다.',
     LAST_PROJECT_ADMIN: '프로젝트에는 관리자 구성원이 한 명 이상 있어야 합니다.',
     UPLOAD_SIZE_LIMIT: '파일이 업로드 최대 크기보다 큽니다.',
-    UNSUPPORTED_FILE_TYPE: '지원하는 실제 DOCX·PPTX·XLSX·PDF·PNG·JPEG 파일을 선택하세요.',
+    UNSUPPORTED_FILE_TYPE: '지원하지 않는 형식이거나 확장자와 실제 내용이 다른 파일입니다.',
+    DOC_FEATURE_NOT_SUPPORTED: '매크로가 있는 Word 파일은 올릴 수 없습니다.',
+    XLS_FEATURE_NOT_SUPPORTED: '매크로가 있는 Excel 파일은 올릴 수 없습니다.',
+    OFFICE_CONVERSION_FAILED: '구형 Office 파일을 열지 못했습니다. 암호가 있거나 손상된 파일인지 확인하고, DOCX·PPTX·XLSX로 저장해 다시 올리세요.',
+    OFFICE_CONVERSION_TIMEOUT: '구형 Office 파일을 바꾸는 시간이 너무 오래 걸립니다. DOCX·PPTX·XLSX로 저장해 다시 올리세요.',
+    OFFICE_CONVERTER_UNAVAILABLE: '서버에 구형 Office 변환 프로그램이 없습니다. 관리자에게 문의하세요.',
+    HWP_ENCRYPTED: '암호가 걸린 한글 문서는 올릴 수 없습니다.',
+    HWPX_ENCRYPTED: '암호가 걸린 한글 문서는 올릴 수 없습니다.',
+    HWP_DISTRIBUTION_NOT_SUPPORTED: '배포용 한글 문서는 읽을 수 없습니다. 배포용이 아닌 원본이나 PDF로 올리세요.',
+    HWP_SIZE_LIMIT: '한글 문서의 압축 내용이 너무 큽니다.',
+    HWP_CELL_LIMIT: '한글 문서의 표가 너무 큽니다(최대 20만 칸).',
+    INVALID_HWP_STRUCTURE: '손상됐거나 올바르지 않은 한글 문서입니다.',
+    INVALID_HWPX_STRUCTURE: '손상됐거나 올바르지 않은 한글 문서입니다.',
+    HWPX_ARCHIVE_LIMIT: '한글 문서의 압축 내용이 너무 크거나 많습니다.',
+    TEXT_ENCODING_NOT_SUPPORTED: '글자 인코딩을 알 수 없습니다. UTF-8로 저장해 다시 올리세요.',
+    CSV_CELL_LIMIT: 'CSV의 열이나 칸이 너무 많습니다. 파일을 나눠 올리세요.',
+    CSV_INVALID_STRUCTURE: 'CSV 형식으로 읽을 수 없는 파일입니다.',
+    ARCHIVE_LIMIT: '압축파일 안의 파일이 너무 많거나 큽니다(최대 100개, 풀었을 때 100MB).',
+    ARCHIVE_ENCRYPTED: '암호가 걸린 압축파일은 올릴 수 없습니다.',
+    ARCHIVE_EMPTY: '압축파일 안에 파일이 없습니다.',
+    INVALID_ARCHIVE_STRUCTURE: '손상됐거나 ZIP이 아닌 압축파일입니다.',
+    FILENAME_TOO_LONG: '파일 이름이 너무 깁니다(폴더 이름을 합쳐 최대 255자).',
+    PARSED_RESULT_SIZE_LIMIT: '문서 내용이 너무 많아 분석 결과를 저장하지 못했습니다. 파일을 나눠 올리세요.',
     PPTX_FEATURE_NOT_SUPPORTED: '매크로가 있는 PowerPoint 파일은 올릴 수 없습니다.',
     XLSX_FEATURE_NOT_SUPPORTED: '매크로가 있는 Excel 파일은 올릴 수 없습니다.',
     PPTX_ARCHIVE_LIMIT: 'PowerPoint 파일의 압축 내용이 너무 크거나 많습니다.',
@@ -200,11 +222,16 @@ const MESSAGES: Record<string, string> = {
     INVALID_REQUEST: '입력 형식이 맞지 않습니다.',
 };
 
+// 고정 오류 코드를 한글 안내와 원래 코드로 바꾼다.
+export function explainCode(code: string): string {
+    const text = MESSAGES[code];
+    return text ? `${text} (${code})` : code;
+}
+
 // 오류를 한글 안내와 원래 코드로 바꾼다.
 export function explain(error: unknown): string {
     if (error instanceof ApiError) {
-        const text = MESSAGES[error.code];
-        return text ? `${text} (${error.code})` : error.code;
+        return explainCode(error.code);
     }
     if (error instanceof Error) {
         return error.message;

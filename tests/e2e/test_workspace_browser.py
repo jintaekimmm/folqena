@@ -5,6 +5,8 @@
 - Office 출처: 실제 worker가 처리한 합성 PPTX·XLSX의 분석 화면에서 페이지 선택지가
   슬라이드·시트 이름으로 보이는지 본다.
 - 여러 파일 업로드: 한 번에 고른 파일을 차례로 올리고, 크기를 넘는 파일은 이유와 함께 목록에 남긴다.
+- ZIP: 안의 파일이 하나씩 목록에 들어가고 건너뛴 파일의 이유가 보이며, 한글 문서의 본문과 표가
+  분석 화면에 보이는지 본다.
 - 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
@@ -29,7 +31,9 @@ import re
 import ssl
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from io import BytesIO
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -44,6 +48,7 @@ from playwright.async_api import (
 
 from domain.common.system_settings import DEFAULT_SYSTEM_SETTINGS
 from tests.e2e.test_documents_browser import (
+    FINISHED_LABEL,
     WEB,
     browser_login,
     document_row,
@@ -52,6 +57,7 @@ from tests.e2e.test_documents_browser import (
     upload_in_browser,
 )
 from tests.fixtures.accounts import ADMIN_LOGIN, admin_client, ensure_admin
+from tests.fixtures.hangul import make_hwpx
 from tests.fixtures.office import make_pptx, make_xlsx
 
 pytestmark = [
@@ -170,6 +176,46 @@ async def test_browser_uploads_several_files_and_keeps_failures() -> None:
 
         await queue.get_by_role("button", name="large.pdf 빼기").click()
         await expect(queue).to_have_count(0)
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_uploads_archive_and_shows_hangul_document() -> None:
+    """
+    한글 문서와 지원하지 않는 파일이 든 ZIP을 올린다. 한글 문서만 폴더 이름과 함께 목록에 들어가고,
+    건너뛴 파일의 이름과 이유가 안내에 보이며, 분석 화면에 번호 제목과 표가 보이는지 확인한다.
+
+    :return: 없음.
+    """
+
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("규정/여비.hwpx", make_hwpx())
+        archive.writestr("도구.exe", b"MZ")
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await open_project(page)
+
+        files: list[FilePayload] = [
+            {"name": "규정.zip", "mimeType": "application/zip", "buffer": output.getvalue()}
+        ]
+        await page.locator("#document-file").set_input_files(files)
+        await page.get_by_role("button", name="업로드", exact=True).click()
+        await expect(page.get_by_text("1개를 업로드했습니다.")).to_contain_text(
+            "도구.exe: 지원하지 않는 형식"
+        )
+
+        row = document_row(page, "규정 › 여비.hwpx")
+        await expect(row).to_have_count(1)
+        await expect(row).to_contain_text(FINISHED_LABEL, timeout=60000)
+        await row.get_by_role("link", name="분석 결과").click()
+        await expect(page.locator("#extracted-items")).to_contain_text("제1장 여비")
+        await expect(page.locator("#extracted-items")).to_contain_text("80000")
+        await page.screenshot(path="/artifacts/hangul-document.png", full_page=True)
         assert not await page.page_errors()
         await browser.close()
 

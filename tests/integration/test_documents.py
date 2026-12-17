@@ -17,6 +17,8 @@ import pytest
 
 from tests.fixtures.accounts import api_client, project_client
 from tests.fixtures.documents import make_docx
+from tests.fixtures.hangul import make_hwp, make_hwpx
+from tests.fixtures.legacy_office import make_legacy_office
 from tests.fixtures.office import make_pptx, make_xlsx
 from tests.fixtures.pdf import make_pdf
 
@@ -485,6 +487,102 @@ async def test_document_list_pages_searches_and_counts() -> None:
 
         assert (await api.get("/documents", params={"limit": 101})).status_code == 422
         assert (await api.get("/documents", params={"state": "other"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_added_formats_are_parsed() -> None:
+    """
+    새 형식(글자 파일·한글·구형 Office)을 올리면 실제 worker가 분석해 글자가 결과에 남는지 확인한다.
+
+    :return: 없음.
+    """
+
+    files = {
+        "규정.txt": "연차는 15일이다.".encode("cp949"),
+        "규정.md": "# 여비\n\n숙박비는 80000원이다.".encode(),
+        "목록.csv": "이름,연차\n홍길동,15".encode(),
+        "안내.html": "<h1>안내</h1><p>신청은 3일 전까지 한다.</p>".encode(),
+        "여비.hwp": make_hwp(),
+        "여비.hwpx": make_hwpx(),
+        "계획.doc": make_legacy_office(".doc", make_docx()),
+        "계획.ppt": make_legacy_office(".ppt", make_pptx()),
+        "예산.xls": make_legacy_office(".xls", make_xlsx()),
+    }
+    expected = {
+        "규정.txt": "연차는 15일이다.",
+        "규정.md": "숙박비는 80000원이다.",
+        "목록.csv": "홍길동",
+        "안내.html": "신청은 3일 전까지 한다.",
+        "여비.hwp": "신청은 3일 전까지 한다.",
+        "여비.hwpx": "신청은 3일 전까지 한다.",
+        "계획.doc": "libreoffice",
+        "계획.ppt": "예산 요약",
+        "예산.xls": "예산",
+    }
+    # 읽지 않은 그림이 있으면 검토 필요로 끝난다.
+    needs_review = ("여비.hwp", "여비.hwpx")
+
+    async with client() as api:
+        for filename, content in files.items():
+            response = await api.post(
+                "/documents",
+                params={"filename": filename},
+                headers={"Idempotency-Key": str(uuid4())},
+                content=content,
+            )
+            assert response.status_code == 202, response.text
+            finished = await wait_finished(api, response.json()["id"])
+            status = "needs_review" if filename in needs_review else "succeeded"
+            assert finished["status"] == status, (filename, finished["error_code"])
+            result = await api.get(f"/documents/{finished['id']}/result")
+            assert expected[filename] in result.text
+
+
+@pytest.mark.asyncio
+async def test_archive_registers_each_file_once() -> None:
+    """
+    ZIP 안의 파일이 각각 문서가 되고, 지원하지 않는 파일은 이유와 함께 건너뛰며,
+    같은 멱등성 키로 다시 보내도 문서가 늘지 않는지 확인한다.
+
+    :return: 없음.
+    """
+
+    output = BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("규정/휴가.txt", "연차는 15일이다.")
+        archive.writestr("규정/여비.docx", make_docx())
+        archive.writestr("__MACOSX/규정/._휴가.txt", "x")
+        archive.writestr("도구.exe", b"MZ")
+        archive.writestr("안쪽.zip", b"PK")
+
+    async with client() as api:
+        headers = {"Idempotency-Key": str(uuid4())}
+        first = await api.post("/documents/archive", headers=headers, content=output.getvalue())
+        assert first.status_code == 202, first.text
+        body = first.json()
+        names = [document["filename"] for document in body["documents"]]
+        assert names == ["규정 › 휴가.txt", "규정 › 여비.docx"]
+        assert body["skipped"] == [
+            {"filename": "도구.exe", "error_code": "UNSUPPORTED_FILE_TYPE"},
+            {"filename": "안쪽.zip", "error_code": "UNSUPPORTED_FILE_TYPE"},
+        ]
+
+        second = await api.post("/documents/archive", headers=headers, content=output.getvalue())
+        ids = [document["id"] for document in body["documents"]]
+        assert [document["id"] for document in second.json()["documents"]] == ids
+        assert (await api.get("/documents")).json()["counts"]["total"] == 2
+
+        for document_id in ids:
+            finished = await wait_finished(api, document_id)
+            assert finished["status"] == "succeeded", finished["error_code"]
+
+        broken = await api.post(
+            "/documents/archive",
+            headers={"Idempotency-Key": str(uuid4())},
+            content=b"PK\x03\x04broken",
+        )
+        assert broken.status_code == 415
+        assert broken.json() == {"detail": {"code": "INVALID_ARCHIVE_STRUCTURE"}}
 
 
 @pytest.mark.asyncio

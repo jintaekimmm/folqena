@@ -240,7 +240,7 @@ export default function SystemSettingsPage() {
                     />
                     <NumberRow
                         title="Office 그림 OCR 최대"
-                        description='DOCX·PPTX·XLSX 하나에서 OCR로 읽을 그림 수입니다. 넘는 그림은 읽지 않고 "검토 필요"로 남깁니다. 0이면 그림을 읽지 않습니다.'
+                        description='Office·한글 문서 하나에서 OCR로 읽을 그림 수입니다. 넘는 그림은 읽지 않고 "검토 필요"로 남깁니다. 0이면 그림을 읽지 않습니다.'
                         field="office_max_images" unit="개" draft={documents} onChange={setDocuments}
                         range={ranges.documents.office_max_images} defaults={defaults.documents} disabled={locked}
                     />

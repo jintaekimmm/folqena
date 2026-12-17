@@ -1,5 +1,5 @@
 """
-격리된 자식 프로세스에서 DOCX/PPTX/XLSX/PDF/PNG/JPEG를 Docling 스키마로 변환한다.
+격리된 자식 프로세스에서 PDF·이미지·Office·한글·글자 파일을 Docling 스키마로 변환한다.
 구조화 JSON은 출력 크기 제한 안에서만 저장한다.
 
 OCR_ENABLED=true일 때만 준비한 로컬 모델로 이미지 OCR을 수행한다.
@@ -23,14 +23,20 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from docling.datamodel.base_models import ConversionStatus, InputFormat
-from docling.document_converter import DocumentConverter
+from docling_core.types.doc.document import DoclingDocument
 from pydantic import ValidationError
 
 from domain.common.logging import exception_fields
-from domain.common.ooxml import validate_docx
 from domain.common.reading import build_reading_result
 from domain.common.recognition import RecognitionResult
+from worker.converted_document import ConvertedDocument, quality_of
+from worker.legacy_office import (
+    CONVERSIONS,
+    MAX_CONVERTED_BYTES,
+    MAX_OPEN_FILES,
+    convert_legacy_office,
+    converter_version,
+)
 from worker.ocr import PDFOCR
 from worker.office_images import (
     OfficeImageText,
@@ -39,10 +45,12 @@ from worker.office_images import (
     image_text_issues,
     summary_payload,
 )
+from worker.parse_hangul import HANGUL_SUFFIXES, parse_hangul
 from worker.parse_image import parse_image
 from worker.parse_limits import DEFAULT_PARSE_LIMITS, ParseLimits, read_parse_limits
-from worker.parse_office import OfficeResult, feature_issues, parse_office, quality_of
+from worker.parse_office import parse_office
 from worker.parse_pdf import parse_pdf
+from worker.parse_text import TEXT_FORMATS, parse_text
 from worker.parser_process import ParserRequest
 from worker.progress import ParserProgress, report_progress
 
@@ -50,8 +58,7 @@ if TYPE_CHECKING:
     from worker.structure import PreparedStructure
 
 MAX_RESULT_BYTES = 8 * 1024 * 1024
-# OCR을 쓰지 않는 Office 형식(이미지는 읽지 않고 품질 검토 사유로 남긴다).
-OFFICE_SUFFIXES = (".pptx", ".xlsx")
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 # 대기 모드에서 문서를 받기 전에 미리 불러 둘 모듈. 처리 중 함수 안에서 늦게 불러
 # 문서마다 시간이 걸리던 모듈이다. OCR을 켠 설치(OCR_ENABLED=true)만 OCR 모듈을,
 # 구조 분석 설치(PDF_PARSER=docling)만 구조 모듈을 부른다(다른 이미지에는 없는 패키지가 있다).
@@ -79,6 +86,51 @@ STRUCTURE_PRELOAD_MODULES = (
 MAX_REQUEST_BYTES = 4096
 
 
+def document_fields(document: DoclingDocument) -> dict[str, Any]:
+    """
+    결과에 저장할 문서 JSON을 만든다.
+
+    표의 grid는 칸 목록(table_cells)으로 다시 계산되는 값이다. 함께 저장하면 표가 큰 문서의 결과가
+    두 배가 되므로 뺀다.
+
+    :param document: 변환을 마친 문서.
+    :return: JSON으로 쓸 수 있는 값.
+    """
+
+    fields = document.export_to_dict()
+    for table in fields["tables"]:
+        table["data"].pop("grid", None)
+
+    return fields
+
+
+def convert_document(input_path: Path, content: bytes, limits: ParseLimits) -> ConvertedDocument:
+    """
+    PDF·이미지가 아닌 원본을 확장자에 맞는 변환기로 변환한다.
+
+    :param input_path: 원본 경로.
+    :param content: 원본 bytes.
+    :param limits: PPTX 슬라이드 상한.
+    :return: 변환 결과.
+    :raises ValueError: 형식 검증·변환에 실패한 경우.
+    """
+
+    if input_path.suffix.lower() in TEXT_FORMATS:
+        return parse_text(input_path, content)
+
+    if input_path.suffix.lower() in HANGUL_SUFFIXES:
+        return parse_hangul(input_path, content)
+
+    if input_path.suffix.lower() not in CONVERSIONS:
+        return parse_office(input_path, content, limits.pptx_max_slides)
+
+    modern_path = convert_legacy_office(input_path)
+    result = parse_office(modern_path, modern_path.read_bytes(), limits.pptx_max_slides)
+    result.parser["converter"] = f"libreoffice {converter_version()}"
+
+    return result
+
+
 def parse(
     input_path: Path,
     output_path: Path,
@@ -103,15 +155,13 @@ def parse(
     suffix = input_path.suffix.lower()
     ocr = None
 
-    # OCR이 켜져 있으면 PDF·이미지뿐 아니라 DOCX·PPTX·XLSX 안의 그림도 OCR로 읽는다.
+    # OCR이 켜져 있으면 PDF·이미지뿐 아니라 Office 문서 안의 그림도 OCR로 읽는다.
     if os.environ.get("OCR_ENABLED") == "true":
         ocr = PDFOCR()
 
-    office: OfficeResult | None = None
-    docx_issues: list[dict[str, Any]] = []
-    office_code: str | None = None
+    converted: ConvertedDocument | None = None
 
-    if input_path.suffix.lower() == ".pdf":
+    if suffix == ".pdf":
         if not content.startswith(b"%PDF-"):
             raise ValueError("PDF_INVALID_STRUCTURE")
 
@@ -145,44 +195,30 @@ def parse(
 
         document = parse_pdf(content, ocr, limits.pdf_max_pages)
         parser = {"name": "pypdfium2", "version": importlib.metadata.version("pypdfium2")}
-    elif input_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+    elif suffix in IMAGE_SUFFIXES:
         document = parse_image(content, ocr)
         parser = {"name": "rapidocr", "version": importlib.metadata.version("rapidocr")}
-    elif suffix in OFFICE_SUFFIXES:
-        office = parse_office(input_path, content, limits.pptx_max_slides)
-        document = office.document
-        parser = office.parser
-        office_code = suffix.lstrip(".").upper()
     else:
-        features = validate_docx(content)
-        try:
-            result = DocumentConverter(allowed_formats=[InputFormat.DOCX]).convert(input_path)
-        except RuntimeError:
-            # Docling이 파일을 끝까지 읽지 못하면 파이프라인 RuntimeError를 낸다. 스택 트레이스 대신
-            # 고정 오류 코드로 실패를 남긴다.
-            raise ValueError("DOCUMENT_CONVERSION_FAILED") from None
-
-        if result.status != ConversionStatus.SUCCESS:
-            raise ValueError("DOCX_PARTIAL_RESULT")
-
-        document = result.document
-        parser = {"name": "docling-slim", "version": importlib.metadata.version("docling-slim")}
-        # 포함 개체는 읽지 않고 외부 연결은 갱신하지 않으므로, 있으면 검토 사유로 남긴다.
-        docx_issues = feature_issues(features, "DOCX")
-        office_code = "DOCX"
+        converted = convert_document(input_path, content, limits)
+        document = converted.document
+        parser = converted.parser
 
     image_text: OfficeImageText | None = None
     chart_tables: list[str] = []
 
-    if office_code is not None:
+    if converted is not None:
         # 기본 차트의 데이터를 표로 넣는다(원본 값이라 OCR 설정과 상관없다).
         chart_tables = add_chart_tables(document)
 
-    if office_code is not None and ocr is not None:
-        # Office 안 그림의 글자를 읽어 그림 바로 뒤에 넣는다. 그림을 읽었으므로 "이미지 읽지 않음"
+    if converted is not None and ocr is not None:
+        # 문서 안 그림의 글자를 읽어 그림 바로 뒤에 넣는다. 그림을 읽었으므로 "이미지 읽지 않음"
         # 사유는 그림 OCR 사유(읽은 그림·낮은 신뢰도·읽지 못한 그림 수)로 바꾼다.
         image_text = add_picture_text(document, ocr, limits.office_max_images)
         image_text.chart_tables = chart_tables
+
+    # 그림을 다 읽었다. 이미지까지 저장하면 결과가 크기 상한을 넘기 쉽고, 원본 파일에 그대로 있다.
+    for picture in document.pictures:
+        picture.image = None
 
     if not document.texts and not document.tables:
         raise ValueError("OCR_NO_TEXT" if ocr is not None and ocr.regions else "EMPTY_DOCUMENT")
@@ -192,15 +228,15 @@ def parse(
         "checksum": hashlib.sha256(content).hexdigest(),
         "parser": parser,
         "quality": {"status": "passed", "issues": [], "low_confidence_lines": 0, "pages": []},
-        "document": document.export_to_dict(),
+        "document": document_fields(document),
     }
-    if office_code is not None:
-        # Office 품질은 읽지 않은 부분·수식 캐시 누락·그림 OCR 검토 사유로 정한다.
-        issues = list(office.quality["issues"]) if office is not None else docx_issues
+    if converted is not None:
+        # 변환한 문서의 품질은 읽지 않은 부분·수식 캐시 누락·그림 OCR 검토 사유로 정한다.
+        issues = list(converted.quality["issues"])
         if image_text is not None:
-            not_read = f"{office_code}_IMAGES_NOT_READ"
+            not_read = f"{converted.code}_IMAGES_NOT_READ"
             issues = [issue for issue in issues if issue["code"] != not_read]
-            issues.extend(image_text_issues(image_text, office_code))
+            issues.extend(image_text_issues(image_text, converted.code))
             payload["office_image_ocr"] = summary_payload(image_text)
 
         payload["quality"] = quality_of(issues)
@@ -211,13 +247,13 @@ def parse(
                 "chart_tables": chart_tables,
             }
 
-        if office is not None:
-            payload["office"] = office.summary
+        if converted.summary is not None:
+            payload["office"] = converted.summary
 
-    if ocr is not None and office_code is None:
+    if ocr is not None and converted is None:
         payload["ocr"] = ocr.metadata()
         payload["quality"] = ocr.quality()
-        if input_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+        if suffix in IMAGE_SUFFIXES:
             from worker.recognition_result import image_recognition_result
 
             payload["schema_version"] = 3
@@ -298,16 +334,31 @@ def main() -> None:
             "DOCUMENT_STRUCTURE_INCOMPLETE",
             "DOCUMENT_STRUCTURE_CELL_LIMIT",
             "EMPTY_DOCUMENT",
-            "DOCX_PARTIAL_RESULT",
             "DOCUMENT_CONVERSION_FAILED",
             "INVALID_DOCX_STRUCTURE",
             "INVALID_DOCX_PATH",
             "DOCX_ARCHIVE_LIMIT",
             "DOCX_FEATURE_NOT_SUPPORTED",
             "OFFICE_PARTIAL_RESULT",
+            "OFFICE_CONVERTER_UNAVAILABLE",
+            "OFFICE_CONVERSION_TIMEOUT",
+            "OFFICE_CONVERSION_FAILED",
             "PPTX_SLIDE_LIMIT",
             "XLSX_SHEET_LIMIT",
             "XLSX_CELL_LIMIT",
+            "TEXT_ENCODING_NOT_SUPPORTED",
+            "HWP_ENCRYPTED",
+            "HWP_DISTRIBUTION_NOT_SUPPORTED",
+            "HWP_SIZE_LIMIT",
+            "HWP_CELL_LIMIT",
+            "INVALID_HWP_STRUCTURE",
+            "HWPX_ENCRYPTED",
+            "INVALID_HWPX_STRUCTURE",
+            "INVALID_HWPX_PATH",
+            "HWPX_ARCHIVE_LIMIT",
+            "HWPX_FEATURE_NOT_SUPPORTED",
+            "CSV_CELL_LIMIT",
+            "CSV_INVALID_STRUCTURE",
             "UNSUPPORTED_FILE_TYPE",
             "INVALID_PPTX_STRUCTURE",
             "INVALID_PPTX_PATH",
@@ -369,11 +420,13 @@ def set_resource_limits() -> None:
     """
     결과 파일 크기·열린 파일 수·(Linux) 주소 공간 상한을 이 프로세스에 건다.
 
+    파일 크기와 열린 파일 수의 최댓값(hard limit)은 LibreOffice가 올려 쓸 수 있게 더 크게 둔다.
+
     :return: 없음.
     """
 
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_RESULT_BYTES))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_CONVERTED_BYTES))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, MAX_OPEN_FILES))
 
     if sys.platform == "linux":
         address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3

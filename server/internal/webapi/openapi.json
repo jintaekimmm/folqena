@@ -185,6 +185,65 @@
         }
       }
     },
+    "/api/projects/{project_id}/documents/archive": {
+      "post": {
+        "summary": "압축파일 업로드",
+        "description": "ZIP 내용을 요청 본문 그대로 보낸다(multipart 아님). 안의 파일마다 문서 하나로 저장하고 분석은 뒤에서 진행한다. 파일 100개, 해제 크기 100MB까지이며 지원하지 않거나 최대 크기를 넘는 파일은 건너뛰고 skipped로 알린다. ZIP 안의 ZIP은 풀지 않고 암호가 있는 ZIP은 거부한다. member 역할의 키가 필요하다. 재시도할 때는 같은 Idempotency-Key를 보낸다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveAccepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/documents/{document_id}": {
       "get": {
         "summary": "문서 상태",
@@ -1542,6 +1601,44 @@
           "same_file_document_ids"
         ],
         "description": "업로드 결과 상태에 같은 프로젝트의 같은 내용(SHA256) 문서 목록을 더한다.\n\n같은 파일이 있어도 업로드는 받는다. 화면이나 호출자가 사용자에게 알리는 데 쓴다."
+      },
+      "ArchiveAccepted": {
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UploadAccepted"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkippedFile"
+            }
+          }
+        },
+        "type": "object",
+        "required": [
+          "documents",
+          "skipped"
+        ],
+        "description": "압축파일에서 등록한 문서와 등록하지 않은 파일이다."
+      },
+      "SkippedFile": {
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "filename",
+          "error_code"
+        ],
+        "description": "압축파일에서 등록하지 않은 파일의 이름과 이유의 고정 코드다."
       }
     }
   }
