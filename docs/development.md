@@ -35,6 +35,7 @@ GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 �
 | --- | --- |
 | `docker/test-integration` | PostgreSQL·OpenSearch·Garage·API·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
 | `docker/test-documents` | 작업 큐, 업로드와 문서 처리, 계정·프로젝트·대화·API 키 |
+| `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답. `TEST_MCP_URL`로 검사할 서버 주소를 바꾼다 |
 | `docker/test-documents-ocr` | 실제 OCR 모델로 PDF 처리 |
 | `docker/test-ocr` | 네트워크 없이 OCR 인식 |
 | `docker/test-structure` | 구조 분석(레이아웃·표) 의존성이 있는 이미지에서 네트워크 없이 단위 검사 전체(기본 검사에서 건너뛰는 OpenCV 검사 포함) |

@@ -1,0 +1,31 @@
+#!/bin/sh
+# 격리된 DB·Garage·OpenSearch와 실제 worker로 MCP 서버(/mcp)의 HTTP 동작을 검사한다.
+# 다른 MCP 서버를 검사하려면 같은 내부망의 주소를 TEST_MCP_URL로 준다(기본 http://api-test:8000).
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: [TEST_MCP_URL=http://host:port] docker/test-mcp' >&2
+  exit 2
+fi
+
+export MCP_TEST=true
+export DOCUMENT_OCR_TEST=false
+export BROWSER_TEST=false
+docker/tools python docker/prepare-documents.py TEST
+docker/tools python docker/prepare-search.py TEST
+trap 'docker/documents-test-compose stop' EXIT INT TERM
+
+docker/documents-test-compose stop worker-test
+docker/documents-test-compose build opensearch-test api-test worker-test checks
+docker/documents-test-compose up -d --wait postgres-test
+docker/documents-test-compose up -d garage-test opensearch-test
+docker/documents-test-compose run --rm garage-test-init
+docker/documents-test-compose run --rm opensearch-test-init
+docker/documents-test-compose up -d --wait garage-test opensearch-test
+# 유지된 테스트 OpenSearch에도 저장소의 최신 역할 정의를 적용한다.
+docker/documents-test-compose run --no-deps --rm opensearch-test-roles-update
+docker/documents-test-compose run --rm migrate
+docker/documents-test-compose run --no-deps --rm search-index-test-init
+docker/documents-test-compose up -d --wait api-test worker-test
+docker/documents-test-compose run --no-deps --rm checks
