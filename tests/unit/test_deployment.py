@@ -18,7 +18,7 @@ def test_compose_has_no_public_database_and_nonroot_runtime() -> None:
 
     assert "ports" not in services["postgres"]
 
-    for name in ("api", "worker", "migrate"):
+    for name in ("api", "mcp", "worker", "migrate"):
         service = services[name]
 
         assert service["read_only"] is True
@@ -44,6 +44,7 @@ def test_compose_has_no_public_database_and_nonroot_runtime() -> None:
 
 RESOURCE_DEFAULTS = {
     "api": ("${API_MEM_LIMIT:-512m}", "${API_CPUS:-1.0}"),
+    "mcp": ("${MCP_MEM_LIMIT:-256m}", "${MCP_CPUS:-1.0}"),
     "worker": ("${WORKER_MEM_LIMIT:-6g}", "${WORKER_CPUS:-1.0}"),
     "postgres": ("${POSTGRES_MEM_LIMIT:-1g}", "${POSTGRES_CPUS:-1.0}"),
     "garage": ("${GARAGE_MEM_LIMIT:-512m}", "${GARAGE_CPUS:-0.5}"),

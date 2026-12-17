@@ -1,0 +1,24 @@
+#!/bin/sh
+# 고정한 Go 이미지 안에서 server/의 Go 명령을 실행한다. 호스트에 Go를 설치하지 않는다.
+# 받은 모듈과 빌드 캐시는 Docker 볼륨 folqena-go-cache에 둔다.
+# 예: docker/go-tools test ./...   docker/go-tools mod tidy   docker/go-tools gofmt -l .
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -eq 0 ]; then
+  echo 'Usage: docker/go-tools <go arguments> | gofmt <gofmt arguments>' >&2
+  exit 2
+fi
+if [ "$1" = gofmt ]; then
+  shift
+  set -- gofmt "$@"
+else
+  set -- go "$@"
+fi
+
+exec docker run --rm -i \
+  --mount "type=bind,src=$PWD,dst=/workspace" \
+  --mount type=volume,src=folqena-go-cache,dst=/go-cache \
+  --workdir /workspace/server \
+  -e GOMODCACHE=/go-cache/mod -e GOCACHE=/go-cache/build -e CGO_ENABLED=0 \
+  golang:1.26-bookworm "$@"

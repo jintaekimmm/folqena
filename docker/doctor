@@ -163,7 +163,7 @@ else
   report OK "repository disk ${available_gb}GB free"
 fi
 
-for service in postgres api proxy worker; do
+for service in postgres api mcp proxy worker; do
   check_service "$service" required
 done
 

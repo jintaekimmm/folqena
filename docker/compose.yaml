@@ -142,6 +142,38 @@ services:
       retries: 3
       start_period: 15s
 
+  # 외부 AI 도구가 문서를 검색·조회하는 MCP 서버(/mcp). Go로 만든 별도 프로세스다.
+  mcp:
+    <<: *runtime
+    image: folqena-server:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.server
+      target: runtime
+    mem_limit: ${MCP_MEM_LIMIT:-256m}
+    cpus: ${MCP_CPUS:-1.0}
+    environment:
+      <<: *app-environment
+      SEARCH_ENABLED: ${SEARCH_ENABLED:-false}
+      SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
+      OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
+      OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
+      # 컨테이너 메모리 상한에 닿기 전에 메모리를 정리하게 한다.
+      GOMEMLIMIT: ${MCP_GOMEMLIMIT:-200MiB}
+    volumes:
+      - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
+    networks:
+      folqena:
+        aliases: ["${API_HOST:?Set unique API_HOST}-mcp"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /usr/local/bin/folqena-server, healthcheck]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
   worker:
     <<: *runtime
     command: [python, -m, worker.main]
@@ -526,7 +558,9 @@ services:
     user: '101:101'
     environment:
       API_UPSTREAM: ${API_HOST:?Set API_HOST}:8000
-      NGINX_ENVSUBST_FILTER: '^API_UPSTREAM$$'
+      # /mcp를 처리할 서버. Python API로 되돌리려면 env에 MCP_UPSTREAM=<API_HOST 값>:8000을 넣는다.
+      MCP_UPSTREAM: ${MCP_UPSTREAM:-${API_HOST}-mcp:8000}
+      NGINX_ENVSUBST_FILTER: '^(API|MCP)_UPSTREAM$$'
     ports:
       - '${HTTPS_PORT:?Set HTTPS_PORT}:8443'
     volumes:
@@ -540,6 +574,7 @@ services:
     networks: [folqena]
     depends_on:
       api: {condition: service_healthy}
+      mcp: {condition: service_healthy}
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 64

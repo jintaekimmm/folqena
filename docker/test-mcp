@@ -1,6 +1,7 @@
 #!/bin/sh
 # 격리된 DB·Garage·OpenSearch와 실제 worker로 MCP 서버(/mcp)의 HTTP 동작을 검사한다.
-# 다른 MCP 서버를 검사하려면 같은 내부망의 주소를 TEST_MCP_URL로 준다(기본 http://api-test:8000).
+# 배포에 쓰는 Go 서버(mcp-test)와 되돌릴 때 쓰는 Python API(api-test)를 같은 검사로 차례로 확인한다.
+# 서버 하나만 검사하려면 같은 내부망의 주소를 TEST_MCP_URL로 준다.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,7 +18,7 @@ docker/tools python docker/prepare-search.py TEST
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
-docker/documents-test-compose build opensearch-test api-test worker-test checks
+docker/documents-test-compose build opensearch-test api-test mcp-test worker-test checks
 docker/documents-test-compose up -d --wait postgres-test
 docker/documents-test-compose up -d garage-test opensearch-test
 docker/documents-test-compose run --rm garage-test-init
@@ -27,5 +28,8 @@ docker/documents-test-compose up -d --wait garage-test opensearch-test
 docker/documents-test-compose run --no-deps --rm opensearch-test-roles-update
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --no-deps --rm search-index-test-init
-docker/documents-test-compose up -d --wait api-test worker-test
-docker/documents-test-compose run --no-deps --rm checks
+docker/documents-test-compose up -d --wait api-test mcp-test worker-test
+for url in ${TEST_MCP_URL:-http://mcp-test:8000 http://api-test:8000}; do
+  echo "Checking MCP server $url"
+  docker/documents-test-compose run --no-deps --rm -e "TEST_MCP_URL=$url" checks
+done

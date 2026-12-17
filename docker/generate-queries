@@ -1,0 +1,78 @@
+#!/bin/sh
+# Go 서버가 쓰는 DB 구조 파일(server/db/schema.sql)과 sqlc 생성 코드(server/internal/database/sqlcgen)를 만든다.
+#
+# 임시 PostgreSQL에 Alembic migration을 모두 적용하고 pg_dump로 구조만 뽑은 뒤 sqlc를 실행한다. DB 구조의
+# 원본은 계속 Alembic(src/api/migrations)이다. --check는 파일을 바꾸지 않고, 저장소의 파일이 새로 만든 결과와
+# 다르면 차이를 보여 주고 종료 코드 1로 끝난다.
+# 먼저 도구 이미지(folqena-tools:0.1.0)를 현재 소스로 빌드해 두어야 한다. 임시 컨테이너·네트워크는 끝나면 지운다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  '') check=false ;;
+  --check) check=true ;;
+  *)
+    echo 'Usage: docker/generate-queries [--check]' >&2
+    exit 2
+    ;;
+esac
+
+name="folqena-generate-queries-$$"
+password=temporary-schema-only-password
+mkdir -p .runtime
+output=$(mktemp -d "$PWD/.runtime/generate-queries.XXXXXX")
+
+# 이 스크립트가 만든 임시 컨테이너·네트워크·디렉터리만 지운다.
+cleanup() {
+  docker rm -fv "$name" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+  rm -rf "$output"
+}
+trap cleanup EXIT INT TERM
+
+docker network create --internal "$name" >/dev/null
+docker run -d --name "$name" --network "$name" --tmpfs /var/lib/postgresql/data \
+  -e POSTGRES_DB=folqena -e POSTGRES_USER=folqena_app -e "POSTGRES_PASSWORD=$password" \
+  postgres:17.12-bookworm >/dev/null
+
+# 초기화용 서버는 TCP를 열지 않으므로 TCP로 확인해야 실제 서버가 준비된 것이다.
+attempt=0
+until docker exec "$name" pg_isready -h 127.0.0.1 -U folqena_app -d folqena >/dev/null 2>&1; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -ge 60 ]; then
+    echo 'Temporary PostgreSQL did not start within 60 seconds.' >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+docker run --rm --network "$name" --mount "type=bind,src=$PWD/src,dst=/app/src,readonly" \
+  -e APP_ENV=LOCAL -e "DB_HOST=$name" -e "DB_PASSWORD=$password" -e 'ALLOWED_HOSTS=["localhost"]' \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  --entrypoint /app/.venv/bin/python folqena-tools:0.1.0 -m api.migrate >/dev/null
+
+mkdir -p "$output/server/db"
+cp server/sqlc.yaml "$output/server/"
+cp -R server/db/queries "$output/server/db/"
+{
+  echo '-- docker/generate-queries가 Alembic migration을 적용한 DB에서 뽑은 구조다. 직접 고치지 않는다.'
+  # 덤프마다 달라지는 psql 명령(\restrict)과 버전 주석을 뺀다.
+  docker exec "$name" pg_dump -U folqena_app -d folqena --schema-only --no-owner --no-privileges \
+    | grep -v -e '^\\' -e '^-- Dumped' | cat -s
+} > "$output/server/db/schema.sql"
+
+docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,src=$output/server,dst=/src" \
+  --workdir /src sqlc/sqlc:1.31.1 generate
+
+if [ "$check" = true ]; then
+  diff -u server/db/schema.sql "$output/server/db/schema.sql"
+  diff -ru server/internal/database/sqlcgen "$output/server/internal/database/sqlcgen"
+  echo 'Go database code matches the Alembic schema.'
+  exit 0
+fi
+
+mkdir -p server/internal/database/sqlcgen
+cp "$output/server/db/schema.sql" server/db/schema.sql
+rm -f server/internal/database/sqlcgen/*.go
+cp "$output"/server/internal/database/sqlcgen/*.go server/internal/database/sqlcgen/
+echo 'Updated server/db/schema.sql and server/internal/database/sqlcgen.'

@@ -148,7 +148,7 @@ build_inputs_hash() {
     hash_command='shasum -a 256'
   fi
   # shellcheck disable=SC2086
-  find pyproject.toml uv.lock README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md licenses src tests frontend docker \
+  find pyproject.toml uv.lock README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md licenses src server tests frontend docker \
     -type f ! -path 'frontend/node_modules/*' ! -path 'frontend/dist/*' ! -path '*/__pycache__/*' \
     ! -name '*.pyc' ! -name '*.pem' ! -name '*.key' ! -name '*.crt' ! -name '.env*' \
     -exec $hash_command {} + | LC_ALL=C sort -k 2 | $hash_command | cut -d ' ' -f 1
@@ -160,7 +160,7 @@ build_inputs_hash() {
 # 비밀이 있을 수 있는 .env*·.runtime·backups와 인증서·키 파일, 그 밖의 저장소 밖 자료는 보지 않는다.
 unreadable_sources() {
   find pyproject.toml uv.lock README.md README.ko.md LICENSE NOTICE THIRD_PARTY_NOTICES.md SECURITY.md \
-    .python-version licenses src tests frontend docker \
+    .python-version licenses src server tests frontend docker \
     \( -path frontend/node_modules -o -name '*.pem' -o -name '*.key' -o -name '*.crt' -o -name '.env*' \) -prune \
     -o \( -type f ! -perm -o=r -print \) -o \( -type d ! -perm -o=rx -print \) 2>/dev/null
 }
@@ -265,7 +265,7 @@ make_sources_readable
 available_gb=$(($(df -Pk . | awk 'NR == 2 {print $4}') / 1024 / 1024))
 app_tag=$(sed -n 's/^APP_IMAGE_TAG=//p' .env.local 2>/dev/null | tail -n 1)
 current_build_inputs=$(build_inputs_hash)
-if images_up_to_date "folqena:${app_tag:-0.1.0}" folqena-structure:3.10.0 folqena-opensearch:3.9.0 \
+if images_up_to_date "folqena:${app_tag:-0.1.0}" "folqena-server:${app_tag:-0.1.0}" folqena-structure:3.10.0 folqena-opensearch:3.9.0 \
   folqena-garage:2.5.0 folqena-gateway:1.109.1 folqena-tools:0.1.0; then
   images_current=true
 else
@@ -354,8 +354,8 @@ if [ "$images_current" = true ]; then
 else
   # 빌드 입력이 바뀌었으면 실행 중인 이미지를 둔 채 새 이미지를 만든다. 캐시가 없으면 약 15GB가 더 필요하다.
   rm -f "$BUILD_STAMP"
-  run_task "docker compose build (API, worker, OpenSearch, Garage)" \
-    docker/compose LOCAL build api worker migrate manage opensearch garage garage-init
+  run_task "docker compose build (API, MCP, worker, OpenSearch, Garage)" \
+    docker/compose LOCAL build api mcp worker migrate manage opensearch garage garage-init
   run_task "docker compose build (search tools)" \
     docker/compose LOCAL --profile tools build search-index-init search-model-init
   run_task "docker compose build (model gateway)" docker/compose LOCAL --profile gateway build gateway
@@ -379,7 +379,7 @@ else
 fi
 
 step "Starting PostgreSQL and API, applying migrations"
-run_task "Starting PostgreSQL, API, proxy" docker/compose LOCAL up -d --wait postgres api proxy
+run_task "Starting PostgreSQL, API, MCP, proxy" docker/compose LOCAL up -d --wait postgres api mcp proxy
 run_task "Database migrations" docker/compose LOCAL run --rm migrate
 
 step "Starting Garage object storage"
@@ -423,11 +423,11 @@ run_task "Gateway service key" docker/compose LOCAL --profile gateway run --rm g
 step "Enabling indexing, search, and answers, starting the worker"
 run_task "Feature flags (indexing, search, answers)" docker/tools python docker/set-feature-flags.py \
   SEARCH_INDEXING_ENABLED=true SEARCH_ENABLED=true ANSWERS_ENABLED=true
-run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api worker proxy
-# API와 worker도 새 OpenSearch 클라이언트 인증서를 읽도록 다시 시작하고 healthy를 기다린다.
+run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api mcp worker proxy
+# API·MCP·worker도 새 OpenSearch 클라이언트 인증서를 읽도록 다시 시작하고 healthy를 기다린다.
 if [ -f .runtime/local/.search-certificates-reissued ]; then
-  run_task "Reloading OpenSearch client certificates" docker/compose LOCAL restart api worker
-  run_task "Waiting for API and worker" docker/compose LOCAL up -d --wait api worker
+  run_task "Reloading OpenSearch client certificates" docker/compose LOCAL restart api mcp worker
+  run_task "Waiting for API, MCP, worker" docker/compose LOCAL up -d --wait api mcp worker
   rm -f .runtime/local/.search-certificates-reissued
 fi
 # 인증서를 새로 만들었으면 프록시가 새 인증서를 읽도록 다시 시작한다.

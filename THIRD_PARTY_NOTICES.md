@@ -45,6 +45,40 @@ Optional answer models are not bundled or downloaded by Folqena. If you pull one
 
 Build-only tools (Vite, TypeScript, Tailwind CSS, and their dependencies; MIT, MPL-2.0, Apache-2.0, ISC, BSD, 0BSD, BlueOak-1.0.0) run in the image build and are not shipped. The full list is in `frontend/package-lock.json`.
 
+## Go modules (bundled into the MCP server binary)
+
+The license and notice files of these modules and of the Go standard library (BSD-3-Clause) are copied into the MCP server image under `/app/licenses/go`. The image is based on `gcr.io/distroless/static-debian12` (Debian packages `base-files`, `ca-certificates`, `netbase`, `tzdata`).
+
+| Module | Version | License |
+| --- | --- | --- |
+| github.com/aws/aws-sdk-go-v2 | v1.51.0 | Apache-2.0 |
+| github.com/aws/smithy-go | v1.31.1 | Apache-2.0 |
+| github.com/gabriel-vasile/mimetype | v1.4.16 | MIT |
+| github.com/gin-contrib/sse | v1.2.1 | MIT |
+| github.com/gin-gonic/gin | v1.12.0 | MIT |
+| github.com/go-playground/locales | v0.14.2 | MIT |
+| github.com/go-playground/universal-translator | v0.18.2 | MIT |
+| github.com/go-playground/validator/v10 | v10.30.6 | MIT |
+| github.com/goccy/go-yaml | v1.19.2 | MIT |
+| github.com/google/uuid | v1.6.0 | BSD-3-Clause |
+| github.com/jackc/pgpassfile | v1.0.0 | MIT |
+| github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
+| github.com/jackc/pgx/v5 | v5.13.0 | MIT |
+| github.com/jackc/puddle/v2 | v2.2.4 | MIT |
+| github.com/leodido/go-urn | v1.5.0 | MIT |
+| github.com/mattn/go-isatty | v0.0.24 | MIT |
+| github.com/pelletier/go-toml/v2 | v2.4.3 | MIT |
+| github.com/quic-go/qpack | v0.6.0 | MIT |
+| github.com/quic-go/quic-go | v0.66.0 | MIT |
+| github.com/ugorji/go/codec | v1.3.2 | MIT |
+| go.mongodb.org/mongo-driver/v2 | v2.11.0 | Apache-2.0 |
+| golang.org/x/crypto | v0.62.0 | BSD-3-Clause |
+| golang.org/x/net | v0.65.0 | BSD-3-Clause |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause |
+| golang.org/x/text | v0.45.0 | BSD-3-Clause |
+| google.golang.org/protobuf | v1.36.12 | BSD-3-Clause |
+
 ## System packages in the images
 
 | Package | Version | License | Image |

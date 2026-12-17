@@ -1,6 +1,6 @@
 # 개발과 검사
 
-모든 검사는 Docker 안에서 실행한다. 호스트에 Python·Node를 설치할 필요가 없다.
+모든 검사는 Docker 안에서 실행한다. 호스트에 Python·Go·Node를 설치할 필요가 없다.
 
 ## 저장소 구성
 
@@ -8,6 +8,7 @@
 src/api/        FastAPI 앱: 라우트, 서비스, 인증, DB migration, 관리 명령
 src/worker/     비동기 worker: 파싱, OCR, 청킹, 색인, 정리
 src/domain/     API와 worker가 함께 쓰는 설정·DB 모델·검색 인덱스 정의
+server/         Go HTTP 서버: MCP(`/mcp`), DB 쿼리(sqlc)
 frontend/       React + TypeScript + Tailwind CSS 웹 화면
 docker/         Dockerfile, Compose 파일, 설치·백업·검사 스크립트
 tests/          단위·통합·종단 검사와 합성 fixture
@@ -25,6 +26,16 @@ docker/tools mypy src tests/unit tests/integration tests/e2e
 docker/tools pytest tests/unit
 ```
 
+Go 서버는 다음과 같이 검사한다.
+
+```sh
+docker build -f docker/Dockerfile.server --target checks .
+docker/go-tools test ./...
+docker/go-tools run golang.org/x/vuln/cmd/govulncheck@latest ./...
+```
+
+Go 서버의 SQL은 `server/db/queries`에 있다. SQL이나 DB schema(Alembic revision)를 바꾸면 도구 이미지를 다시 빌드한 뒤 `docker/generate-queries`로 `server/db/schema.sql`과 생성 코드를 갱신한다. `docker/generate-queries --check`는 파일을 바꾸지 않고 최신인지 확인한다.
+
 GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 확인한다.
 
 ## 격리 환경 검사
@@ -35,7 +46,7 @@ GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 �
 | --- | --- |
 | `docker/test-integration` | PostgreSQL·OpenSearch·Garage·API·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
 | `docker/test-documents` | 작업 큐, 업로드와 문서 처리, 계정·프로젝트·대화·API 키 |
-| `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답. `TEST_MCP_URL`로 검사할 서버 주소를 바꾼다 |
+| `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답. Go 서버와 Python API를 같은 검사로 차례로 확인하고, `TEST_MCP_URL`로 하나만 고를 수 있다 |
 | `docker/test-documents-ocr` | 실제 OCR 모델로 PDF 처리 |
 | `docker/test-ocr` | 네트워크 없이 OCR 인식 |
 | `docker/test-structure` | 구조 분석(레이아웃·표) 의존성이 있는 이미지에서 네트워크 없이 단위 검사 전체(기본 검사에서 건너뛰는 OpenCV 검사 포함) |
@@ -60,6 +71,7 @@ Python 기반 이미지(API, OCR·구조 분석 worker, Garage)는 빌드할 때
 ## 코드 규칙
 
 - Python 3.13, uv, FastAPI + Pydantic v2, SQLAlchemy 2 + Alembic.
+- Go 서버: gin, pgx + sqlc. 함수 위에 한글 주석을 쓴다. DB schema는 Alembic으로만 바꾼다.
 - 외부 입력은 Pydantic 모델로 검증하고 정의 밖 필드는 거부한다.
 - 모듈·함수 설명은 한글 docstring(`:param`·`:return:`·`:raises`)으로 쓴다.
 - 로그와 오류 응답에는 문서 본문·질문·비밀 값을 넣지 않고 고정 오류 코드를 쓴다.
