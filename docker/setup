@@ -391,6 +391,10 @@ step "Starting OpenSearch and registering the search index and embedding model"
 run_task "Starting OpenSearch" docker/compose LOCAL up -d opensearch
 # 보안 초기화는 run으로 끝까지 기다리고 종료 코드를 받는다. up -d 뒤 compose wait는 초기화가 아주 빨리
 # 끝나(이미 초기화한 클러스터) 컨테이너가 종료된 다음이면 "no containers"로 실패한다.
+# 인증서를 새로 만들었으면 이미 실행 중이던 OpenSearch가 새 인증서를 읽도록 다시 시작한다.
+if [ -f .runtime/local/.search-certificates-reissued ]; then
+  run_task "Reloading OpenSearch certificates" docker/compose LOCAL restart opensearch
+fi
 run_task "OpenSearch security setup" docker/compose LOCAL run --rm opensearch-init
 run_task "Waiting for OpenSearch" docker/compose LOCAL up -d --wait opensearch
 # 이미 초기화한 클러스터에도 저장소의 역할 정의(roles.yml)를 다시 적용해 새 권한을 반영한다.
@@ -420,6 +424,12 @@ step "Enabling indexing, search, and answers, starting the worker"
 run_task "Feature flags (indexing, search, answers)" docker/tools python docker/set-feature-flags.py \
   SEARCH_INDEXING_ENABLED=true SEARCH_ENABLED=true ANSWERS_ENABLED=true
 run_task "Starting worker and restarting API" docker/compose LOCAL up -d --wait api worker proxy
+# API와 worker도 새 OpenSearch 클라이언트 인증서를 읽도록 다시 시작하고 healthy를 기다린다.
+if [ -f .runtime/local/.search-certificates-reissued ]; then
+  run_task "Reloading OpenSearch client certificates" docker/compose LOCAL restart api worker
+  run_task "Waiting for API and worker" docker/compose LOCAL up -d --wait api worker
+  rm -f .runtime/local/.search-certificates-reissued
+fi
 # 인증서를 새로 만들었으면 프록시가 새 인증서를 읽도록 다시 시작한다.
 if [ -f .runtime/local/.certificate-reissued ]; then
   run_task "Reloading HTTPS certificate" docker/compose LOCAL restart proxy
