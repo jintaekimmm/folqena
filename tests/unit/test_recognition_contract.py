@@ -7,10 +7,10 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from api.services.recognition import prepare_result
 from domain.common.recognition import RecognitionLine, RecognitionResult
 from tests.fixtures.recognition import recognition_fixture
 from worker.documents import ParsedResultGate
+from worker.result_view import add_view_fields
 
 
 def test_two_lines_empty_cell_and_unlocated_text_are_distinct() -> None:
@@ -93,9 +93,9 @@ def test_selected_text_and_native_score_cannot_be_fabricated() -> None:
         RecognitionLine.model_validate(line)
 
 
-def test_version_three_is_validated_by_worker_and_api() -> None:
+def test_version_three_is_validated_before_publishing_and_adding_view() -> None:
     """
-    새 계약이 API와 워커 양쪽에서 같은 문구·위치 검사를 거치고 예전 계약도 읽는지 확인한다.
+    게시 검사와 화면용 항목 추가가 새 계약을 똑같이 검사하고 예전 계약도 읽는지 확인한다.
 
     :return: 없음.
     """
@@ -109,12 +109,12 @@ def test_version_three_is_validated_by_worker_and_api() -> None:
     }
     encoded = json.dumps(payload).encode()
     assert ParsedResultGate.model_validate_json(encoded).schema_version == 3
-    prepare_result(encoded)
-    prepare_result(b'{"schema_version":2}')
+    add_view_fields(encoded)
+    add_view_fields(b'{"schema_version":2}')
     del payload["recognition"]
 
     with pytest.raises(ValidationError):
         ParsedResultGate.model_validate(payload)
 
     with pytest.raises(ValueError):
-        prepare_result(json.dumps(payload).encode())
+        add_view_fields(json.dumps(payload).encode())

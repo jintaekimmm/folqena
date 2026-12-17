@@ -25,13 +25,13 @@ from playwright.async_api import (
     expect,
 )
 
-from api.services.recognition import prepare_result
 from tests.fixtures.accounts import admin_client, create_member, create_project
 from tests.fixtures.documents import make_docx
 from tests.fixtures.pdf import make_ocr_pdf, make_pdf
 from tests.fixtures.reading import reading_fixture
 from tests.fixtures.recognition import recognition_fixture
 from tests.unit.test_word_spacing import spacing_document
+from worker.result_view import add_view_fields
 from worker.spacing_recognition import SpacingChoice, SpacingReport, update_spacing_targets
 
 WEB = "https://proxy-test:8443"
@@ -77,7 +77,7 @@ async def test_word_spacing_displays_previous_text_and_glyph_score() -> None:
         ],
     )
     payload = json.loads(
-        prepare_result(
+        add_view_fields(
             json.dumps(
                 {
                     "schema_version": 3,

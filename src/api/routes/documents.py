@@ -37,7 +37,6 @@ from api.services.documents import (
     upload_document,
 )
 from api.services.previews import render_page
-from api.services.recognition import prepare_result
 from domain.common.logging import log_event
 from domain.common.storage import ObjectStorage
 from domain.common.system_settings import load_system_settings
@@ -520,7 +519,10 @@ async def parsed_result(
     document_id: UUID, session: Session, access: ProjectViewerOrKey, storage: Storage
 ) -> Response:
     """
-    완료 상태와 소유권을 확인한 Docling 구조화 JSON 파일을 반환한다.
+    완료 상태와 소유권을 확인한 Docling 구조화 JSON 파일을 저장된 그대로 반환한다.
+
+    내용 검사와 화면용 항목은 worker가 저장할 때 끝낸다. 이 항목이 생기기 전에 분석한 문서는
+    worker가 채울 때까지 RESULT_VIEW_PREPARING으로 응답한다.
 
     :param document_id: 문서 ID.
     :param session: 요청별 DB 세션.
@@ -536,15 +538,16 @@ async def parsed_result(
     if document.status not in ("succeeded", "needs_review") or document.result_key is None:
         raise HTTPException(409, detail={"code": "RESULT_NOT_READY"})
 
+    if document.result_view_version is None:
+        raise HTTPException(409, detail={"code": "RESULT_VIEW_PREPARING"})
+
+    if document.result_view_version == 0:
+        raise HTTPException(503, detail={"code": "RESULT_INVALID"})
+
     try:
         content = await storage.request("GET", document.result_key)
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, detail={"code": "RESULT_UNAVAILABLE"}) from None
-
-    try:
-        content = await asyncio.to_thread(prepare_result, content)
-    except ValueError:
-        raise HTTPException(503, detail={"code": "RESULT_INVALID"}) from None
 
     return Response(
         content,

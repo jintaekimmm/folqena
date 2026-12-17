@@ -97,6 +97,7 @@ type Document struct {
 	SearchDataRemoved *bool
 	ParsePagesDone    *int32
 	ParsePagesTotal   *int32
+	ResultViewVersion *int32
 }
 
 type ModelCatalog struct {

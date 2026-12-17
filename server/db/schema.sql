@@ -158,9 +158,11 @@ CREATE TABLE public.documents (
     search_data_removed boolean,
     parse_pages_done integer,
     parse_pages_total integer,
+    result_view_version integer,
     CONSTRAINT documents_attempts_check CHECK (((attempts >= 0) AND (attempts <= 3))),
     CONSTRAINT documents_deletion_check CHECK (((deleted_at IS NULL) = (search_data_removed IS NULL))),
     CONSTRAINT documents_parse_progress_check CHECK (((parse_pages_done IS NULL) OR ((parse_pages_total IS NOT NULL) AND ((parse_pages_done >= 0) AND (parse_pages_done <= parse_pages_total))))),
+    CONSTRAINT documents_result_view_version_check CHECK ((result_view_version >= 0)),
     CONSTRAINT documents_status_check CHECK (((status)::text = ANY ((ARRAY['uploading'::character varying, 'queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'needs_review'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[])))
 );
 

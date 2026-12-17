@@ -24,6 +24,7 @@ from domain.common.ooxml import InvalidDocument
 from worker.documents import run_documents
 from worker.indexing import run_indexing
 from worker.project_purge import run_project_purge
+from worker.result_view import run_result_views
 from worker.usage_retention import run_usage_retention
 
 logger = logging.getLogger("folqena.worker")
@@ -131,6 +132,9 @@ async def run_worker(settings: Settings) -> None:
         tasks.append(asyncio.create_task(run_documents(engine, settings, stop), name="documents"))
         tasks.append(
             asyncio.create_task(run_project_purge(engine, settings, stop), name="project_purge")
+        )
+        tasks.append(
+            asyncio.create_task(run_result_views(engine, settings, stop), name="result_views")
         )
 
     if settings.search_indexing_enabled:
