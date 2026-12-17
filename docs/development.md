@@ -46,7 +46,7 @@ GitHub Actions도 같은 검사를 하고 배포 이미지가 빌드되는지 �
 
 | 명령 | 확인하는 것 |
 | --- | --- |
-| `docker/test-integration` | DB migration 재실행, PostgreSQL·OpenSearch·Garage·API 서버·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
+| `docker/test-integration` | DB migration 재실행과 v0.4 DB 업그레이드, PostgreSQL·OpenSearch·Garage·API 서버·worker·HTTPS 프록시 연결과 재시작 뒤 데이터 유지 |
 | `docker/test-documents` | 작업 큐, 업로드와 문서 처리, 계정·프로젝트·대화·API 키·사용량. HTTP 검사는 배포와 같은 프록시로 한다 |
 | `docker/test-mcp` | 실제 OpenSearch(키워드 검색)와 HTTP로 MCP 서버의 인증·프로젝트 격리·도구·오류 응답과 HTTP 검색·사용량 API |
 | `docker/test-chat` | 채팅(스트림·멈춤·연결 끊김), 답변, 키워드, 동의어, 답변 모델 등록을 배포와 같은 프록시로 검사한다. 모델 Gateway와 검색 엔진은 가짜 서버라 답변·검색 품질은 확인하지 않는다 |

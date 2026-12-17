@@ -267,6 +267,11 @@ func checkSearch(ctx context.Context, service *search.Service) Search {
 		return Search{Level: Fail, Enabled: true}
 	}
 
+	return judgeDisk(total, free)
+}
+
+// judgeDisk는 디스크 사용률을 경고·실패 기준과 비교한다. total은 0보다 커야 한다.
+func judgeDisk(total, free int64) Search {
 	// 소수 첫째 자리까지 반올림한 값으로 보여 주고 판정한다.
 	usedPercent := math.Round(float64(total-free)*1000/float64(total)) / 10
 	level := OK

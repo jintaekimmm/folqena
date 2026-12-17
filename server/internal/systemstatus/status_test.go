@@ -41,3 +41,25 @@ func TestJudge(t *testing.T) {
 		t.Errorf("unexpected errors: %v", queue.RecentErrors)
 	}
 }
+
+// TestJudgeDisk는 사용률이 기준에 닿는 순간부터 경고·실패로 바뀌는지 확인한다.
+func TestJudgeDisk(t *testing.T) {
+	cases := []struct {
+		free  int64
+		used  float64
+		level Level
+	}{
+		{1000, 0, OK},
+		{201, 79.9, OK},
+		{200, 80, Warn},
+		{101, 89.9, Warn},
+		{100, 90, Fail},
+		{0, 100, Fail},
+	}
+	for _, test := range cases {
+		status := judgeDisk(1000, test.free)
+		if status.Level != test.level || *status.DiskUsedPercent != test.used {
+			t.Errorf("free %d: %s %.1f%%, want %s %.1f%%", test.free, status.Level, *status.DiskUsedPercent, test.level, test.used)
+		}
+	}
+}

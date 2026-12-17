@@ -162,3 +162,25 @@ func TestCurrentResults(t *testing.T) {
 		t.Errorf("unexpected duplicates: %v", results)
 	}
 }
+
+// TestDiskSpace는 노드별 디스크를 더하고, 크기가 빠진 응답을 0으로 보지 않고 거부하는지 확인한다.
+func TestDiskSpace(t *testing.T) {
+	const statsPath = "GET /_nodes/stats/fs"
+	client, _ := fakeSearch(t, map[string]string{statsPath: `{"nodes":{
+		"a":{"fs":{"total":{"total_in_bytes":100,"available_in_bytes":40}}},
+		"b":{"fs":{"total":{"total_in_bytes":50,"available_in_bytes":0}}}}}`})
+	total, free, err := client.diskSpace(context.Background())
+	if err != nil || total != 150 || free != 40 {
+		t.Errorf("unexpected disk: %d, %d, %v", total, free, err)
+	}
+
+	for _, response := range []string{
+		`{"nodes":{}}`,
+		`{"nodes":{"a":{"fs":{"total":{"total_in_bytes":100}}}}}`,
+	} {
+		client, _ := fakeSearch(t, map[string]string{statsPath: response})
+		if _, _, err := client.diskSpace(context.Background()); !errors.Is(err, ErrRejected) {
+			t.Errorf("%s: unexpected error %v", response, err)
+		}
+	}
+}

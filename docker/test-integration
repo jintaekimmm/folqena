@@ -31,6 +31,7 @@ docker/test-compose run --build --rm opensearch-test-roles-update
 # 같은 DB에 다시 실행해도 그대로인지 함께 확인한다.
 docker/test-compose run --build --rm migrate-test
 docker/test-compose run --rm migrate-test
+docker/test-migrations
 
 docker/test-compose run --build --rm integration /app/.venv/bin/pytest \
   tests/integration/test_postgres.py tests/integration/test_gateway_database.py tests/integration/test_opensearch.py tests/integration/test_garage.py
