@@ -21,6 +21,14 @@ x-runtime: &runtime
   networks: [folqena]
   stop_grace_period: 30s
 
+x-server: &server
+  <<: *runtime
+  image: folqena-server:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG in the selected env file}
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.server
+    target: runtime
+
 x-app-environment: &app-environment
   APP_ENV: ${APP_ENV:?Use docker/compose}
   DB_HOST: ${DB_HOST:?Set DB_HOST}
@@ -77,11 +85,12 @@ services:
       driver: json-file
       options: {max-size: 10m, max-file: '3'}
 
+  # DB 구조를 최신 버전으로 올리는 명시적 배포 단계. 서버와 worker는 시작할 때 구조를 바꾸지 않는다.
   migrate:
-    <<: *runtime
+    <<: *server
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.migrate]
+    command: [migrate]
     environment:
       <<: *app-environment
       DOCUMENTS_ENABLED: 'false'
@@ -91,19 +100,19 @@ services:
   # 명시적 계정 관리 명령(첫 시스템 관리자 생성). 비밀번호는 표준 입력으로 받는다.
   #   docker/compose LOCAL --profile tools run --rm -T manage create-admin --login admin --display-name 관리자
   manage:
-    <<: *runtime
+    <<: *server
     profiles: [tools]
     restart: 'no'
-    entrypoint: [python, -m, api.manage]
-    command: [--help]
+    command: [create-admin, --help]
     environment:
       <<: *app-environment
     depends_on:
       postgres: {condition: service_healthy}
 
+  # HTTP 서버(Go). 화면, /api/, MCP(/mcp)를 처리한다.
   api:
-    <<: *runtime
-    # 자원 상한. 기본값은 공통 실행 설정과 같다(.env.example의 자원 배분 참고).
+    <<: *server
+    # 자원 상한. 기본값은 .env.example의 자원 배분과 같다.
     mem_limit: ${API_MEM_LIMIT:-512m}
     cpus: ${API_CPUS:-1.0}
     environment:
@@ -113,7 +122,11 @@ services:
       SEARCH_QUERY_CACHE_SIZE: ${SEARCH_QUERY_CACHE_SIZE:-1024}
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
-      # 문서 근거 답변 API. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
+      # 로그인 세션 쿠키 Secure. HTTPS 프록시 뒤라 기본 true(운영 필수).
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      # 컨테이너 메모리 상한에 닿기 전에 메모리를 정리하게 한다.
+      GOMEMLIMIT: ${API_GOMEMLIMIT:-400MiB}
+      # 문서 근거 답변. Gateway의 서비스 호출 키(모델·요청 수 제한)만 쓴다.
       ANSWERS_ENABLED: ${ANSWERS_ENABLED:-false}
       GATEWAY_HOST: ${GATEWAY_HOST:-}
       GATEWAY_PORT: ${GATEWAY_PORT:-4000}
@@ -126,8 +139,6 @@ services:
       GATEWAY_ALLOW_EXTERNAL_UPSTREAM: ${GATEWAY_ALLOW_EXTERNAL_UPSTREAM:-false}
       # 답변 방식 기본값(rag·agentic). 관리자가 웹에서 바꿀 수 있다.
       ANSWER_MODE: ${ANSWER_MODE:-rag}
-      # 로그인 세션 쿠키 Secure. HTTPS 프록시 뒤라 기본 true(운영 필수).
-      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
     volumes:
       - ${OPENSEARCH_CLIENT_CERTS_DIR:?Set OPENSEARCH_CLIENT_CERTS_DIR}:/run/search-client:ro
     networks:
@@ -136,11 +147,11 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -m, api.healthcheck, api]
+      test: [CMD, /usr/local/bin/folqena-server, healthcheck]
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 5s
 
   worker:
     <<: *runtime
@@ -163,7 +174,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -m, api.healthcheck, worker]
+      test: [CMD, python, -m, worker.healthcheck]
       interval: 15s
       timeout: 8s
       retries: 3
@@ -476,7 +487,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.search_index]
+    command: [python, -m, provision.search_index]
     environment:
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
@@ -490,7 +501,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    command: [python, -m, api.search_model]
+    command: [python, -m, provision.search_model]
     environment:
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
@@ -506,7 +517,7 @@ services:
     <<: *runtime
     profiles: [tools]
     restart: 'no'
-    entrypoint: [python, -m, api.search_generation]
+    entrypoint: [python, -m, provision.search_generation]
     command: [status]
     environment:
       <<: *app-environment

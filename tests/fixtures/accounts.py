@@ -6,8 +6,11 @@
 TEST_ADMIN_PASSWORD를 쓴다. 나머지 사용자·프로젝트는 API로 만든다. 문서 테스트 DB가 아니면 거부한다.
 """
 
+import base64
+import hashlib
 import os
 import secrets
+import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -17,13 +20,33 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from api.services.accounts import create_user
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models import Project, User
 
 ADMIN_LOGIN = "test-admin"
-API_ROOT = "http://api-test:8000"
+API_ROOT = os.environ.get("TEST_API_ROOT", "https://proxy-test:8443")
+
+
+def api_client(
+    base_url: str | httpx.URL = API_ROOT, headers: dict[str, str] | None = None
+) -> httpx.AsyncClient:
+    """
+    검사할 API의 HTTP 클라이언트를 만든다. TEST_API_CA_FILE이 있으면 그 CA로 HTTPS를 확인한다.
+
+    :param base_url: 클라이언트 기준 주소.
+    :param headers: 모든 요청에 넣을 헤더.
+    :return: 로그인하지 않은 클라이언트(호출자가 닫는다).
+    """
+
+    ca_file = os.environ.get("TEST_API_CA_FILE")
+    verify: bool | ssl.SSLContext = True
+    if ca_file:
+        verify = ssl.create_default_context(cafile=ca_file)
+
+    return httpx.AsyncClient(
+        base_url=base_url, headers=headers, timeout=30, trust_env=False, verify=verify
+    )
 
 
 def check_target() -> None:
@@ -41,6 +64,34 @@ def check_target() -> None:
         raise RuntimeError("DOCUMENT_TEST_TARGET_REFUSED")
 
 
+def admin_row(password: str) -> User:
+    """
+    테스트 시스템 관리자 행을 만든다. 비밀번호 해시는 서버와 같은 scrypt 형식이다.
+
+    :param password: 관리자 비밀번호.
+    :return: 아직 저장하지 않은 사용자 행.
+    """
+
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(
+        password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32
+    )
+    encoded = [base64.b64encode(part).decode() for part in (salt, digest)]
+    now = datetime.now(UTC)
+
+    return User(
+        id=uuid4(),
+        login=ADMIN_LOGIN,
+        display_name="테스트 관리자",
+        password_hash="$".join(["scrypt", "32768", "8", "1", *encoded]),
+        is_active=True,
+        is_system_admin=True,
+        failed_logins=0,
+        created_at=now,
+        updated_at=now,
+    )
+
+
 async def ensure_admin() -> str:
     """
     테스트 시스템 관리자가 없으면 DB에 만든다.
@@ -56,7 +107,8 @@ async def ensure_admin() -> str:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             existing = await session.scalar(select(User.id).where(User.login == ADMIN_LOGIN))
             if existing is None:
-                await create_user(session, ADMIN_LOGIN, "테스트 관리자", password, True, None)
+                session.add(admin_row(password))
+                await session.commit()
     finally:
         await engine.dispose()
 
@@ -77,7 +129,7 @@ async def login(
     :raises AssertionError: 로그인이 실패한 경우.
     """
 
-    async with httpx.AsyncClient(base_url=base_url, timeout=30, trust_env=False) as client:
+    async with api_client(base_url) as client:
         response = await client.post(
             f"{API_ROOT}/api/auth/login", json={"login": login_id, "password": password}
         )

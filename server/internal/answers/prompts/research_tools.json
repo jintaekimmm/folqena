@@ -1,0 +1,40 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "search_documents",
+      "description": "문서 지식베이스를 검색해 관련 문서 조각(출처 번호 포함)을 돌려준다.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "검색어나 질문"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_neighbors",
+      "description": "출처 번호의 같은 문서 앞뒤 조각을 읽는다(잘린 표·문단 확인).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "예: S3"
+          }
+        },
+        "required": [
+          "source_id"
+        ]
+      }
+    }
+  }
+]

@@ -45,6 +45,7 @@ from worker.loop_guard import TRANSIENT_ERRORS, TransientFailures
 from worker.parse_limits import parse_limits_of, parse_timeout_for_pages
 from worker.parser_process import ParserRequest, ParserStandby, stop_parser
 from worker.progress import PREFIX, ParserProgress
+from worker.result_view import RESULT_VIEW_VERSION, add_view_fields
 
 logger = logging.getLogger("folqena.worker.documents")
 # 원본 내려받기·결과 올리기에 쓰는 시간(초).
@@ -857,7 +858,7 @@ async def publish_result(
 
     :param engine: 비동기 DB 엔진.
     :param document: 현재 claim.
-    :param key: 이번 시도에만 사용하는 결과 객체 키.
+    :param key: 이번 시도에만 사용하는 결과 객체 키. 화면용 항목(add_view_fields)까지 저장한 객체다.
     :param needs_review: 저신뢰도/누락 의심 결과를 일반 완료와 구분할지 여부.
     :param review_code: 검토 필요일 때 기록할 사유 코드(OCR 결과는 OCR_REVIEW_REQUIRED,
         PPTX·XLSX는 OFFICE_REVIEW_REQUIRED).
@@ -877,6 +878,7 @@ async def publish_result(
                 status="needs_review" if needs_review else "succeeded",
                 error_code=review_code if needs_review else None,
                 result_key=key,
+                result_view_version=RESULT_VIEW_VERSION,
                 claim_token=None,
                 lease_until=None,
                 updated_at=func.clock_timestamp(),
@@ -1036,6 +1038,14 @@ async def process_document(
                 raise ProcessingFailure("PARSE_QUALITY_INVALID") from None
 
             needs_review = gate.quality.status == "needs_review"
+
+            try:
+                result = await asyncio.to_thread(add_view_fields, result)
+            except ValueError:
+                raise ProcessingFailure("PARSE_QUALITY_INVALID") from None
+
+            if len(result) > storage.max_object_bytes:
+                raise ProcessingFailure("PARSED_RESULT_SIZE_LIMIT")
 
             if not await owns_claim(engine, document):
                 raise ClaimLost from None

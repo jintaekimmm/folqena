@@ -45,6 +45,7 @@ class Document(Base):
             " AND parse_pages_done BETWEEN 0 AND parse_pages_total)",
             name="documents_parse_progress_check",
         ),
+        CheckConstraint("result_view_version >= 0", name="documents_result_view_version_check"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -71,3 +72,5 @@ class Document(Base):
     # 분석 중인 PDF의 전체 쪽수와 글자 인식을 마친 쪽수. 모르는 형식·분석 전이면 NULL이다.
     parse_pages_done: Mapped[int | None] = mapped_column(Integer)
     parse_pages_total: Mapped[int | None] = mapped_column(Integer)
+    # 결과 파일에 저장한 화면용 항목의 버전. NULL이면 아직 없고, 0이면 결과가 잘못되어 만들 수 없다.
+    result_view_version: Mapped[int | None] = mapped_column(Integer)

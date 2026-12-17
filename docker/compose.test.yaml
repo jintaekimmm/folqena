@@ -145,9 +145,10 @@ services:
     mem_limit: 128m
     pids_limit: 32
 
-  api-test:
-    image: folqena-test-runtime:${APP_IMAGE_TAG:?Set APP_IMAGE_TAG}
-    build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
+  migrate-test:
+    image: folqena-server-test:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile.server, target: runtime}
+    command: [migrate]
     environment: &test-app-environment
       APP_ENV: LOCAL
       DB_HOST: postgres-test
@@ -158,11 +159,19 @@ services:
       ALLOWED_HOSTS: '["api-test","proxy-test","localhost","127.0.0.1"]'
     networks: [test]
     read_only: true
-    tmpfs: [/tmp]
+    depends_on:
+      postgres-test: {condition: service_healthy}
+
+  api-test:
+    image: folqena-server-test:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile.server, target: runtime}
+    environment: *test-app-environment
+    networks: [test]
+    read_only: true
     depends_on:
       postgres-test: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -m, api.healthcheck, api]
+      test: [CMD, /usr/local/bin/folqena-server, healthcheck]
       interval: 3s
       timeout: 5s
       retries: 20
@@ -179,7 +188,7 @@ services:
     depends_on:
       postgres-test: {condition: service_healthy}
     healthcheck:
-      test: [CMD, python, -m, api.healthcheck, worker]
+      test: [CMD, python, -m, worker.healthcheck]
       interval: 3s
       timeout: 8s
       retries: 20
@@ -218,7 +227,6 @@ services:
       DB_NAME: folqena_test
       DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME}
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-      ALLOWED_HOSTS: '["testserver","127.0.0.1"]'
       TEST_GARAGE_HOST: garage-test
       TEST_GARAGE_S3_PORT: '3900'
       TEST_S3_REGION: ${TEST_S3_REGION:?Set TEST_S3_REGION}

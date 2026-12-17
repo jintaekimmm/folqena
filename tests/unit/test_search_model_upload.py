@@ -11,9 +11,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from api import search_model
-from api.search_index import SearchIndexError
-from api.search_model import upload_chunk, upload_chunks
+from provision import search_model
+from provision.search_index import SearchIndexError
+from provision.search_model import upload_chunk, upload_chunks
 
 
 class ScriptedResponses:

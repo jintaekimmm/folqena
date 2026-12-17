@@ -10,14 +10,14 @@ from docling_core.types.doc.common.reference import ProvenanceItem
 from docling_core.types.doc.document import DoclingDocument
 from docling_core.types.doc.labels import DocItemLabel
 
-from api.services.recognition import prepare_result
-from api.services.unlocated_review import build_unlocated_review
 from domain.common.recognition import (
     RecognitionLine,
     RecognitionPage,
     RecognitionResult,
     UnlocatedText,
 )
+from worker.result_view import add_view_fields
+from worker.unlocated_review import build_unlocated_review
 
 
 def review_fixture(kind: str = "unresolved") -> tuple[DoclingDocument, RecognitionResult]:
@@ -150,7 +150,7 @@ def test_budget_is_reported_without_claiming_no_conflict(
     :return: 없음.
     """
 
-    monkeypatch.setattr(f"api.services.unlocated_review.{limit}", 0)
+    monkeypatch.setattr(f"worker.unlocated_review.{limit}", 0)
     document, recognition = review_fixture("selected")
     report = build_unlocated_review(document, recognition)
     assert report.items[0].cause == "comparison_limit"
@@ -165,19 +165,19 @@ def test_item_and_evidence_limits_are_explicit(monkeypatch: pytest.MonkeyPatch) 
     """
 
     document, recognition = review_fixture("pending")
-    monkeypatch.setattr("api.services.unlocated_review.MAX_REVIEW_ITEMS", 1)
+    monkeypatch.setattr("worker.unlocated_review.MAX_REVIEW_ITEMS", 1)
     report = build_unlocated_review(document, recognition)
     assert report.total_items == 2 and report.omitted_items == 1 and len(report.items) == 1
     document, recognition = review_fixture("ambiguous")
-    monkeypatch.setattr("api.services.unlocated_review.MAX_EVIDENCE_IDS", 1)
+    monkeypatch.setattr("worker.unlocated_review.MAX_EVIDENCE_IDS", 1)
     report = build_unlocated_review(document, recognition)
     assert report.items[0].raw_count == 2 and len(report.items[0].raw_ids) == 1
     assert report.items[0].truncated
 
 
-def test_api_adds_only_derived_review_without_mutating_storage() -> None:
+def test_view_adds_review_without_changing_parsed_content() -> None:
     """
-    기존 저장 내용/실패를 보존하고 응답에만 대조 보고서를 덧붙인다.
+    문서·인식 결과·품질 상태를 그대로 두고 대조 보고서만 덧붙인다.
 
     :return: 없음.
     """
@@ -190,7 +190,7 @@ def test_api_adds_only_derived_review_without_mutating_storage() -> None:
         "quality": {"status": "needs_review"},
     }
     original = json.dumps(payload).encode()
-    result = json.loads(prepare_result(original))
+    result = json.loads(add_view_fields(original))
     assert result["unlocated_review"]["by_cause"] == {"overlap_selected": 1}
     assert result["document"] == payload["document"]
     assert result["recognition"] == payload["recognition"]
@@ -237,7 +237,7 @@ def test_selected_evidence_ids_are_limited_without_hiding_count(
         )
     )
     recognition.validate_document(document)
-    monkeypatch.setattr("api.services.unlocated_review.MAX_EVIDENCE_IDS", 1)
+    monkeypatch.setattr("worker.unlocated_review.MAX_EVIDENCE_IDS", 1)
     report = build_unlocated_review(document, recognition)
     assert report.items[0].selected_count == 2 and len(report.items[0].selected_ids) == 1
     assert report.items[0].truncated

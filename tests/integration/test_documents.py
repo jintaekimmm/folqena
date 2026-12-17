@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import httpx
 import pytest
 
-from tests.fixtures.accounts import project_client
+from tests.fixtures.accounts import api_client, project_client
 from tests.fixtures.documents import make_docx
 from tests.fixtures.office import make_pptx, make_xlsx
 from tests.fixtures.pdf import make_pdf
@@ -318,7 +318,7 @@ async def test_rejects_unauthorized_unsupported_and_oversized_uploads() -> None:
     """
 
     async with client() as api:
-        async with httpx.AsyncClient(base_url=api.base_url, trust_env=False) as anonymous:
+        async with api_client(api.base_url) as anonymous:
             assert (await anonymous.get("/documents")).status_code == 401
 
         invalid = await api.post(

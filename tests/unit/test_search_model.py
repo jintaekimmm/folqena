@@ -4,8 +4,13 @@
 OpenSearch에 접속하지 않는다. 실제 등록·배포는 LOCAL 배포 단계에서 확인한다.
 """
 
-from api.search_model import CLUSTER_SETTINGS, HYBRID_WEIGHTS, MODEL_CONFIG, UPLOAD_CHUNK_BYTES
 from domain.search.chunk_index import EMBEDDING_DIMENSION
+from provision.search_model import (
+    CLUSTER_SETTINGS,
+    HYBRID_WEIGHTS,
+    MODEL_CONFIG,
+    UPLOAD_CHUNK_BYTES,
+)
 
 
 def test_model_settings_match_index_and_upload_limits() -> None:

@@ -1,5 +1,4 @@
-# 앱 소스·화면 소스·검사·Docker 설정만 빌드에 포함하고 실제 env·키·인증서와
-# 로컬 node_modules·화면 빌드 결과는 제외한다(화면은 이미지 안에서 lock으로 다시 빌드한다).
+# 앱 소스·검사·Docker 설정만 빌드에 포함하고 실제 env·키·인증서는 제외한다. 화면은 docker/Dockerfile.server가 빌드한다.
 *
 !pyproject.toml
 !uv.lock
@@ -13,10 +12,6 @@
 !src/**
 !tests/
 !tests/**
-!frontend/
-!frontend/**
-frontend/node_modules
-frontend/dist
 **/__pycache__
 **/*.pyc
 !docker/

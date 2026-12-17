@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1
+# HTTP 서버(Go) 이미지. checks는 서식·정적 검사·단위 검사를 실행하고, runtime은 실행 파일·빌드한 화면·미리보기 글꼴과
+# 고지 파일만 담는다.
+FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS source
+ENV CGO_ENABLED=0
+WORKDIR /workspace/server
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/ ./
+
+# PDF에 글꼴이 들어 있지 않을 때 미리보기가 쓰는 한글 글꼴. 미리보기는 이 폴더만 최상위로 본다.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fonts
+# 실행 파일에 든 PDFium WebAssembly의 라이선스 원문. go-pdfium에는 없어 uv.lock과 같은 pypdfium2 wheel에서 꺼낸다.
+ADD --checksum=sha256:dc31aea5b0fb9fefc9b537a65f4113980b2c40798445736a7e6565bc85161e37 \
+    https://files.pythonhosted.org/packages/c8/e5/2e668bc1bc6fe22f9006694b5571a2dd2c9b874d6a21d16ee839c8f7f6ea/pypdfium2-5.15.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+    /tmp/pypdfium2.zip
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum=20200506-1 unzip \
+    && mkdir -p /out/fonts/usr/share/fonts /out/licenses/fonts-nanum \
+    && cp -r /usr/share/fonts/truetype /out/fonts/usr/share/fonts/ \
+    && cp /usr/share/doc/fonts-nanum/copyright /out/licenses/fonts-nanum/ \
+    && unzip -q /tmp/pypdfium2.zip 'pypdfium2-*.dist-info/licenses/*' -d /tmp/pypdfium2 \
+    && mv /tmp/pypdfium2/pypdfium2-*.dist-info/licenses /out/licenses/pdfium
+
+FROM source AS checks
+COPY --from=fonts /out/fonts /app/preview-fonts
+# 검색 요청의 기준 파일.
+COPY tests/fixtures/search_bodies.json /workspace/tests/fixtures/search_bodies.json
+# worker가 기대하는 DB schema 버전이 가장 새 migration과 같은지 비교한다.
+COPY src/domain/common/database.py /workspace/src/domain/common/database.py
+RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
+
+FROM source AS build
+COPY pyproject.toml /workspace/pyproject.toml
+# 서버 버전은 pyproject.toml 한 곳에서만 정한다.
+RUN version=$(sed -n 's/^version = "\(.*\)"$/\1/p' /workspace/pyproject.toml) \
+    && test -n "$version" \
+    && go build -trimpath -ldflags "-s -w -X main.version=$version" -o /out/folqena-server ./cmd/folqena-server
+# 실행 파일에 들어간 Go 모듈의 라이선스·고지 원문을 모은다.
+RUN go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/folqena-server | sort -u \
+    | while read -r module directory; do \
+        mkdir -p "/out/licenses/go/$module" \
+        && find "$directory" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) \
+            -exec cp {} "/out/licenses/go/$module/" \; ; \
+      done \
+    && mkdir -p /out/licenses/go/go && cp /usr/local/go/LICENSE /out/licenses/go/go/
+
+# 관리·채팅 화면(React)은 Node로 빌드만 하고 결과 정적 파일만 runtime에 복사한다.
+FROM node:22.23.5-bookworm-slim AS frontend
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS runtime
+COPY --from=build /out/folqena-server /usr/local/bin/folqena-server
+COPY --from=frontend /frontend/dist /app/web
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
+# 화면에 든 글꼴의 라이선스 원문.
+COPY licenses /app/licenses
+COPY --from=build /out/licenses /app/licenses
+COPY --from=fonts /out/licenses /app/licenses
+COPY --from=fonts /out/fonts /app/preview-fonts
+# OpenSearch 클라이언트 인증서를 읽을 수 있도록 worker와 같은 사용자로 실행한다.
+USER 10001:10001
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/folqena-server"]

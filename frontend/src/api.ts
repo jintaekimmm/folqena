@@ -166,6 +166,7 @@ const MESSAGES: Record<string, string> = {
     PDF_OCR_REQUIRED: '이 문서는 OCR worker가 필요합니다.',
     OCR_NO_TEXT: '이미지에서 텍스트를 인식하지 못했습니다.',
     OCR_LOW_CONFIDENCE: 'OCR 신뢰도가 낮아 완료 처리하지 않았습니다.',
+    RESULT_VIEW_PREPARING: '이전 버전에서 분석한 문서라 결과 화면을 준비하고 있습니다. 잠시 뒤 다시 여세요.',
     PREVIEW_BUSY: '다른 페이지를 렌더링하고 있습니다. 잠시 뒤 다시 시도하세요.',
     SEARCH_UNAVAILABLE: '검색을 잠시 쓸 수 없습니다(임베딩 모델 준비 중일 수 있음).',
     SEARCH_DISABLED: '이 서버에서는 검색 기능이 꺼져 있습니다.',

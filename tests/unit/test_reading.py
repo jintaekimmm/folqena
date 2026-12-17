@@ -11,10 +11,10 @@ from docling_core.types.doc.document import DoclingDocument
 from docling_core.types.doc.items.text import TextItem
 from docling_core.types.doc.labels import DocItemLabel
 
-from api.services.recognition import prepare_result
 from domain.common.reading import ReadingResult, adjacent_paragraph_lines, build_reading_result
 from tests.fixtures.recognition import recognition_fixture
 from worker.documents import ParsedResultGate
+from worker.result_view import add_view_fields
 
 
 def add_line(
@@ -123,9 +123,9 @@ def test_table_cells_and_unlocated_text_are_preserved_once() -> None:
     result.validate_document(document, recognition)
 
 
-def test_api_derives_legacy_reading_without_modifying_stored_content() -> None:
+def test_view_derives_legacy_reading_and_keeps_its_source() -> None:
     """
-    이전 JSON에는 응답에서만 조립 결과를 추가하고 저장된 본문을 바꾸지 않는다.
+    읽기 본문이 없는 이전 결과에는 조립해 더하고, 다시 처리해도 그 출처와 문서 본문을 유지한다.
 
     :return: 없음.
     """
@@ -138,17 +138,20 @@ def test_api_derives_legacy_reading_without_modifying_stored_content() -> None:
         "recognition": recognition.model_dump(mode="json"),
     }
     source = json.dumps(payload).encode()
-    derived = json.loads(prepare_result(source))
+    derived = json.loads(add_view_fields(source))
     assert "reading" not in json.loads(source)
     assert derived["reading_source"] == "derived"
     assert derived["document"] == payload["document"]
-    stored = json.loads(prepare_result(json.dumps(derived).encode()))
+    repeated = json.loads(add_view_fields(json.dumps(derived).encode()))
+    assert repeated == derived
+    del derived["reading_source"]
+    stored = json.loads(add_view_fields(json.dumps(derived).encode()))
     assert stored["reading_source"] == "stored"
     assert ParsedResultGate.model_validate(stored).reading is not None
     stored["reading"]["blocks"][0]["text"] = "FABRICATED"
 
     with pytest.raises(ValueError, match="READING_DOCUMENT_DIFFERS"):
-        prepare_result(json.dumps(stored).encode())
+        add_view_fields(json.dumps(stored).encode())
 
     with pytest.raises(ValueError, match="READING_DOCUMENT_DIFFERS"):
         ReadingResult.model_validate(stored["reading"]).validate_document(document, recognition)

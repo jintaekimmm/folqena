@@ -54,10 +54,10 @@ setup이 만드는 인증서는 두 종류이고 유효 기간은 모두 1년이
 
 | 인증서 | 쓰는 곳 | 새로 만드는 시점 |
 | --- | --- | --- |
-| OpenSearch 인증서(`.runtime/local/opensearch`) | API·worker와 OpenSearch 사이의 내부 통신 | 만료 30일 전부터 |
+| OpenSearch 인증서(`.runtime/local/opensearch`) | API 서버·worker와 OpenSearch 사이의 내부 통신 | 만료 30일 전부터 |
 | 자체 서명 HTTPS 인증서(`.runtime/local/tls.crt`) | 브라우저 접속 | 만료 7일 전부터 |
 
-OpenSearch 인증서가 만료되면 API와 worker가 OpenSearch에 연결하지 못해 검색과 색인이 멈춘다. `docker/doctor LOCAL`이 만료 30일 전부터 경고한다.
+OpenSearch 인증서가 만료되면 API 서버와 worker가 OpenSearch에 연결하지 못해 검색과 색인이 멈춘다. `docker/doctor LOCAL`이 만료 30일 전부터 경고한다.
 
 ```sh
 docker/renew-certificates LOCAL
@@ -109,7 +109,7 @@ docker/setup LOCAL
 docker/compose LOCAL logs -f --tail 100 api worker
 ```
 
-API와 worker는 JSON 한 줄씩 로그를 남긴다. 문서 본문·질문은 남기지 않으므로 문서 ID와 요청 ID(`X-Request-ID`)로 찾는다.
+API 서버와 worker는 JSON 한 줄씩 로그를 남긴다. 문서 본문·질문은 남기지 않으므로 문서 ID와 요청 ID(`X-Request-ID`)로 찾는다.
 
 오류 로그에는 원인을 찾을 수 있도록 다음이 함께 남는다.
 

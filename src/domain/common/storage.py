@@ -56,6 +56,18 @@ class ObjectStorage:
 
         self.settings = settings
 
+    @property
+    def max_object_bytes(self) -> int:
+        """
+        한 번에 읽을 수 있는 객체의 최대 크기를 구한다.
+
+        원본 업로드 범위의 최대치와 결과 크기 상한 중 큰 값이다.
+
+        :return: 최대 크기(byte).
+        """
+
+        return max(MAX_UPLOAD_BYTES.maximum, self.settings.document_result_max_bytes)
+
     def signed_headers(self, method: str, url: str, body: bytes) -> dict[str, str]:
         """
         요청 하나에 SigV4 서명 헤더를 만든다.
@@ -138,11 +150,9 @@ class ObjectStorage:
         if method not in ("PUT", "GET", "DELETE") or not key.startswith("projects/"):
             raise ValueError("INVALID_OBJECT_OPERATION")
 
-        settings = self.settings
         url = f"{self.bucket_url()}/{quote(key, safe='/')}"
         headers = self.signed_headers(method, url, body)
-        # 원본은 업로드 최대 크기 범위의 최대치, 결과는 결과 크기 상한까지 받는다.
-        limit = max(MAX_UPLOAD_BYTES.maximum, settings.document_result_max_bytes)
+        limit = self.max_object_bytes
         result = bytearray()
 
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:

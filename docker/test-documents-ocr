@@ -11,6 +11,8 @@ fi
 export DOCUMENT_OCR_TEST=true
 export BROWSER_TEST=false
 docker/tools python docker/prepare-documents.py TEST
+# 시험용 HTTPS 프록시 인증서도 만든다.
+docker/tools python docker/prepare-search.py TEST
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
@@ -22,5 +24,5 @@ docker/documents-test-compose up -d --wait garage-test
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --no-deps --rm checks /app/.venv/bin/pytest tests/integration/test_document_queue.py
-docker/documents-test-compose up -d --wait api-test worker-test
+docker/documents-test-compose up -d --wait api-test worker-test proxy-test
 docker/documents-test-compose run --no-deps --rm checks

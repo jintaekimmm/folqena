@@ -1,12 +1,13 @@
 """
-API와 worker가 함께 쓰는 비동기 DB 엔진 생성과, 코드가 기대하는 schema revision 이름.
+worker와 운영 명령이 쓰는 비동기 DB 엔진 생성과, 코드가 기대하는 DB schema 버전.
 """
 
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from domain.common.config import Settings
 
-SCHEMA_REVISION = "0003_document_parse_progress"
+# server/db/migrations의 가장 큰 번호와 같아야 한다(Go 단위 검사로 확인).
+SCHEMA_VERSION = 4
 
 
 def create_database_engine(settings: Settings, pool_size: int | None = None) -> AsyncEngine:

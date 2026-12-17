@@ -1,5 +1,6 @@
 #!/bin/sh
 # 별도 DB/Garage에서 migration·queue 계약·실제 worker 문서 흐름을 검증한다.
+# HTTP 검사는 배포와 같은 HTTPS 프록시를 거친다.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -11,6 +12,8 @@ fi
 export DOCUMENT_OCR_TEST=false
 export BROWSER_TEST=false
 docker/tools python docker/prepare-documents.py TEST
+# 시험용 HTTPS 프록시 인증서도 만든다.
+docker/tools python docker/prepare-search.py TEST
 trap 'docker/documents-test-compose stop' EXIT INT TERM
 
 docker/documents-test-compose stop worker-test
@@ -23,7 +26,6 @@ docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --rm migrate
 docker/documents-test-compose run --no-deps --rm checks /app/.venv/bin/pytest \
   tests/integration/test_document_queue.py tests/integration/test_search_index_queue.py \
-  tests/integration/test_search_generation.py tests/integration/test_usage_records.py \
-  tests/integration/test_answer_model_settings.py
-docker/documents-test-compose up -d --wait api-test worker-test
+  tests/integration/test_search_generation.py
+docker/documents-test-compose up -d --wait api-test worker-test proxy-test
 docker/documents-test-compose run --no-deps --rm checks

@@ -22,3 +22,7 @@ Model Context Protocol(MCP)을 지원하는 AI 도구(Claude Desktop, Claude Cod
 | `read_document` | `document_id`, `start`, `max_blocks`, `page`(이 쪽만) | 문서의 문단·표를 순서대로, 다음에 읽을 위치 `next_start` |
 
 서버는 Streamable HTTP의 JSON 응답 방식(`POST /mcp`)으로 동작한다.
+
+## 실행 구성
+
+`/mcp`는 웹 화면·API와 같은 서버(`api` 서비스)가 처리한다. 로그는 `docker/compose LOCAL logs api`로 본다.

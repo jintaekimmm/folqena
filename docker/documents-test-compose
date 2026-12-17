@@ -36,6 +36,18 @@ case "${MCP_TEST:-false}" in
     ;;
 esac
 
+case "${CHAT_TEST:-false}" in
+  true)
+    set -- -f docker/compose.chat.test.yaml "$@"
+    ;;
+  false)
+    ;;
+  *)
+    echo 'CHAT_TEST must be true or false.' >&2
+    exit 2
+    ;;
+esac
+
 case "${DOCUMENT_OCR_TEST:-false}" in
   true)
     set -- -f docker/compose.documents-ocr.test.yaml "$@"

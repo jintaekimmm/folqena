@@ -1,0 +1,749 @@
+{
+  "project_id": "11111111-2222-4333-8444-555555555555",
+  "cases": [
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "hybrid",
+      "extra_terms": [],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "hybrid": {
+            "pagination_depth": 50,
+            "queries": [
+              {
+                "bool": {
+                  "should": [
+                    {
+                      "match": {
+                        "text": "월급은 <언제> 나와?"
+                      }
+                    }
+                  ],
+                  "minimum_should_match": 1,
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "neural": {
+                  "embedding": {
+                    "query_text": "월급은 <언제> 나와?",
+                    "k": 50,
+                    "filter": {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
+                              "project_id": "11111111-2222-4333-8444-555555555555"
+                            }
+                          },
+                          {
+                            "term": {
+                              "deleted": false
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "hybrid",
+      "extra_terms": [],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "hybrid": {
+            "pagination_depth": 50,
+            "queries": [
+              {
+                "bool": {
+                  "should": [
+                    {
+                      "match": {
+                        "text": "월급은 <언제> 나와?"
+                      }
+                    }
+                  ],
+                  "minimum_should_match": 1,
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "knn": {
+                  "embedding": {
+                    "vector": [
+                      0.5,
+                      -0.25
+                    ],
+                    "k": 50,
+                    "filter": {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
+                              "project_id": "11111111-2222-4333-8444-555555555555"
+                            }
+                          },
+                          {
+                            "term": {
+                              "deleted": false
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "hybrid",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "hybrid": {
+            "pagination_depth": 50,
+            "queries": [
+              {
+                "bool": {
+                  "should": [
+                    {
+                      "match": {
+                        "text": "월급은 <언제> 나와?"
+                      }
+                    },
+                    {
+                      "match": {
+                        "text": {
+                          "query": "급여 임금",
+                          "boost": 0.8
+                        }
+                      }
+                    }
+                  ],
+                  "minimum_should_match": 1,
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "neural": {
+                  "embedding": {
+                    "query_text": "월급은 <언제> 나와?",
+                    "k": 50,
+                    "filter": {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
+                              "project_id": "11111111-2222-4333-8444-555555555555"
+                            }
+                          },
+                          {
+                            "term": {
+                              "deleted": false
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "hybrid",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "hybrid": {
+            "pagination_depth": 50,
+            "queries": [
+              {
+                "bool": {
+                  "should": [
+                    {
+                      "match": {
+                        "text": "월급은 <언제> 나와?"
+                      }
+                    },
+                    {
+                      "match": {
+                        "text": {
+                          "query": "급여 임금",
+                          "boost": 0.8
+                        }
+                      }
+                    }
+                  ],
+                  "minimum_should_match": 1,
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "knn": {
+                  "embedding": {
+                    "vector": [
+                      0.5,
+                      -0.25
+                    ],
+                    "k": 50,
+                    "filter": {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
+                              "project_id": "11111111-2222-4333-8444-555555555555"
+                            }
+                          },
+                          {
+                            "term": {
+                              "deleted": false
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "vector",
+      "extra_terms": [],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "neural": {
+            "embedding": {
+              "query_text": "월급은 <언제> 나와?",
+              "k": 50,
+              "filter": {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "vector",
+      "extra_terms": [],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "knn": {
+            "embedding": {
+              "vector": [
+                0.5,
+                -0.25
+              ],
+              "k": 50,
+              "filter": {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "vector",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "neural": {
+            "embedding": {
+              "query_text": "월급은 <언제> 나와?",
+              "k": 50,
+              "filter": {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "vector",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "knn": {
+            "embedding": {
+              "vector": [
+                0.5,
+                -0.25
+              ],
+              "k": 50,
+              "filter": {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
+                        "project_id": "11111111-2222-4333-8444-555555555555"
+                      }
+                    },
+                    {
+                      "term": {
+                        "deleted": false
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "keyword",
+      "extra_terms": [],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "bool": {
+            "should": [
+              {
+                "match": {
+                  "text": "월급은 <언제> 나와?"
+                }
+              }
+            ],
+            "minimum_should_match": 1,
+            "filter": [
+              {
+                "term": {
+                  "project_id": "11111111-2222-4333-8444-555555555555"
+                }
+              },
+              {
+                "term": {
+                  "deleted": false
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "keyword",
+      "extra_terms": [],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "bool": {
+            "should": [
+              {
+                "match": {
+                  "text": "월급은 <언제> 나와?"
+                }
+              }
+            ],
+            "minimum_should_match": 1,
+            "filter": [
+              {
+                "term": {
+                  "project_id": "11111111-2222-4333-8444-555555555555"
+                }
+              },
+              {
+                "term": {
+                  "deleted": false
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "keyword",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": null,
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "bool": {
+            "should": [
+              {
+                "match": {
+                  "text": "월급은 <언제> 나와?"
+                }
+              },
+              {
+                "match": {
+                  "text": {
+                    "query": "급여 임금",
+                    "boost": 0.8
+                  }
+                }
+              }
+            ],
+            "minimum_should_match": 1,
+            "filter": [
+              {
+                "term": {
+                  "project_id": "11111111-2222-4333-8444-555555555555"
+                }
+              },
+              {
+                "term": {
+                  "deleted": false
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "query": "월급은 <언제> 나와?",
+      "mode": "keyword",
+      "extra_terms": [
+        "급여",
+        "임금"
+      ],
+      "query_vector": [
+        0.5,
+        -0.25
+      ],
+      "body": {
+        "size": 50,
+        "_source": [
+          "document_id",
+          "result_key",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "content_sha256"
+        ],
+        "query": {
+          "bool": {
+            "should": [
+              {
+                "match": {
+                  "text": "월급은 <언제> 나와?"
+                }
+              },
+              {
+                "match": {
+                  "text": {
+                    "query": "급여 임금",
+                    "boost": 0.8
+                  }
+                }
+              }
+            ],
+            "minimum_should_match": 1,
+            "filter": [
+              {
+                "term": {
+                  "project_id": "11111111-2222-4333-8444-555555555555"
+                }
+              },
+              {
+                "term": {
+                  "deleted": false
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

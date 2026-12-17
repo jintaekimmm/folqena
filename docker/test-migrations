@@ -1,0 +1,69 @@
+#!/bin/sh
+# v0.4.0이 만든 DB를 넘겨받는 migrate와 더 새 DB를 거부하는 migrate를 검사한다.
+#
+# 통합 검사용 PostgreSQL에 folqena_migration_test DB를 새로 만들고 끝나면 지운다. v0.4.0 DB는 최신 구조에서
+# 0004의 변경과 goose 기록을 빼고 Alembic 기록을 넣어 만든다. docker/test-integration이 이미지를 빌드한 뒤 부른다.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+database=folqena_migration_test
+
+# 검사용 PostgreSQL에서 SQL을 실행하고 값만 출력한다. 인자: DB 이름, SQL.
+query() {
+  docker/test-compose exec -T postgres-test \
+    sh -c 'psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" -d "$0" -tAc "$1"' "$1" "$2"
+}
+
+# 검사용 DB에 migrate를 실행한다. 출력과 종료 코드는 그대로 넘긴다.
+migrate() {
+  docker/test-compose run --rm -T -e "DB_NAME=$database" migrate-test 2>&1
+}
+
+# 값이 다르면 종료 코드 1로 멈춘다. 인자: 검사 이름, 기대값, 실제값.
+expect() {
+  if [ "$2" != "$3" ]; then
+    echo "$1: expected '$2', got '$3'" >&2
+    exit 1
+  fi
+}
+
+# 검사용 DB를 지운다.
+drop_database() {
+  query postgres "DROP DATABASE IF EXISTS $database WITH (FORCE)"
+}
+
+docker/test-compose up -d --wait postgres-test
+drop_database
+trap drop_database EXIT
+query postgres "CREATE DATABASE $database"
+migrate
+
+latest=$(query "$database" 'SELECT max(version_id) FROM goose_db_version')
+
+# v0.4.0의 DB와 같은 상태로 되돌린다.
+query "$database" 'ALTER TABLE documents DROP COLUMN result_view_version'
+query "$database" 'DROP TABLE goose_db_version'
+query "$database" 'CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)'
+query "$database" "INSERT INTO alembic_version VALUES ('0003_document_parse_progress')"
+
+migrate
+expect 'schema version' "$latest" "$(query "$database" 'SELECT max(version_id) FROM goose_db_version')"
+expect 'new column' 1 "$(query "$database" "SELECT count(*) FROM information_schema.columns WHERE table_name = 'documents' AND column_name = 'result_view_version'")"
+# v0.4.0의 migrate가 모르는 revision이어야 되돌린 설치가 바뀐 DB를 거부한다.
+expect 'Alembic revision' 0004_result_view_version "$(query "$database" 'SELECT version_num FROM alembic_version')"
+
+query "$database" "INSERT INTO goose_db_version (version_id, is_applied) VALUES ($latest + 1, true)"
+if output=$(migrate); then
+  echo 'migrate accepted a database from a newer version' >&2
+  exit 1
+fi
+case "$output" in
+  *DATABASE_NEWER_THAN_CODE*) ;;
+  *)
+    echo 'migrate failed without DATABASE_NEWER_THAN_CODE' >&2
+    exit 1
+    ;;
+esac
+
+echo 'migration checks passed'

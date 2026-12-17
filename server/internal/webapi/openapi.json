@@ -1,0 +1,1548 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Folqena 프로젝트 API",
+    "version": "1",
+    "description": "프로젝트 API 키로 쓸 수 있는 요청이다."
+  },
+  "security": [
+    {
+      "projectKey": []
+    }
+  ],
+  "paths": {
+    "/api/projects/{project_id}/documents": {
+      "get": {
+        "summary": "문서 목록",
+        "description": "최근 올린 순으로 한 쪽씩 돌려준다. q는 파일 이름에 들어 있는 글자(대소문자 무시), state는 상태 묶음(완료·처리 중·실패/취소)이다. counts는 q·state와 상관없는 전체 상태별 수다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "deleted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "done",
+                    "processing",
+                    "problem"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "문서 업로드",
+        "description": "파일 내용을 요청 본문 그대로 보낸다(multipart 아님). member 역할의 키가 필요하다. 저장이 끝나면 작업 ID를 돌려주고 분석은 뒤에서 진행한다. 같은 내용의 문서가 있으면 그 ID를 same_file_document_ids로 알린다. 재시도할 때는 같은 Idempotency-Key를 보낸다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadAccepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/documents/{document_id}": {
+      "get": {
+        "summary": "문서 상태",
+        "description": "삭제한 문서도 삭제 시각과 함께 돌려준다.",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/documents/{document_id}/original": {
+      "get": {
+        "summary": "원본 내려받기",
+        "description": "올린 파일을 그대로 돌려준다.",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/documents/{document_id}/result": {
+      "get": {
+        "summary": "분석 결과 내려받기",
+        "description": "분석이 끝난 문서의 구조화 결과(Docling JSON)를 돌려준다. 준비 중이면 오류 코드 RESULT_VIEW_PREPARING으로 답한다.",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/jobs/{job_id}": {
+      "get": {
+        "summary": "작업 상태",
+        "description": "업로드 응답의 job_id로 분석 상태를 조회한다.",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/search": {
+      "post": {
+        "summary": "문서 검색",
+        "description": "질의와 관련된 문단을 점수 순으로 돌려준다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/keywords": {
+      "post": {
+        "summary": "연관 키워드",
+        "description": "질의와 관련된 문서 용어를 근거 위치와 함께 돌려준다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeywordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeywordResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/keywords/suggestions": {
+      "post": {
+        "summary": "키워드 제안",
+        "description": "답변 모델이 제안한 용어를 문서 근거와 대조해 돌려준다. 답변 모델이 필요하다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeywordRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/answer-status": {
+      "get": {
+        "summary": "답변 가능 여부",
+        "description": "이 프로젝트에서 답변 모델을 쓸 수 있는지 알려 준다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerStatusView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/answers": {
+      "post": {
+        "summary": "질문에 답하기",
+        "description": "프로젝트 문서를 근거로 답하고 인용한 출처를 함께 돌려준다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "projectKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "프로젝트 설정 화면에서 만든 API 키(fq_…)"
+      }
+    },
+    "schemas": {
+      "AnswerRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1
+          },
+          "sources": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "default": 5
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "description": "질문과 근거로 쓸 출처 수를 제한해 받는다. 프로젝트는 인증에서만 정한다."
+      },
+      "AnswerResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "answered",
+              "insufficient_evidence",
+              "sources_only",
+              "conversation"
+            ]
+          },
+          "answer": {
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerSourceView"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerSourceView"
+            },
+            "type": "array"
+          },
+          "removed_citations": {
+            "type": "integer"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AnswerUsage"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "rag",
+              "agentic"
+            ]
+          },
+          "searches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expanded_terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "answer",
+          "citations",
+          "sources",
+          "removed_citations",
+          "usage",
+          "mode",
+          "searches",
+          "expanded_terms"
+        ],
+        "description": "답변 상태·답변·인용 출처·넘긴 출처 전체·지운 인용 수·사용량을 반환한다."
+      },
+      "AnswerSourceView": {
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "document_status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "needs_review"
+            ]
+          },
+          "chunk_index": {
+            "type": "integer"
+          },
+          "neighbor_chunk_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "heading_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "page_nos": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "document_id",
+          "filename",
+          "document_status",
+          "chunk_index",
+          "neighbor_chunk_indexes",
+          "heading_path",
+          "page_nos"
+        ],
+        "description": "모델에 넘긴 출처 하나의 번호와 위치(문서·chunk·페이지·제목 경로·문서 항목 참조)를 반환한다.\n\nsource_refs가 없던 때 저장된 대화 인용은 빈 목록으로 읽는다."
+      },
+      "AnswerStatusView": {
+        "properties": {
+          "model_ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "answers_disabled",
+                  "no_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_ready",
+          "reason"
+        ],
+        "description": "답변 모델을 쓸 수 있는지 알려 준다. reason은 쓸 수 없을 때만 채운다. answers_disabled는 서버의 답변 기능이 꺼진 것, no_model은 고른 답변 모델이 없는 것이다."
+      },
+      "AnswerUsage": {
+        "properties": {
+          "prompt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "description": "모델 호출의 토큰 사용량. 모델을 부르지 않았으면 0, 응답에 사용량이 없으면 None(미확인)이다."
+      },
+      "DocumentPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentStatus"
+            },
+            "type": "array"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/StateCounts"
+          },
+          "max_upload_bytes": {
+            "type": "integer"
+          },
+          "max_pdf_pages": {
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit",
+          "counts",
+          "max_upload_bytes",
+          "max_pdf_pages"
+        ],
+        "description": "문서 목록 한 쪽과 같은 삭제 여부 문서 전체의 상태별 수,\n시스템 설정의 업로드 최대 크기·PDF 최대 쪽수다.\n\n화면은 max_upload_bytes로 업로드 전에 크기를 확인하고, 두 값으로 안내 문구를 만든다."
+      },
+      "DocumentStatus": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "uploading",
+              "queued",
+              "running",
+              "succeeded",
+              "needs_review",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search_data_removed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parse_pages_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parse_pages_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "filename",
+          "checksum",
+          "size_bytes",
+          "status",
+          "attempts",
+          "error_code",
+          "created_at",
+          "deleted_at",
+          "search_data_removed",
+          "parse_pages_done",
+          "parse_pages_total"
+        ],
+        "description": "객체 키나 DB 오류 없이 문서와 단일 파싱 작업의 상태만 반환한다."
+      },
+      "DocumentTermView": {
+        "properties": {
+          "term": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "const": "document",
+            "default": "document"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "distinctive",
+              "frequent"
+            ]
+          },
+          "score": {
+            "type": "number"
+          },
+          "chunk_count": {
+            "type": "integer"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "term",
+          "basis",
+          "score",
+          "chunk_count",
+          "evidence"
+        ],
+        "description": "문서에서 고른 용어다. score는 통계 점수이며 사실 관계의 강도가 아니다.\n\nbasis가 distinctive면 프로젝트 전체보다 근거 문단에 유난히 많은 용어(전경·배경 비교 점수),\nfrequent면 근거 문단 여러 곳에 자주 나온 용어(나온 문단 비율)다."
+      },
+      "DuplicateLocation": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "chunk_index": {
+            "type": "integer"
+          },
+          "page_nos": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "filename",
+          "chunk_index",
+          "page_nos"
+        ],
+        "description": "대표 결과와 본문이 같은 다른 chunk의 위치(문서·chunk 순번·페이지)를 반환한다."
+      },
+      "Error": {
+        "description": "권한·상태 같은 규칙으로 거부하면 detail에, 입력 오류와 서버 쪽 실패는 error에 고정 코드를 담는다.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ]
+      },
+      "EvidenceView": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "chunk_index": {
+            "type": "integer"
+          },
+          "page_nos": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "filename",
+          "chunk_index",
+          "page_nos"
+        ],
+        "description": "용어가 글자 그대로 나온 chunk 위치다."
+      },
+      "KeywordRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "default": 15
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "description": "연관 키워드 질의와 반환할 용어 수다. 정의 밖 필드(프로젝트 지정 등)는 거부한다."
+      },
+      "KeywordResponse": {
+        "properties": {
+          "source_chunks": {
+            "type": "integer"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentTermView"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_chunks",
+          "terms"
+        ],
+        "description": "문서 용어 목록과 용어를 뽑은 근거 chunk 수다."
+      },
+      "SearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hybrid",
+              "vector",
+              "keyword"
+            ],
+            "default": "hybrid"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "description": "검색 질의·방식·결과 수를 제한해 받는다. 프로젝트는 인증에서만 정한다."
+      },
+      "SearchResponse": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hybrid",
+              "vector",
+              "keyword"
+            ]
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "results"
+        ],
+        "description": "적용한 검색 방식과 점수 순 결과 목록을 반환한다."
+      },
+      "SearchResult": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "document_status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "needs_review"
+            ]
+          },
+          "chunk_index": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "table"
+            ]
+          },
+          "heading_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "type": "string"
+          },
+          "page_nos": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "review_issue_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "score": {
+            "type": "number"
+          },
+          "duplicates": {
+            "items": {
+              "$ref": "#/components/schemas/DuplicateLocation"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "filename",
+          "document_status",
+          "chunk_index",
+          "kind",
+          "heading_path",
+          "body",
+          "page_nos",
+          "source_refs",
+          "review_issue_ids",
+          "score",
+          "duplicates"
+        ],
+        "description": "검색된 chunk 하나의 출처(문서·페이지·원래 항목 참조)·본문·검토 사유·점수를 반환한다."
+      },
+      "StateCounts": {
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "integer"
+          },
+          "processing": {
+            "type": "integer"
+          },
+          "problem": {
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "done",
+          "processing",
+          "problem"
+        ],
+        "description": "상태 묶음별 문서 수다. 완료에는 검토 필요(needs_review)도 들어간다."
+      },
+      "SuggestionResponse": {
+        "properties": {
+          "source_chunks": {
+            "type": "integer"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestionView"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SuggestionUsage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_chunks",
+          "suggestions",
+          "usage"
+        ],
+        "description": "LLM 제안 목록과 근거 chunk 수·사용량이다."
+      },
+      "SuggestionUsage": {
+        "properties": {
+          "prompt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "description": "LLM 제안 호출의 토큰 사용량이다. 관측하지 못하면 None이다."
+      },
+      "SuggestionView": {
+        "properties": {
+          "term": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "const": "llm",
+            "default": "llm"
+          },
+          "counterpart": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "in_documents": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "term",
+          "counterpart",
+          "reason",
+          "in_documents",
+          "evidence"
+        ],
+        "description": "LLM이 제안한 용어다. in_documents가 False면 근거 chunk에 없는 새 용어다."
+      },
+      "UploadAccepted": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "uploading",
+              "queued",
+              "running",
+              "succeeded",
+              "needs_review",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search_data_removed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parse_pages_done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parse_pages_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "same_file_document_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "filename",
+          "checksum",
+          "size_bytes",
+          "status",
+          "attempts",
+          "error_code",
+          "created_at",
+          "deleted_at",
+          "search_data_removed",
+          "parse_pages_done",
+          "parse_pages_total",
+          "same_file_document_ids"
+        ],
+        "description": "업로드 결과 상태에 같은 프로젝트의 같은 내용(SHA256) 문서 목록을 더한다.\n\n같은 파일이 있어도 업로드는 받는다. 화면이나 호출자가 사용자에게 알리는 데 쓴다."
+      }
+    }
+  }
+}

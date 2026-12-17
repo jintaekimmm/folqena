@@ -1,0 +1,38 @@
+# 문서 검사 환경에 가짜 모델 Gateway·검색 엔진을 더해 채팅·답변·키워드·모델 관리를 실제 HTTP로 검사한다.
+services:
+  # 시험 인증서의 이름에 맞춰 검색 엔진 이름으로 실행한다. 진짜 OpenSearch가 아니다.
+  opensearch-test:
+    image: folqena-documents-checks:0.1.0
+    build: {context: ., dockerfile: docker/Dockerfile, target: checks}
+    command: [/app/.venv/bin/python, -m, tests.fixtures.model_server]
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+    volumes:
+      - ./.runtime/integration/opensearch/node:/run/search-node:ro
+    read_only: true
+    networks:
+      test:
+        aliases: [gateway-test]
+    healthcheck:
+      test: [CMD, /app/.venv/bin/python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:4000/test/state", timeout=3)']
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  api-test:
+    environment:
+      SEARCH_ENABLED: 'true'
+      OPENSEARCH_HOST: opensearch-test
+      ANSWERS_ENABLED: 'true'
+      GATEWAY_HOST: gateway-test
+      # 가짜 Gateway에만 쓰는 값이다.
+      GATEWAY_API_KEY: sk-test-calling-key-0123456789abcdef
+      GATEWAY_MASTER_KEY: sk-test-master-key-0123456789abcdef
+      GATEWAY_MODEL: local-chat
+      GATEWAY_ALLOW_EXTERNAL_UPSTREAM: 'true'
+    volumes:
+      - ./.runtime/integration/opensearch/client:/run/search-client:ro
+  checks:
+    environment:
+      TEST_CHAT: '1'
+      TEST_MODEL_SERVER: http://gateway-test:4000
+    command: [/app/.venv/bin/pytest, tests/integration/test_chat_http.py]

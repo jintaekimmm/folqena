@@ -18,11 +18,11 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from api.search_generation import enqueue_jobs, readiness, retire_old_jobs
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models import Document, SearchIndexJob
 from domain.search.chunk_index import CHUNK_INDEX_GENERATION
+from provision.search_generation import enqueue_jobs, readiness, retire_old_jobs
 from tests.fixtures.accounts import insert_project
 
 pytestmark = [

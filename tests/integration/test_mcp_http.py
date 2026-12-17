@@ -1,8 +1,10 @@
 """
 실행 중인 MCP 서버(`/mcp`)를 실제 HTTP로 호출해 외부 AI 도구가 기대하는 동작을 검사한다.
 
-검사 대상은 TEST_MCP_URL의 서버다. 서버 코드를 불러오지 않으므로 구현 언어가 바뀌어도 같은 검사를
-쓴다. 프로젝트·API 키·문서는 api-test의 HTTP API와 실제 worker로 준비한다. 임베딩 모델이 없는
+배포와 같은 HTTPS 프록시로 요청하며 서버 코드를 불러오지 않는다.
+HTTP 검색·사용량 API도 함께 검사한다.
+
+프로젝트·API 키·문서는 HTTP API와 실제 worker로 준비한다. 임베딩 모델이 없는
 환경이라 검색용 chunk는 테스트 OpenSearch에 직접 넣고 키워드 검색으로 확인한다.
 
 문서 테스트 전용 DB가 아니거나 OpenSearch 호스트가 opensearch-test가 아니면 실행을 거부한다.
@@ -26,14 +28,14 @@ from docx import Document as WordDocument
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.search_index import SearchIndexSettings, create_client
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models.account import ProjectApiKey
 from domain.models.document import Document
 from domain.models.usage import UsageRun
 from domain.search.chunk_index import CHUNK_INDEX_ALIAS, chunk_document_id
-from tests.fixtures.accounts import admin_client, check_target, create_project
+from provision.search_index import SearchIndexSettings, create_client
+from tests.fixtures.accounts import admin_client, api_client, check_target, create_project
 from tests.fixtures.documents import make_docx
 from tests.fixtures.office import make_pptx
 
@@ -42,7 +44,6 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("TEST_MCP") != "1", reason="isolated MCP stack required"),
 ]
 
-MCP_URL = os.environ.get("TEST_MCP_URL", "http://api-test:8000")
 FINISHED_STATUSES = ("succeeded", "needs_review", "failed", "cancelled")
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -119,7 +120,7 @@ async def post_mcp(
     if key is not None:
         sent["Authorization"] = f"Bearer {key}"
 
-    async with httpx.AsyncClient(base_url=MCP_URL, timeout=30, trust_env=False) as client:
+    async with api_client() as client:
         return await client.post("/mcp", content=content, headers=sent | (headers or {}))
 
 
@@ -381,7 +382,7 @@ async def test_transport_rules() -> None:
     """
 
     async with mcp_project() as project:
-        async with httpx.AsyncClient(base_url=MCP_URL, timeout=30, trust_env=False) as client:
+        async with api_client() as client:
             stream = await client.get("/mcp", headers={"Authorization": f"Bearer {project.key}"})
         assert stream.status_code == 405
         assert stream.headers["allow"] == "POST"
@@ -765,3 +766,94 @@ async def test_search_usage_and_unavailable_model_are_recorded() -> None:
             recorded = {run.id: (run.kind, run.status) for run in runs}
 
     assert recorded == {run_id: ("search", status) for run_id, status in outcomes.items()}
+
+
+@pytest.mark.asyncio
+async def test_search_api_returns_locations_and_records_usage() -> None:
+    """
+    HTTP 검색 API가 API 키로 출처·중복 위치를 돌려주고 입력·키를 확인하는지, 실행이 사용량 API에
+    성공·실패로 보이는지 확인한다. 이 환경에는 임베딩 모델이 없어 hybrid 검색은 실패한다.
+
+    :return: 없음.
+    """
+
+    body = "출장비 신청 기한은 출장비 사용 뒤 5일이다."
+
+    async with mcp_project() as project:
+        first = await upload(project, "여비 규정.docx", make_docx(1))
+        copy = await upload(project, "여비 규정 사본.docx", make_docx(2))
+        index_chunk(project.project_id, first, await current_result_key(first), 0, body)
+        index_chunk(project.project_id, copy, await current_result_key(copy), 4, body)
+        other = await new_project(project.admin)
+
+        async def search(
+            payload: dict[str, Any], key: str = project.key, path: str = project.path
+        ) -> httpx.Response:
+            """
+            검사 대상 서버의 검색 API를 API 키로 부른다.
+
+            :param payload: 검색 요청 본문.
+            :param key: API 키 원문.
+            :param path: 프로젝트 API의 기준 경로.
+            :return: HTTP 응답.
+            """
+
+            async with api_client() as client:
+                return await client.post(
+                    f"{path}/search", json=payload, headers={"Authorization": f"Bearer {key}"}
+                )
+
+        response = await search({"query": " 출장비 ", "mode": "keyword"})
+        assert response.status_code == 200
+        found = response.json()
+        assert found["mode"] == "keyword"
+        assert len(found["results"]) == 1
+        result = found["results"][0]
+        assert result.pop("score") > 0
+
+        # 점수가 같은 두 문단 중 어느 쪽이 대표인지는 정해져 있지 않다.
+        locations = [
+            {
+                "document_id": first,
+                "filename": "여비 규정.docx",
+                "chunk_index": 0,
+                "page_nos": [1],
+            },
+            {
+                "document_id": copy,
+                "filename": "여비 규정 사본.docx",
+                "chunk_index": 4,
+                "page_nos": [5],
+            },
+        ]
+        representative = {name: result.pop(name) for name in locations[0]}
+        duplicates = result.pop("duplicates")
+        assert len(duplicates) == 1
+        assert representative in locations and duplicates[0] in locations
+        assert representative != duplicates[0]
+        assert result == {
+            "document_status": "succeeded",
+            "kind": "text",
+            "heading_path": ["여비 규정", "제3조"],
+            "body": body,
+            "source_refs": [f"#/texts/{representative['chunk_index']}"],
+            "review_issue_ids": [],
+        }
+
+        await assert_refused(await search({"query": "출장비"}), 502, "SEARCH_FAILED")
+        for invalid in ({"query": "  "}, {"query": "가" * 501}, {"query": "가", "size": 21}):
+            assert (await search(invalid)).status_code == 422
+        keyword = {"query": "출장비", "mode": "keyword"}
+        await assert_refused(await search(keyword, key="fq_wrong"), 401, "API_KEY_INVALID")
+        await assert_refused(await search(keyword, path=other.path), 404, "PROJECT_NOT_FOUND")
+
+        async with api_client() as admin:
+            admin.cookies.update(project.admin.cookies)
+            usage = (await admin.get(f"{project.path}/usage")).json()
+
+    totals = usage["totals"]
+    assert (totals["runs"], totals["failed"], totals["model_calls"]) == (2, 1, 0)
+    assert totals["tokens"] is None
+    assert [(kind["kind"], kind["runs"]) for kind in usage["runs"]] == [("search", 2)]
+    assert {run["error_code"] for run in usage["recent"]} == {None, "SEARCH_FAILED"}
+    assert [user["login"] for user in usage["users"]] == ["test-admin"]

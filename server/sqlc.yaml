@@ -1,0 +1,26 @@
+# db/migrations(DB 구조)와 db/queries의 SQL로 internal/database/sqlcgen을 생성한다.
+# 생성은 docker/generate-queries로 한다. 생성된 파일은 직접 고치지 않는다.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: db/migrations
+    queries: db/queries
+    gen:
+      go:
+        package: sqlcgen
+        out: internal/database/sqlcgen
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: uuid
+            nullable: true
+            go_type: {import: github.com/google/uuid, type: UUID, pointer: true}
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: pg_catalog.timestamptz
+            go_type: time.Time
+          - db_type: pg_catalog.timestamptz
+            nullable: true
+            go_type: {import: time, type: Time, pointer: true}

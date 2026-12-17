@@ -1,38 +1,23 @@
 """
-실제 PostgreSQL에서 사용량 실행 기록 저장(성공·HTTP 오류)과
-기간 집계(미확인 토큰·비용 구분, 프로젝트 격리)를 검사한다.
+사용량 기록의 HTTP 기간 집계(미확인 토큰·비용 구분, 프로젝트 격리)와
+worker의 보관 기간 정리를 검사한다.
 
-OpenSearch·Gateway·Garage에 접속하지 않는다. 별도 문서 테스트 DB만 허용한다.
-테스트용 프로젝트 ID를 새로 만들어 집계가 다른 테스트 행과 섞이지 않게 하고, 끝나면 그 행만 지운다.
+기록은 DB에 직접 만든다. 별도 문서 테스트 DB만 허용한다.
 """
 
-import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from api.services.gateway import ChatResult
-from api.services.usage import (
-    CANCELLED_ERROR_CODE,
-    daily_kind_summary,
-    daily_summary,
-    model_summary,
-    period_start,
-    period_totals,
-    recent_runs,
-    run_summary,
-    track_run,
-    user_summary,
-)
 from domain.common.config import load_settings
 from domain.common.database import create_database_engine
 from domain.models import UsageModelCall, UsageRun
-from tests.fixtures.accounts import insert_project
+from tests.fixtures.accounts import admin_client, create_project, insert_project
 from worker.usage_retention import delete_expired_runs
 
 pytestmark = [
@@ -43,122 +28,119 @@ pytestmark = [
 ]
 
 
-def chat_result(prompt: int | None, completion: int | None, cost: Decimal | None) -> ChatResult:
+async def add_run(
+    engine: AsyncEngine,
+    project: UUID,
+    run_id: UUID,
+    kind: str,
+    started_at: datetime,
+    calls: list[tuple[int | None, int | None]],
+    error_code: str | None = None,
+) -> None:
     """
-    사용량만 다른 합성 Gateway 응답을 만든다.
+    실행 한 건과 모델 호출들을 DB에 만든다. 토큰을 모르는 호출은 비용도 모르는 것으로 둔다.
 
-    :param prompt: 입력 토큰(None이면 미확인).
-    :param completion: 출력 토큰(None이면 미확인).
-    :param cost: 추정 비용(None이면 미확인).
-    :return: 합성 응답.
+    :param engine: 테스트 DB 엔진.
+    :param project: 프로젝트 ID.
+    :param run_id: 만들 실행 ID.
+    :param kind: 실행 종류.
+    :param started_at: 시작 시각.
+    :param calls: 호출마다 (입력 토큰, 출력 토큰). 모르면 None.
+    :param error_code: 실패한 실행의 오류 코드. 성공이면 None.
+    :return: 없음.
     """
 
-    return ChatResult(
-        content="",
-        model="local-chat",
-        gateway_call_id=f"call-{uuid4()}",
-        prompt_tokens=prompt,
-        completion_tokens=completion,
-        cost_usd=cost,
-        latency_ms=1000,
-    )
+    async with AsyncSession(engine) as session:
+        session.add(
+            UsageRun(
+                id=run_id,
+                project_id=project,
+                user_id=None,
+                kind=kind,
+                status="failed" if error_code else "succeeded",
+                error_code=error_code,
+                elapsed_ms=5,
+                started_at=started_at,
+            )
+        )
+        await session.flush()
+        for attempt, (prompt, completion) in enumerate(calls, start=1):
+            session.add(
+                UsageModelCall(
+                    id=uuid4(),
+                    run_id=run_id,
+                    attempt=attempt,
+                    model="synthetic-model",
+                    gateway_call_id=None,
+                    status="succeeded",
+                    error_code=None,
+                    prompt_tokens=prompt,
+                    completion_tokens=completion,
+                    cost_usd=None if prompt is None else Decimal(0),
+                    latency_ms=1000,
+                    created_at=started_at,
+                )
+            )
+
+        await session.commit()
 
 
 @pytest.mark.asyncio
-async def test_runs_are_recorded_and_summarized_without_zeroing_unknowns() -> None:
+async def test_usage_is_summarized_without_zeroing_unknowns() -> None:
     """
-    성공 실행·HTTP 오류 실행이 모두 저장되고(오류 코드 포함), 모델별 합계가 관측한 토큰만 더하며
-    미확인 수를 따로 세고, 다른 프로젝트 기록이 섞이지 않는지 확인한다.
+    합계가 관측한 토큰만 더하고 미확인 수를 따로 세며,
+    다른 프로젝트와 기간 밖 기록이 섞이지 않는지 확인한다.
 
     :return: 없음.
-    :raises RuntimeError: 고정된 문서 테스트 대상이 아닌 경우.
     """
 
-    settings = load_settings()
-    if settings.db_name != "folqena_documents_test" or settings.db_host != "postgres-test":
-        raise RuntimeError("USAGE_TEST_TARGET_REFUSED")
-
-    engine = create_database_engine(settings)
-    project = await insert_project(engine)
-    other = await insert_project(engine)
-    run_ids: list[UUID] = [uuid4(), uuid4(), uuid4(), uuid4()]
+    engine = create_database_engine(load_settings())
+    answer, suggestion, search = uuid4(), uuid4(), uuid4()
+    now = datetime.now(UTC)
 
     try:
-        async with track_run(engine, project, run_ids[0], "answer", None) as run:
-            run.add_call(chat_result(100, 20, Decimal(0)))
+        async with admin_client() as admin:
+            project = UUID(await create_project(admin, "usage"))
+            other = UUID(await create_project(admin, "usage"))
+            await add_run(engine, project, answer, "answer", now, [(100, 20)])
+            await add_run(
+                engine,
+                project,
+                suggestion,
+                "keyword_suggestions",
+                now,
+                [(None, None), (None, None)],
+                "KEYWORD_MODEL_UNAVAILABLE",
+            )
+            await add_run(engine, project, search, "search", now, [])
+            yesterday = now - timedelta(days=1)
+            await add_run(engine, project, uuid4(), "search", yesterday, [])
+            await add_run(engine, other, uuid4(), "answer", now, [(999, 999)])
 
-        with pytest.raises(HTTPException):
-            async with track_run(engine, project, run_ids[1], "keyword_suggestions", None) as run:
-                run.add_call(chat_result(None, None, None))
-                run.add_failed_call("local-chat", "KEYWORD_MODEL_UNAVAILABLE", 5)
-                raise HTTPException(503, detail={"code": "KEYWORD_MODEL_UNAVAILABLE"})
-
-        async with track_run(engine, project, run_ids[2], "search", None):
-            pass
-
-        async with track_run(engine, other, run_ids[3], "answer", None) as run:
-            run.add_call(chat_result(999, 999, Decimal(1)))
-
-        async with engine.connect() as connection:
-            failed = (
-                await connection.execute(
-                    select(UsageRun.status, UsageRun.error_code).where(UsageRun.id == run_ids[1])
-                )
-            ).one()
-            attempts = (
-                await connection.execute(
-                    select(UsageModelCall.attempt, UsageModelCall.status)
-                    .where(UsageModelCall.run_id == run_ids[1])
-                    .order_by(UsageModelCall.attempt)
-                )
-            ).all()
-
-        assert tuple(failed) == ("failed", "KEYWORD_MODEL_UNAVAILABLE")
-        assert [tuple(row) for row in attempts] == [(1, "succeeded"), (2, "failed")]
-
-        since = period_start(1)
-        kinds = {row["kind"]: row for row in await run_summary(engine, project, since)}
-        assert set(kinds) == {"answer", "keyword_suggestions", "search"}
-        assert kinds["keyword_suggestions"]["failed"] == 1
-
-        (model,) = await model_summary(engine, project, since)
-        assert model["calls"] == 3 and model["failed"] == 1
-        assert model["prompt_tokens"] == 100 and model["completion_tokens"] == 20
-        assert model["unknown_token_calls"] == 2
-        assert model["cost_usd"] == Decimal(0) and model["unknown_cost_calls"] == 2
-
-        (day,) = await daily_summary(engine, project, since)
-        assert (day["runs"], day["failed"], day["model_calls"], day["tokens"]) == (3, 1, 3, 120)
-
-        kinds_by_day = await daily_kind_summary(engine, project, since)
-        assert [(row["kind"], row["runs"], row["failed"]) for row in kinds_by_day] == [
-            ("answer", 1, 0),
-            ("keyword_suggestions", 1, 1),
-            ("search", 1, 0),
-        ]
-
-        (no_user,) = await user_summary(engine, project, since)
-        assert no_user["user_id"] is None and no_user["display_name"] is None
-        assert (no_user["runs"], no_user["failed"], no_user["model_calls"]) == (3, 1, 3)
-        assert no_user["tokens"] == 120
-
-        totals = await period_totals(engine, project, since, datetime.now(UTC))
-        assert (totals["runs"], totals["failed"], totals["model_calls"]) == (3, 1, 3)
-        assert (totals["tokens"], totals["unknown_token_calls"]) == (120, 2)
-        before = await period_totals(engine, project, since - timedelta(days=1), since)
-        assert (before["runs"], before["model_calls"], before["tokens"]) == (0, 0, None)
-
-        recent = {row["id"]: row for row in await recent_runs(engine, project)}
-        assert set(recent) == set(run_ids[:3])
-        assert recent[run_ids[0]]["user_display_name"] is None
-        assert recent[run_ids[0]]["tokens"] == 120
-        assert recent[run_ids[1]]["tokens"] is None
-        assert recent[run_ids[2]]["model_calls"] == 0
+            response = await admin.get(f"/api/projects/{project}/usage", params={"days": 1})
     finally:
-        async with engine.begin() as connection:
-            await connection.execute(delete(UsageRun).where(UsageRun.id.in_(run_ids)))
-
         await engine.dispose()
+
+    assert response.status_code == 200
+    usage = response.json()
+    totals = usage["totals"]
+    assert (totals["runs"], totals["failed"], totals["model_calls"]) == (3, 1, 3)
+    assert (totals["tokens"], totals["unknown_token_calls"]) == (120, 2)
+    previous = usage["previous"]
+    assert (previous["runs"], previous["model_calls"], previous["tokens"]) == (1, 0, None)
+
+    kinds = {row["kind"]: (row["runs"], row["failed"]) for row in usage["runs"]}
+    assert kinds == {"answer": (1, 0), "keyword_suggestions": (1, 1), "search": (1, 0)}
+    (model,) = usage["models"]
+    assert (model["calls"], model["prompt_tokens"], model["completion_tokens"]) == (3, 100, 20)
+    assert (model["unknown_token_calls"], model["unknown_cost_calls"]) == (2, 2)
+    assert Decimal(model["estimated_cost_usd"]) == 0
+
+    recent = {row["id"]: row for row in usage["recent"]}
+    assert recent[str(answer)]["tokens"] == 120
+    assert recent[str(suggestion)]["tokens"] is None
+    assert recent[str(suggestion)]["error_code"] == "KEYWORD_MODEL_UNAVAILABLE"
+    assert recent[str(search)]["model_calls"] == 0
 
 
 @pytest.mark.asyncio
@@ -175,18 +157,9 @@ async def test_retention_deletes_only_runs_older_than_the_period_with_their_call
     old_run, recent_run = uuid4(), uuid4()
 
     try:
-        async with track_run(engine, project, old_run, "answer", None) as run:
-            run.add_call(chat_result(10, 2, Decimal(0)))
-
-        async with track_run(engine, project, recent_run, "answer", None) as run:
-            run.add_call(chat_result(10, 2, Decimal(0)))
-
-        async with engine.begin() as connection:
-            await connection.execute(
-                update(UsageRun)
-                .where(UsageRun.id == old_run)
-                .values(started_at=datetime.now(UTC) - timedelta(days=31))
-            )
+        now = datetime.now(UTC)
+        await add_run(engine, project, old_run, "answer", now - timedelta(days=31), [(10, 2)])
+        await add_run(engine, project, recent_run, "answer", now, [(10, 2)])
 
         removed = await delete_expired_runs(engine, retention_days=30)
 
@@ -211,55 +184,4 @@ async def test_retention_deletes_only_runs_older_than_the_period_with_their_call
         async with engine.begin() as connection:
             await connection.execute(delete(UsageRun).where(UsageRun.project_id == project))
 
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_cancelled_run_is_recorded_as_cancelled() -> None:
-    """
-    처리 중에 취소된 실행(답변 멈춤)도 지금까지의 모델 호출과 함께 취소 코드로 저장되는지 확인한다.
-
-    :return: 없음.
-    """
-
-    settings = load_settings()
-    engine = create_database_engine(settings)
-    project = await insert_project(engine)
-    run_id = uuid4()
-    started = asyncio.Event()
-
-    async def answer_until_cancelled() -> None:
-        """
-        모델 호출 하나를 더한 뒤 취소될 때까지 기다리는 답변 흉내.
-
-        :return: 없음.
-        :raises asyncio.CancelledError: 취소될 때.
-        """
-
-        async with track_run(engine, project, run_id, "chat", None) as run:
-            run.add_call(chat_result(10, 2, Decimal(0)))
-            started.set()
-            await asyncio.Event().wait()
-
-    try:
-        work = asyncio.create_task(answer_until_cancelled())
-        await started.wait()
-        work.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await work
-
-        async with engine.connect() as connection:
-            saved = (await connection.execute(select(UsageRun).where(UsageRun.id == run_id))).one()
-            calls = (
-                await connection.execute(
-                    select(UsageModelCall).where(UsageModelCall.run_id == run_id)
-                )
-            ).all()
-
-        assert saved.status == "failed"
-        assert saved.error_code == CANCELLED_ERROR_CODE
-        assert len(calls) == 1
-    finally:
-        async with engine.begin() as connection:
-            await connection.execute(delete(UsageRun).where(UsageRun.project_id == project))
         await engine.dispose()

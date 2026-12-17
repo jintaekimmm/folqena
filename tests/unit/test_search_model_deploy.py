@@ -7,9 +7,9 @@ OpenSearch에 접속하지 않고 httpx MockTransport로 응답을 정한다.
 import httpx
 import pytest
 
-from api import search_model
-from api.search_index import SearchIndexError
-from api.search_model import deploy_model
+from provision import search_model
+from provision.search_index import SearchIndexError
+from provision.search_model import deploy_model
 
 
 class DeployScenario:

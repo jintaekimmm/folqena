@@ -45,12 +45,56 @@ Optional answer models are not bundled or downloaded by Folqena. If you pull one
 
 Build-only tools (Vite, TypeScript, Tailwind CSS, and their dependencies; MIT, MPL-2.0, Apache-2.0, ISC, BSD, 0BSD, BlueOak-1.0.0) run in the image build and are not shipped. The full list is in `frontend/package-lock.json`.
 
+## Go modules (bundled into the Go server binary)
+
+The license and notice files of these modules and of the Go standard library (BSD-3-Clause) are copied into the Go server image under `/app/licenses/go`. The image is based on `gcr.io/distroless/static-debian12` (Debian packages `base-files`, `ca-certificates`, `netbase`, `tzdata`).
+
+`go-pdfium` embeds a WebAssembly build of PDFium (BSD-3-Clause AND Apache-2.0) and its bundled libraries. Their license texts are copied into the Go server image under `/app/licenses/pdfium`.
+
+| Module | Version | License |
+| --- | --- | --- |
+| github.com/aws/aws-sdk-go-v2 | v1.51.0 | Apache-2.0 |
+| github.com/aws/smithy-go | v1.31.1 | Apache-2.0 |
+| github.com/gabriel-vasile/mimetype | v1.4.16 | MIT |
+| github.com/gin-contrib/sse | v1.2.1 | MIT |
+| github.com/gin-gonic/gin | v1.12.0 | MIT |
+| github.com/go-playground/locales | v0.14.2 | MIT |
+| github.com/go-playground/universal-translator | v0.18.2 | MIT |
+| github.com/go-playground/validator/v10 | v10.30.6 | MIT |
+| github.com/goccy/go-yaml | v1.19.2 | MIT |
+| github.com/google/uuid | v1.6.0 | BSD-3-Clause |
+| github.com/jackc/pgpassfile | v1.0.0 | MIT |
+| github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
+| github.com/jackc/pgx/v5 | v5.13.0 | MIT |
+| github.com/jackc/puddle/v2 | v2.2.4 | MIT |
+| github.com/jolestar/go-commons-pool/v2 | v2.1.2 | Apache-2.0 |
+| github.com/klippa-app/go-pdfium | v1.21.5 | MIT |
+| github.com/leodido/go-urn | v1.5.0 | MIT |
+| github.com/mattn/go-isatty | v0.0.24 | MIT |
+| github.com/mfridman/interpolate | v0.2.0 | MIT |
+| github.com/pelletier/go-toml/v2 | v2.4.3 | MIT |
+| github.com/pressly/goose/v3 | v3.30.2 | MIT |
+| github.com/quic-go/qpack | v0.6.0 | MIT |
+| github.com/quic-go/quic-go | v0.66.0 | MIT |
+| github.com/tetratelabs/wazero | v1.12.0 | Apache-2.0 |
+| github.com/ugorji/go/codec | v1.3.2 | MIT |
+| go.mongodb.org/mongo-driver/v2 | v2.11.0 | Apache-2.0 |
+| go.uber.org/multierr | v1.11.0 | MIT |
+| golang.org/x/crypto | v0.62.0 | BSD-3-Clause |
+| golang.org/x/image | v0.49.0 | BSD-3-Clause |
+| golang.org/x/net | v0.65.0 | BSD-3-Clause |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause |
+| golang.org/x/term | v0.49.0 | BSD-3-Clause |
+| golang.org/x/text | v0.45.0 | BSD-3-Clause |
+| google.golang.org/protobuf | v1.36.12 | BSD-3-Clause |
+
 ## System packages in the images
 
 | Package | Version | License | Image |
 | --- | --- | --- | --- |
 | Python (`python:3.13.18-slim-bookworm` base) | 3.13.18 | PSF-2.0; Debian packages under their own licenses (see `/usr/share/doc/*/copyright`) | all |
-| fonts-nanum (Naver Nanum fonts) | 20200506-1 | SIL Open Font License 1.1 | API, OCR worker, checks |
+| fonts-nanum (Naver Nanum fonts) | 20200506-1 | SIL Open Font License 1.1 | Go server, OCR worker, checks |
 | tesseract-ocr and its shared libraries (Leptonica and others) | 5.3.0-2 | Apache-2.0 (Tesseract), BSD-2-Clause-like (Leptonica), others per Debian copyright | structure worker |
 | libgomp1, libgl1, libglib2.0-0 | Debian bookworm | GPL-3.0 with GCC Runtime Library Exception, MIT, LGPL-2.1 | OCR worker |
 
@@ -61,7 +105,6 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | Package | Version | License | Used in |
 | --- | --- | --- | --- |
 | accelerate | 1.16.0 | Apache-2.0 | default images |
-| alembic | 1.20.1 | MIT | default images |
 | annotated-doc | 0.0.6 | MIT | default images |
 | annotated-types | 0.8.0 | MIT | default images |
 | anyio | 4.16.0 | MIT | default images |
@@ -83,7 +126,6 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | docling-slim | 2.150.1 | MIT | default images |
 | et-xmlfile | 2.0.0 | MIT | default images |
 | faker | 40.54.0 | MIT | default images |
-| fastapi | 0.163.1 | MIT | default images |
 | filelock | 4.2.12 | MIT | default images |
 | filetype | 1.2.0 | MIT | default images |
 | flatbuffers | 25.12.19 | Apache-2.0 | default images |
@@ -104,7 +146,6 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | latex2mathml | 3.81.1 | MIT | default images |
 | lxml | 6.1.3 | BSD-3-Clause | default images |
 | mail-parser | 4.11.0 | Apache-2.0 | default images |
-| mako | 1.4.3 | MIT | default images |
 | markdown-it-py | 4.3.0 | MIT | default images |
 | marko | 2.2.5 | MIT | default images |
 | markupsafe | 3.0.4 | BSD-3-Clause | default images |
@@ -127,7 +168,6 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | onnxruntime-gpu | 1.32.0 | MIT | CUDA OCR image only |
 | opencv-python-headless | 5.1.0.95 | Apache-2.0 | default images |
 | openpyxl | 3.1.5 | MIT | default images |
-| opentelemetry-api | 1.45.2 | Apache-2.0 | default images |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | default images |
 | pandas | 3.1.1 | BSD-3-Clause | default images |
 | pillow | 13.0.0 | MIT-CMU | default images |
@@ -164,7 +204,6 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | six | 1.17.0 | MIT | default images |
 | soupsieve | 4.1.1 | MIT | default images |
 | sqlalchemy | 2.1.9 | MIT | default images |
-| starlette | 1.10.0 | BSD-3-Clause | default images |
 | sympy | 1.14.0 | BSD-3-Clause | default images |
 | tabulate | 0.10.0 | MIT | default images |
 | tokenizers | 0.23.3 | Apache-2.0 | default images |
@@ -182,6 +221,5 @@ Resolved from `uv.lock` for the runtime extras (`structure`, `ocr`, `ocr-cuda`);
 | typing-inspection | 0.4.5 | MIT | default images |
 | tzdata | 2026.6 | Apache-2.0 | default images |
 | urllib3 | 2.8.0 | MIT | default images |
-| uvicorn | 0.54.0 | BSD-3-Clause | default images |
 | websockets | 17.4 | BSD-3-Clause | default images |
 | xlsxwriter | 3.3.1 | BSD-2-Clause | default images |

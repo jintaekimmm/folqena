@@ -27,6 +27,7 @@ from domain.models import Document
 from tests.fixtures.accounts import insert_project
 from tests.fixtures.documents import make_docx
 from tests.fixtures.pdf import make_pdf
+from tests.fixtures.recognition import recognition_fixture
 from worker.documents import (
     claim_document,
     extend_lease,
@@ -36,6 +37,13 @@ from worker.documents import (
     save_page_progress,
 )
 from worker.parser_process import ParserStandby
+from worker.result_view import (
+    RESULT_VIEW_INVALID,
+    RESULT_VIEW_VERSION,
+    add_stored_view,
+    results_without_view,
+    save_view_version,
+)
 
 # 기본 문서 분석 설정(lease 300초 + 여유 60초)에 자동 재시도를 켠 설정과 끈 설정(기본).
 RETRY_POLICY = DEFAULT_SYSTEM_SETTINGS.documents.model_copy(update={"auto_retry": True})
@@ -542,5 +550,92 @@ async def test_parser_reports_pdf_page_count_to_worker() -> None:
             await connection.execute(
                 delete(Document).where(Document.id == document_id, Document.project_id == project)
             )
+
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stored_results_receive_view_fields_once() -> None:
+    """
+    예전 결과에 화면용 항목을 채우고, 잘못됐거나 없는 결과는 다시 시도하지 않는지 확인한다.
+
+    정상 결과·깨진 결과·객체 없는 결과를 만든다. 그사이 다시 분석돼 결과 위치가 바뀐 문서에는
+    버전을 기록하지 않아야 한다.
+
+    :return: 없음.
+    :raises RuntimeError: 고정된 문서 테스트 대상이 아닌 경우.
+    """
+
+    settings = load_settings()
+    if settings.db_name != "folqena_documents_test" or settings.db_host != "postgres-test":
+        raise RuntimeError("DOCUMENT_QUEUE_TEST_TARGET_REFUSED")
+
+    engine = create_database_engine(settings)
+    storage = ObjectStorage(settings)
+    project = await insert_project(engine)
+    valid, broken, missing = (uuid4() for _ in range(3))
+    keys = {
+        document_id: f"projects/{project}/documents/{document_id}/results/old.json"
+        for document_id in (valid, broken, missing)
+    }
+    document, recognition = recognition_fixture()
+    payload = {
+        "schema_version": 3,
+        "quality": {"status": "needs_review"},
+        "document": document.export_to_dict(),
+        "recognition": recognition.model_dump(mode="json"),
+    }
+    now = datetime.now(UTC)
+
+    try:
+        async with engine.begin() as connection:
+            for document_id, result_key in keys.items():
+                await connection.execute(
+                    insert(Document).values(
+                        id=document_id,
+                        job_id=uuid4(),
+                        project_id=project,
+                        idempotency_key=uuid4(),
+                        filename="old.pdf",
+                        checksum="0" * 64,
+                        size_bytes=1,
+                        object_key=f"projects/{project}/documents/{document_id}/original.pdf",
+                        result_key=result_key,
+                        status="needs_review",
+                        attempts=1,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+
+        await storage.request("PUT", keys[valid], json.dumps(payload).encode())
+        await storage.request("PUT", keys[broken], b'{"schema_version": 3}')
+        assert set(keys.items()) <= set(await results_without_view(engine))
+        assert not await save_view_version(engine, valid, "projects/other.json", 1)
+
+        for document_id, result_key in keys.items():
+            await add_stored_view(engine, storage, document_id, result_key)
+
+        async with engine.connect() as connection:
+            rows = await connection.execute(
+                select(Document.id, Document.result_view_version).where(Document.id.in_(keys))
+            )
+            assert {document_id: version for document_id, version in rows} == {
+                valid: RESULT_VIEW_VERSION,
+                broken: RESULT_VIEW_INVALID,
+                missing: RESULT_VIEW_INVALID,
+            }
+
+        assert not set(keys.items()) & set(await results_without_view(engine))
+        stored = json.loads(await storage.request("GET", keys[valid]))
+        assert stored["reading_source"] == "derived"
+        assert "unlocated_review" in stored
+        assert {name: stored[name] for name in payload} == payload
+    finally:
+        for result_key in (keys[valid], keys[broken]):
+            await storage.request("DELETE", result_key)
+
+        async with engine.begin() as connection:
+            await connection.execute(delete(Document).where(Document.project_id == project))
 
         await engine.dispose()

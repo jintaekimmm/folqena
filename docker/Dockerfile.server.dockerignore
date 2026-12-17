@@ -1,0 +1,16 @@
+# Go 서버 이미지 빌드에 필요한 파일만 넣는다.
+*
+!server/
+!server/**
+!pyproject.toml
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.md
+!tests/fixtures/search_bodies.json
+!src/domain/common/database.py
+!licenses/
+!licenses/**
+!frontend/
+!frontend/**
+frontend/node_modules
+frontend/dist

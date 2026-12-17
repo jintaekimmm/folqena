@@ -24,7 +24,7 @@ services:
       - ./.runtime/integration/opensearch/admin:/run/search-admin:ro
   search-index-test-init:
     image: folqena-documents-runtime:0.1.0
-    command: [python, -m, api.search_index]
+    command: [python, -m, provision.search_index]
     environment:
       OPENSEARCH_HOST: opensearch-test
       OPENSEARCH_PORT: '9200'
@@ -43,8 +43,6 @@ services:
   checks:
     environment:
       TEST_MCP: '1'
-      # 검사할 MCP 서버. 로그인·업로드 같은 준비 요청은 이 값과 상관없이 api-test로 보낸다.
-      TEST_MCP_URL: ${TEST_MCP_URL:-http://api-test:8000}
       OPENSEARCH_HOST: opensearch-test
       OPENSEARCH_PORT: '9200'
     volumes:

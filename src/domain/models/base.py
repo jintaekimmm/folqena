@@ -1,5 +1,5 @@
 """
-모든 SQLAlchemy 모델이 상속하는 선언 기반 클래스. Alembic이 이 metadata로 schema를 비교한다.
+모든 SQLAlchemy 모델이 상속하는 선언 기반 클래스. 통합 검사가 이 metadata를 실제 DB 구조와 비교한다.
 """
 
 from sqlalchemy.orm import DeclarativeBase

@@ -3,8 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from api.config import Settings, load_settings
-from domain.common.config import Environment
+from domain.common.config import Environment, Settings, load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -19,7 +18,7 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import os
 
     for name in list(os.environ):
-        if name.startswith("DB_") or name in {"APP_ENV", "ALLOWED_HOSTS"}:
+        if name.startswith("DB_") or name == "APP_ENV":
             monkeypatch.delenv(name)
 
 
@@ -30,12 +29,12 @@ def write_env(root: Path, name: str, password: str, host: str) -> None:
     :param root: 테스트용 환경 파일을 작성할 임시 디렉터리.
     :param name: 작성할 테스트용 환경 파일 이름.
     :param password: 환경 파일에 기록할 테스트 전용 비밀번호.
-    :param host: 테스트 환경에서 허용할 HTTP 호스트 이름.
+    :param host: 테스트 환경에서 접속할 DB 호스트 이름.
     :return: 없음.
     """
 
     (root / name).write_text(
-        f'DB_HOST=postgres\nDB_PASSWORD={password}\nALLOWED_HOSTS=["{host}"]\n',
+        f"DB_HOST={host}\nDB_PASSWORD={password}\n",
         encoding="utf-8",
     )
 
@@ -75,7 +74,7 @@ def test_loads_only_selected_file(
     settings = load_settings(tmp_path)
 
     assert settings.environment == expected
-    assert settings.allowed_hosts == ["selected.test"]
+    assert settings.db_host == "selected.test"
     assert settings.database_url().password == secret
     assert "password-with" not in str(settings.database_url())
 
@@ -112,11 +111,11 @@ def test_default_is_production_and_process_values_win(
     """
 
     write_env(tmp_path, ".env", "test-password-longer-than-24-characters", "production.test")
-    monkeypatch.setenv("ALLOWED_HOSTS", '["override.test"]')
+    monkeypatch.setenv("DB_HOST", "override.test")
     settings = load_settings(tmp_path)
 
     assert settings.environment == Environment.PRODUCTION
-    assert settings.allowed_hosts == ["override.test"]
+    assert settings.db_host == "override.test"
 
 
 def test_invalid_selector_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,27 +133,17 @@ def test_invalid_selector_is_rejected(tmp_path: Path, monkeypatch: pytest.Monkey
         load_settings(tmp_path)
 
 
-def test_production_accepts_wildcard_and_rejects_unsafe_heartbeat(tmp_path: Path) -> None:
+def test_unsafe_heartbeat_is_rejected() -> None:
     """
-    운영 환경에서도 허용 호스트 `*`(모든 주소)를 받고,
-    안전하지 않은 heartbeat 간격은 거부하는지 검증한다.
+    heartbeat 만료 시간이 기록 간격에 비해 짧으면 거부하는지 검증한다.
 
-    :param tmp_path: pytest가 제공하는 테스트 전용 임시 디렉터리.
     :return: 없음.
     """
-
-    wildcard = Settings(
-        db_host="postgres",
-        db_password=SecretStr("long-test-password-for-testing"),
-        allowed_hosts=["*"],
-    )
-    assert wildcard.allowed_hosts == ["*"]
 
     with pytest.raises(ValidationError, match="twice"):
         Settings(
             db_host="postgres",
             db_password=SecretStr("long-test-password-for-testing"),
-            allowed_hosts=["example.test"],
             heartbeat_interval_seconds=30,
             heartbeat_max_age_seconds=45,
         )
@@ -168,33 +157,6 @@ def test_short_secret_is_rejected_without_echo() -> None:
     """
 
     with pytest.raises(ValidationError) as error:
-        Settings(
-            db_host="postgres", db_password=SecretStr("sensitive"), allowed_hosts=["example.test"]
-        )
+        Settings(db_host="postgres", db_password=SecretStr("sensitive"))
 
     assert "sensitive" not in str(error.value)
-
-
-def test_worker_can_load_common_settings_without_http_configuration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    워커 공통 설정이 API 전용 허용 호스트 없이도 로딩되는지 검증한다.
-
-    :param tmp_path: 테스트 전용 환경 파일을 작성할 임시 디렉터리.
-    :param monkeypatch: 실행 환경변수를 교체하고 복원할 pytest fixture.
-    :return: 없음.
-    """
-
-    from domain.common.config import load_settings as load_common_settings
-
-    monkeypatch.setenv("APP_ENV", "LOCAL")
-    (tmp_path / ".env.local").write_text(
-        "DB_HOST=postgres\nDB_PASSWORD=long-test-password-for-unit-tests\n",
-        encoding="utf-8",
-    )
-    settings = load_common_settings(tmp_path)
-
-    assert settings.environment == Environment.LOCAL
-    assert settings.db_host == "postgres"

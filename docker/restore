@@ -4,7 +4,7 @@
 #
 # 순서: manifest의 파일별 SHA-256 확인 → api·worker·gateway·garage·opensearch 중지 → 앱 DB·Gateway DB를
 # 지우고 다시 만든 뒤 pg_restore → Garage·OpenSearch 볼륨 내용을 비우고 tar.gz 풀기 → migration(백업이
-# 이전 revision이면 올림) → 원래 실행 중이던 서비스 시작 → docker/doctor.
+# 이전 버전이면 올림) → 원래 실행 중이던 서비스 시작 → docker/doctor.
 # env 파일·인증서는 덮어쓰지 않는다(백업의 env는 비교용으로만 쓰고, 다르면 경고만 출력한다).
 # 체크섬이 맞지 않거나 어느 단계든 실패하면 종료 코드 1로 끝난다. 실패하면 서비스를 자동으로 시작하지 않는다.
 set -eu

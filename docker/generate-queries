@@ -1,0 +1,37 @@
+#!/bin/sh
+# DB 구조(server/db/migrations)와 SQL(server/db/queries)로 Go 코드(server/internal/database/sqlcgen)를 만든다.
+#
+# --check는 파일을 바꾸지 않고, 저장소의 파일이 새로 만든 결과와 다르면 차이를 보여 주고 종료 코드 1로 끝난다.
+set -eu
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+  '') check=false ;;
+  --check) check=true ;;
+  *)
+    echo 'Usage: docker/generate-queries [--check]' >&2
+    exit 2
+    ;;
+esac
+
+generated=server/internal/database/sqlcgen
+mkdir -p .runtime
+output=$(mktemp -d "$PWD/.runtime/generate-queries.XXXXXX")
+trap 'rm -rf "$output"' EXIT INT TERM
+
+mkdir -p "$output/db"
+cp server/sqlc.yaml "$output/"
+cp -R server/db/migrations server/db/queries "$output/db/"
+docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,src=$output,dst=/src" \
+  --workdir /src sqlc/sqlc:1.31.1 generate
+
+if [ "$check" = true ]; then
+  diff -ru "$generated" "$output/internal/database/sqlcgen"
+  echo 'Go database code matches the migrations.'
+  exit 0
+fi
+
+mkdir -p "$generated"
+rm -f "$generated"/*.go
+cp "$output"/internal/database/sqlcgen/*.go "$generated/"
+echo "Updated $generated."

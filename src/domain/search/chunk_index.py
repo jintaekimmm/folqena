@@ -1,11 +1,11 @@
 """
 검색 chunk 인덱스의 이름·alias·mapping·문서 ID 규칙을 정의한다.
 
-API(검색)와 worker(색인)가 같은 정의를 쓴다. OpenSearch에 직접 접속하지 않는다.
+준비 명령(provision)과 worker(색인)가 같은 정의를 쓴다. OpenSearch에 직접 접속하지 않는다.
 
 - 검색은 항상 alias(`folqena-chunks`)로 한다. 색인 세대(generation)마다 실제 인덱스 이름이 다르다.
 - 청킹 정책이나 임베딩 모델이 바뀌면 세대 번호를 올린다.
-  새 세대 인덱스를 모두 채운 뒤 명시적 전환 명령(api.search_generation switch)이 alias를 옮긴다.
+  새 세대 인덱스를 모두 채운 뒤 전환 명령(provision.search_generation switch)이 alias를 옮긴다.
 - 임베딩 ingest pipeline과 검색 pipeline은 세대마다 따로 둔다. 새 모델을 등록해도 alias가 가리키는
   이전 세대의 색인·질의 임베딩이 바뀌지 않는다. worker는 색인 요청에 세대 pipeline을 명시해,
   pipeline이 준비되기 전에는 임베딩 없는 chunk를 넣지 않는다.
