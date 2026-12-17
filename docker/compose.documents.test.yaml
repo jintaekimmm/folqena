@@ -59,6 +59,7 @@ services:
       - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./.runtime/integration/tls.crt:/etc/nginx/tls/server.crt:ro
       - ./.runtime/integration/tls.key:/etc/nginx/tls/server.key:ro
+      - proxy_test_temp:/var/tmp
   worker-test:
     image: folqena-documents-runtime:0.1.0
     build: {context: ., dockerfile: docker/Dockerfile, target: runtime}
@@ -100,5 +101,6 @@ networks:
   test: {internal: true}
 volumes:
   postgres_test_data: {}
+  proxy_test_temp: {}
   garage_test_meta: {}
   garage_test_data: {}

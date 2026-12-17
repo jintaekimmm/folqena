@@ -204,6 +204,7 @@ services:
       - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./.runtime/integration/tls.crt:/etc/nginx/tls/server.crt:ro
       - ./.runtime/integration/tls.key:/etc/nginx/tls/server.key:ro
+      - proxy_test_temp:/var/tmp
     tmpfs:
       - /tmp:size=32m,mode=1777
       - /etc/nginx/conf.d:size=1m,uid=101,gid=101,mode=0750
@@ -259,6 +260,7 @@ volumes:
   garage_test_data: {}
   opensearch_test_data: {}
   postgres_test_data: {}
+  proxy_test_temp: {}
 
 networks:
   test: {internal: true}
