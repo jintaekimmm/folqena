@@ -20,7 +20,7 @@ def test_cell_recognition_returns_distinct_line_positions(monkeypatch: pytest.Mo
     pytest.importorskip("cv2", reason="structure-checks image required")
     from worker.ocr import PDFOCR
     from worker.recognition_result import cell_result_lines
-    from worker.ruled_table_model import RuledTableModel
+    from worker.ruled_table_model import MAX_CELL_CALLS, RuledTableModel
 
     answers = iter(("FIRST", "SECOND"))
 
@@ -46,6 +46,7 @@ def test_cell_recognition_returns_distinct_line_positions(monkeypatch: pytest.Mo
     model = object.__new__(RuledTableModel)
     model.ocr = PDFOCR()
     model.calls = model.compact_calls = 0
+    model.call_budget = MAX_CELL_CALLS
     monkeypatch.setattr(model.ocr, "recognize_crop", recognize)
 
     with Image.new("RGB", (200, 140), "white") as image:

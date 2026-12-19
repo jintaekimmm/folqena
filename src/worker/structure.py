@@ -31,6 +31,10 @@ from worker.parse_pdf import (
 )
 from worker.progress import ParserProgress, report_progress
 
+# 문서 하나의 결과에 담는 표 칸 상한의 최솟값과, 쪽수가 많을 때 쪽마다 더 허용하는 칸 수.
+MAX_TABLE_CELLS = 5000
+MAX_PAGE_TABLE_CELLS = 500
+
 STRUCTURE_MODEL_FILES = {
     "docling-project--docling-layout-heron/config.json": (
         "fdea30805ce2f5666b147fca941dcdd27ad468e27d6ed21902207d3da056a97d"
@@ -170,6 +174,17 @@ def prepare_structure(models: Path, evidence: Path) -> PreparedStructure:
     return PreparedStructure(converter=converter, evidence=evidence)
 
 
+def table_cell_budget(pages: int) -> int:
+    """
+    문서 하나의 결과에 담을 수 있는 표 칸 수를 쪽수로 정한다.
+
+    :param pages: PDF 쪽수.
+    :return: 문서당 표 칸 상한.
+    """
+
+    return max(MAX_TABLE_CELLS, pages * MAX_PAGE_TABLE_CELLS)
+
+
 def convert_structure_pdf(
     source: Path,
     structure: PreparedStructure,
@@ -194,12 +209,16 @@ def convert_structure_pdf(
     result = structure.converter.convert(source, raises_on_error=False)
 
     if result.status != ConversionStatus.SUCCESS:
-        if any("STRUCTURE_CELL_OCR_LIMIT" in error.error_message for error in result.errors):
-            raise InvalidDocument("STRUCTURE_CELL_OCR_LIMIT")
+        # Docling은 쪽마다 난 예외를 문구로만 돌려준다. 상한에 걸린 경우는 실제 코드를 알린다.
+        for code in ("PDF_OCR_RESOURCE_LIMIT", "STRUCTURE_CELL_OCR_LIMIT"):
+            if any(code in error.error_message for error in result.errors):
+                raise InvalidDocument(code)
 
         raise InvalidDocument("DOCUMENT_STRUCTURE_INCOMPLETE")
 
-    if sum(len(table.data.table_cells) for table in result.document.tables) > 5000:
+    if sum(len(table.data.table_cells) for table in result.document.tables) > table_cell_budget(
+        pages
+    ):
         raise InvalidDocument("DOCUMENT_STRUCTURE_CELL_LIMIT")
 
     refine_structured_headers(result.document, source, structure.evidence)

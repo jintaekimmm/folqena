@@ -33,8 +33,21 @@ from worker.table_rows import repair_overlapping_rows
 from worker.table_selection import CellEvidence, match_partial_table
 
 SCALE = 300 / 72
+# 문서 하나의 표 칸 OCR 호출 상한의 최솟값. 실제 상한은 cell_call_budget이 쪽수로 정한다.
 MAX_CELL_CALLS = 2048
+MAX_PAGE_CELL_CALLS = 500
 MAX_COMPACT_CALLS = 128
+
+
+def cell_call_budget(pages: int) -> int:
+    """
+    문서 하나에서 표 칸을 다시 인식할 수 있는 횟수를 쪽수로 정한다.
+
+    :param pages: PDF 쪽수.
+    :return: 문서당 표 칸 OCR 호출 상한.
+    """
+
+    return max(MAX_CELL_CALLS, pages * MAX_PAGE_CELL_CALLS)
 
 
 class RuledTableOptions(TableStructureOptions):
@@ -193,6 +206,7 @@ class RuledTableModel(BaseTableStructureModel):
         )
         self.ocr = PDFOCR()
         self.calls = 0
+        self.call_budget = MAX_CELL_CALLS
         self.compact_calls = 0
 
     @classmethod
@@ -223,7 +237,7 @@ class RuledTableModel(BaseTableStructureModel):
         regions: list[CellLine] = []
 
         for bounds in cell_text_boxes(image):
-            if self.calls >= MAX_CELL_CALLS:
+            if self.calls >= self.call_budget:
                 raise ValueError("STRUCTURE_CELL_OCR_LIMIT")
 
             with image.crop(bounds) as crop:
@@ -239,7 +253,7 @@ class RuledTableModel(BaseTableStructureModel):
                     and line.confidence < 0.9
                     and image.width >= image.height
                     and self.compact_calls + 2 <= MAX_COMPACT_CALLS
-                    and self.calls + 2 <= MAX_CELL_CALLS
+                    and self.calls + 2 <= self.call_budget
                 ):
                     with compact_wide_gaps(crop) as compact:
                         with ImageOps.expand(compact, border=6, fill="white") as padded:
@@ -528,6 +542,7 @@ class RuledTableModel(BaseTableStructureModel):
         """
 
         predictions = []
+        self.call_budget = cell_call_budget(conv_res.input.page_count)
         for page in pages:
             image = page.get_image(scale=SCALE)
             layout = page.predictions.layout

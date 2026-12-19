@@ -24,12 +24,27 @@ from worker.progress import ParserProgress, report_progress
 MAX_PAGE_OBJECTS = 10000
 MAX_TEXT_CHARACTERS = 1000000
 RENDER_SCALE = 300 / 72
+# 문서 하나에서 OCR로 읽는 픽셀 상한의 최솟값. 실제 상한은 ocr_pixel_budget이 쪽수로 정한다.
 MAX_OCR_PIXELS = 80000000
 MAX_OCR_PAGE_PIXELS = 24000000
 # 300dpi로 MAX_OCR_PAGE_PIXELS를 넘는 대형 페이지(A2·A0 등)는 상한에 맞춰 해상도를 낮춘다.
 # 100dpi 미만이 필요한 페이지는 글자가 읽히지 않을 수 있어 자원 상한 오류로 거부한다.
 MIN_RENDER_SCALE = 100 / 72
 RENDER_SCALE_STEP = 0.995
+
+
+def ocr_pixel_budget(pages: int) -> int:
+    """
+    문서 하나에서 OCR로 읽을 수 있는 전체 픽셀 수를 쪽수로 정한다.
+
+    모든 쪽이 전체 스캔이어도 한 쪽 상한까지는 읽는다. 오래 걸리는 문서는 쪽수를 반영한
+    분석 제한 시간이 멈춘다.
+
+    :param pages: PDF 쪽수.
+    :return: 문서당 OCR 픽셀 상한.
+    """
+
+    return max(MAX_OCR_PIXELS, pages * MAX_OCR_PAGE_PIXELS)
 
 
 def page_render_scale(width: float, height: float) -> float:
@@ -82,7 +97,6 @@ def parse_pdf(
 
             document = DoclingDocument(name="PDF document")
             total_characters = 0
-            ocr_pages = 0
             total_pixels = 0
 
             for index in range(len(source)):
@@ -207,10 +221,6 @@ def parse_pdf(
                             if ocr is None:
                                 raise InvalidDocument("PDF_OCR_REQUIRED")
 
-                            ocr_pages += 1
-                            if ocr_pages > 50:
-                                raise InvalidDocument("PDF_OCR_RESOURCE_LIMIT")
-
                             scale = page_render_scale(width, height)
                             if scale < RENDER_SCALE:
                                 ocr.issues.append(
@@ -233,7 +243,7 @@ def parse_pdf(
                                 (right - left) * (bottom - top)
                                 for left, top, right, bottom in regions
                             )
-                            if total_pixels > MAX_OCR_PIXELS:
+                            if total_pixels > ocr_pixel_budget(len(source)):
                                 raise InvalidDocument("PDF_OCR_RESOURCE_LIMIT")
 
                             with closing(page.render(scale=scale)) as bitmap:
