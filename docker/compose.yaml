@@ -368,6 +368,9 @@ services:
       OLLAMA_MAX_LOADED_MODELS: '1'
       OLLAMA_CONTEXT_LENGTH: '2048'
       OLLAMA_KEEP_ALIVE: 5m
+      # llama-server는 이전 질문의 KV 캐시를 일반 메모리에 최대 8GiB까지 쌓는다. 모델이 GPU에 있어도 쌓이므로
+      # 컨테이너 메모리 상한을 넘어 모델이 강제 종료된다. 이 캐시를 끈다.
+      LLAMA_ARG_CACHE_RAM: '0'
     volumes:
       - model_data:/root/.ollama
     networks:

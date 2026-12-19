@@ -30,7 +30,9 @@ GPU_ENABLED=true docker/compose LOCAL --profile models up -d --wait model-server
 docker/compose LOCAL exec model-server ollama pull qwen3:8b
 ```
 
-답변 모델 화면에서 종류 Ollama, 호스트는 `.env.local`의 `MODEL_HOST` 값(기본 `folqena-local-model`), 포트 11434로 등록한다. 메모리 상한은 기본 6GB이며, qwen3:8b는 `.env.local`에 `MODEL_MEM_LIMIT=9g`가 필요하다.
+답변 모델 화면에서 종류 Ollama, 호스트는 `.env.local`의 `MODEL_HOST` 값(기본 `folqena-local-model`), 포트 11434로 등록한다. 컨테이너의 일반 메모리 상한은 기본 6GB다. GPU 메모리에 다 들어가는 모델은 기본값으로 충분하다. GPU 없이 qwen3:8b를 실행하면 `.env.local`에 `MODEL_MEM_LIMIT=9g`가 필요하다.
+
+`model-server`는 이전 질문을 일반 메모리에 쌓아 두는 Ollama의 캐시(최대 8GB)를 끈다. Ollama를 따로 실행하고 메모리가 부족하면 Ollama에 환경 변수 `LLAMA_ARG_CACHE_RAM=0`을 준다.
 
 ## 호출 제한
 
