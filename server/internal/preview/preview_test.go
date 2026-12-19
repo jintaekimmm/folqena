@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"folqena/server/internal/logging"
+	"folqena/server/internal/systemsettings"
 )
 
 // fontRoot는 검사 이미지에 넣은 글꼴 폴더다. docker/Dockerfile.server의 checks 단계에만 있다.
@@ -80,6 +81,13 @@ func countDark(picture image.Image, area image.Rectangle) int {
 	return count
 }
 
+// TestMaxPagesMatchesSetting은 관리자가 허용할 수 있는 모든 쪽에 미리보기를 제공하는지 확인한다.
+func TestMaxPagesMatchesSetting(t *testing.T) {
+	if maximum := systemsettings.Ranges["documents"]["pdf_max_pages"].Maximum; maximum != MaxPages {
+		t.Errorf("pdf_max_pages maximum = %d, preview.MaxPages = %d", maximum, MaxPages)
+	}
+}
+
 // TestPDFPages는 실제 PDFium으로 쪽 크기·글꼴 없는 한글·거부 조건을 확인한다.
 func TestPDFPages(t *testing.T) {
 	if _, err := os.Stat(fontRoot); err != nil {
@@ -111,6 +119,10 @@ func TestPDFPages(t *testing.T) {
 	}
 	if size := decode(t, rendered).Bounds().Size(); size != image.Pt(1600, 800) {
 		t.Errorf("large page size = %v", size)
+	}
+
+	if _, err := renderer.Page(t.Context(), makePDF(100, 100, MaxPages, ""), MaxPages); err != nil {
+		t.Errorf("last allowed page: %v", err)
 	}
 
 	rejected := map[string][]byte{
