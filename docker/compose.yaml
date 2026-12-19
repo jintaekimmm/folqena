@@ -502,6 +502,8 @@ services:
     profiles: [tools]
     restart: 'no'
     command: [python, -m, provision.search_model]
+    # 8MiB 조각 8개를 동시에 올릴 때 프로세스 메모리가 480MiB를 넘을 수 있어 공통 상한(512m)으로는 강제 종료된다.
+    mem_limit: 1g
     environment:
       OPENSEARCH_HOST: ${OPENSEARCH_HOST:?Set OPENSEARCH_HOST}
       OPENSEARCH_PORT: ${OPENSEARCH_PORT:?Set OPENSEARCH_PORT}
