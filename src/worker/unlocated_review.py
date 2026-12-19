@@ -16,6 +16,7 @@ from domain.common.line_matching import (
     related_raw_lines,
 )
 from domain.common.recognition import RecognitionLine, RecognitionResult
+from domain.common.system_settings import PDF_MAX_PAGES
 
 MAX_REVIEW_ITEMS = 128
 MAX_PAGE_LINES = 4096
@@ -41,7 +42,7 @@ class UnlocatedReview(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     item_ref: str = Field(min_length=1, max_length=200)
-    page_no: int | None = Field(default=None, ge=1, le=50, strict=True)
+    page_no: int | None = Field(default=None, ge=1, le=PDF_MAX_PAGES.maximum, strict=True)
     cause: ReviewCause
     raw_ids: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_IDS)
     candidate_raw_ids: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_IDS)

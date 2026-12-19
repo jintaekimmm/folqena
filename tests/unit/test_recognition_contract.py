@@ -7,7 +7,8 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from domain.common.recognition import RecognitionLine, RecognitionResult
+from domain.common.recognition import RecognitionLine, RecognitionPage, RecognitionResult
+from domain.common.system_settings import PDF_MAX_PAGES
 from tests.fixtures.recognition import recognition_fixture
 from worker.documents import ParsedResultGate
 from worker.result_view import add_view_fields
@@ -26,6 +27,32 @@ def test_two_lines_empty_cell_and_unlocated_text_are_distinct() -> None:
     assert len(result.unlocated) == 1
     assert result.selected_lines[0].polygon[2][1] == 60
     assert result.selected_lines[0].polygon != result.selected_lines[1].polygon
+
+
+def test_page_limit_matches_the_largest_configurable_pdf() -> None:
+    """
+    관리자가 설정할 수 있는 최대 쪽수의 마지막 쪽까지 받고 그다음 쪽은 거부한다.
+
+    :return: 없음.
+    """
+
+    last_page = PDF_MAX_PAGES.maximum
+    _, fixture = recognition_fixture()
+    line = fixture.raw_lines[0].model_dump() | {"page_no": last_page}
+    pages = [
+        RecognitionPage(page_no=number, width=600.0, height=800.0)
+        for number in range(1, last_page + 1)
+    ]
+    result = RecognitionResult(
+        pages=pages, raw_lines=[RecognitionLine.model_validate(line)], selected_lines=[]
+    )
+    assert result.raw_lines[0].page_no == last_page
+
+    with pytest.raises(ValidationError):
+        RecognitionLine.model_validate(line | {"page_no": last_page + 1})
+
+    with pytest.raises(ValidationError):
+        RecognitionPage(page_no=last_page + 1, width=600.0, height=800.0)
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "reference", "page", "outside"])

@@ -7,6 +7,8 @@ from typing import Literal, Self
 from docling_core.types.doc.document import DoclingDocument
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
+from domain.common.system_settings import PDF_MAX_PAGES
+
 
 class RecognitionPage(BaseModel):
     """
@@ -14,7 +16,7 @@ class RecognitionPage(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    page_no: int = Field(strict=True, ge=1, le=50)
+    page_no: int = Field(strict=True, ge=1, le=PDF_MAX_PAGES.maximum)
     width: float = Field(strict=True, gt=0)
     height: float = Field(strict=True, gt=0)
     unit: Literal["pt", "px"] = "pt"
@@ -29,7 +31,7 @@ class RecognitionLine(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: str = Field(min_length=1, max_length=160)
-    page_no: int = Field(strict=True, ge=1, le=50)
+    page_no: int = Field(strict=True, ge=1, le=PDF_MAX_PAGES.maximum)
     text: str = Field(min_length=1, max_length=10000)
     polygon: list[tuple[StrictFloat, StrictFloat]] = Field(min_length=4, max_length=4)
     confidence: float | None = Field(default=None, strict=True, ge=0, le=1)
@@ -97,7 +99,7 @@ class RecognitionResult(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     version: Literal[1] = 1
     coordinate_system: Literal["page_top_left"] = "page_top_left"
-    pages: list[RecognitionPage] = Field(max_length=50)
+    pages: list[RecognitionPage] = Field(max_length=PDF_MAX_PAGES.maximum)
     raw_lines: list[RecognitionLine] = Field(max_length=100000)
     selected_lines: list[RecognitionLine] = Field(max_length=100000)
     unlocated: list[UnlocatedText] = Field(default_factory=list, max_length=100000)
