@@ -16,8 +16,9 @@ from domain.common.recognition import (
     RecognitionResult,
     UnlocatedText,
 )
+from domain.common.system_settings import PDF_MAX_PAGES
 from worker.result_view import add_view_fields
-from worker.unlocated_review import build_unlocated_review
+from worker.unlocated_review import UnlocatedReview, build_unlocated_review
 
 
 def review_fixture(kind: str = "unresolved") -> tuple[DoclingDocument, RecognitionResult]:
@@ -261,3 +262,16 @@ def test_no_unlocated_items_returns_empty_report() -> None:
     report = build_unlocated_review(document, recognition)
     assert report.total_items == report.omitted_items == 0
     assert report.items == [] and report.by_cause == {}
+
+
+def test_review_accepts_the_last_configurable_page() -> None:
+    """
+    최대 쪽수 설정의 마지막 쪽에 있는 미연결 문구도 검토 항목으로 만들 수 있다.
+
+    :return: 없음.
+    """
+
+    review = UnlocatedReview(
+        item_ref="#/texts/0", page_no=PDF_MAX_PAGES.maximum, cause="no_raw_observation"
+    )
+    assert review.page_no == PDF_MAX_PAGES.maximum

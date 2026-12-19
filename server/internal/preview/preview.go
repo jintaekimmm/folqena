@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// MaxPages는 미리보기를 제공하는 PDF의 최대 쪽수다.
-	MaxPages      = 50
+	// MaxPages는 미리보기를 제공하는 PDF의 최대 쪽수다. 시스템 설정 pdf_max_pages의 최대값과 같아야 한다.
+	MaxPages      = 300
 	maxSide       = 1600
 	maxPNGBytes   = 5 << 20
 	slotWait      = 100 * time.Millisecond
