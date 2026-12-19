@@ -135,6 +135,7 @@ claude mcp add --transport http folqena https://folqena.internal/mcp --header "A
 | --- | --- |
 | 설치·백업·업그레이드·문제 해결 | [docs/operations.md](docs/operations.md) |
 | 답변 모델 | [docs/answer-models.md](docs/answer-models.md) |
+| CPU·GPU 성능 | [docs/performance.md](docs/performance.md) |
 | 문서 형식과 처리, OCR | [docs/documents.md](docs/documents.md) |
 | 검색·답변·채팅·연관 키워드 | [docs/search.md](docs/search.md) |
 | 계정·역할·API 키 | [docs/auth.md](docs/auth.md) |
