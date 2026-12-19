@@ -33,9 +33,9 @@ server {
         proxy_connect_timeout 3s;
         proxy_read_timeout 15s;
     }
-    # 모델을 부르는 경로(프로젝트 답변·LLM 제안·채팅 질문)는 Gateway 제한 시간(180초)보다 조금 길게
+    # 모델을 부르는 경로(프로젝트 답변·LLM 제안·채팅 질문, 시험 호출을 하는 모델 등록)는 Gateway 제한 시간(180초)보다 조금 길게
     # 기다린다. 나머지는 15초다.
-    location ~ ^/api/projects/[0-9a-fA-F-]+/(answers|keywords/suggestions|conversations/[0-9a-fA-F-]+/messages)$ {
+    location ~ ^/api/(admin/(answer-model|models)|projects/[0-9a-fA-F-]+/(answers|keywords/suggestions|conversations/[0-9a-fA-F-]+/messages))$ {
         proxy_pass http://api_backend;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
