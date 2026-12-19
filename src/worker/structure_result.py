@@ -192,7 +192,7 @@ def build_structure_payload(
 
             items.append(item)
 
-    from worker.ruled_table_model import MAX_CELL_CALLS, MAX_COMPACT_CALLS, box_coverage
+    from worker.ruled_table_model import MAX_COMPACT_CALLS, box_coverage, cell_call_budget
 
     for text in document.texts:
         source_scores = []
@@ -314,7 +314,7 @@ def build_structure_payload(
             },
             "table_selections": table_selections,
             "limits": {
-                "cell_recognition_calls": MAX_CELL_CALLS,
+                "cell_recognition_calls": cell_call_budget(len(document.pages)),
                 "compact_recognition_calls": MAX_COMPACT_CALLS,
             },
             "unassigned_texts_restored": len(restored),

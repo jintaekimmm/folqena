@@ -19,7 +19,7 @@ from pydantic import Field
 
 from domain.common.recognition import RecognitionLine
 from worker.ocr import PDFOCR
-from worker.parse_pdf import MAX_OCR_PIXELS, page_render_scale
+from worker.parse_pdf import ocr_pixel_budget, page_render_scale
 from worker.progress import ParserProgress, report_progress
 
 
@@ -116,7 +116,7 @@ class FolqenaOcrModel(BaseOcrModel):
                     continue
 
                 self.total_pixels += round(rect.area() * scale**2)
-                if self.total_pixels > MAX_OCR_PIXELS:
+                if self.total_pixels > ocr_pixel_budget(conv_res.input.page_count):
                     raise ValueError("PDF_OCR_RESOURCE_LIMIT")
 
                 image = page.get_image(scale=scale, cropbox=rect)
