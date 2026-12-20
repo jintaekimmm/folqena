@@ -182,6 +182,25 @@ function Choice({name, checked, disabled, onChange, title, description, tag}: {
     );
 }
 
+// 켜고 끄는 값 하나(체크 카드).
+function Toggle({checked, disabled, onChange, title, description}: {
+    checked: boolean;
+    disabled: boolean;
+    onChange: (checked: boolean) => void;
+    title: string;
+    description: string;
+}) {
+    return (
+        <label className={`flex items-start gap-3 rounded-lg border p-3.5 text-sm transition ${disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'} ${checked ? 'border-slate-800 bg-slate-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+            <input type="checkbox" className="mt-0.5 h-4 w-4 cursor-pointer accent-slate-900" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+            <span>
+                <span className="block font-medium text-slate-900">{title}</span>
+                <span className="mt-0.5 block text-slate-500">{description}</span>
+            </span>
+        </label>
+    );
+}
+
 // 현재 설정을 보여 주고 관리자는 바꿀 수 있게 한다.
 export default function ProjectSettingsPage() {
     const project = useProject();
@@ -191,6 +210,7 @@ export default function ProjectSettingsPage() {
     const [modelId, setModelId] = useState('');
     const [mode, setMode] = useState('');
     const [expansion, setExpansion] = useState(false);
+    const [pageImages, setPageImages] = useState(false);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -200,6 +220,7 @@ export default function ProjectSettingsPage() {
         setModelId(loaded.model_id ?? '');
         setMode(loaded.answer_mode ?? '');
         setExpansion(loaded.query_expansion);
+        setPageImages(loaded.page_images);
     }
 
     useEffect(() => {
@@ -219,7 +240,7 @@ export default function ProjectSettingsPage() {
     async function save() {
         setSaving(true);
         try {
-            const body = {model_id: modelId || null, answer_mode: (mode || null) as AnswerMode | null, query_expansion: expansion};
+            const body = {model_id: modelId || null, answer_mode: (mode || null) as AnswerMode | null, query_expansion: expansion, page_images: pageImages};
             apply(await sendJson<ProjectSettings>('PUT', path, body));
             setError('');
             toast('success', '설정을 저장했습니다.');
@@ -235,7 +256,7 @@ export default function ProjectSettingsPage() {
     }
 
     const locked = !settings.can_edit || project.archived_at !== null;
-    const changed = (settings.model_id ?? '') !== modelId || (settings.answer_mode ?? '') !== mode || settings.query_expansion !== expansion;
+    const changed = (settings.model_id ?? '') !== modelId || (settings.answer_mode ?? '') !== mode || settings.query_expansion !== expansion || settings.page_images !== pageImages;
     return (
         <div className="max-w-4xl space-y-4">
             <Notice kind="error">{error}</Notice>
@@ -272,13 +293,25 @@ export default function ProjectSettingsPage() {
                     title="검색어 확장"
                     description="질문을 검색하기 전에 답변 모델이 같은 뜻의 말·공식 용어를 몇 개 만들어 함께 찾습니다. 질문마다 모델 호출이 한 번 늘어 1~5초 더 걸립니다."
                 >
-                    <label className={`flex items-start gap-3 rounded-lg border p-3.5 text-sm transition ${locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'} ${expansion ? 'border-slate-800 bg-slate-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
-                        <input type="checkbox" className="mt-0.5 h-4 w-4 cursor-pointer accent-slate-900" checked={expansion} disabled={locked} onChange={(event) => setExpansion(event.target.checked)} />
-                        <span>
-                            <span className="block font-medium text-slate-900">검색어 확장 사용</span>
-                            <span className="mt-0.5 block text-slate-500">동의어 사전에 없는 표현도 넓혀 찾습니다. 채팅에서 어떤 말을 덧붙였는지 보여 줍니다.</span>
-                        </span>
-                    </label>
+                    <Toggle
+                        checked={expansion}
+                        disabled={locked}
+                        onChange={setExpansion}
+                        title="검색어 확장 사용"
+                        description="동의어 사전에 없는 표현도 넓혀 찾습니다. 채팅에서 어떤 말을 덧붙였는지 보여 줍니다."
+                    />
+                </SettingRow>
+                <SettingRow
+                    title="원본 페이지 이미지"
+                    description="답변 모델에 찾은 문단의 글자와 함께 그 문단이 있는 페이지의 이미지를 최대 3장 보냅니다(PDF·PNG·JPEG 문서). 표·도표 질문에 도움이 될 수 있지만 답변이 2배쯤 오래 걸립니다."
+                >
+                    <Toggle
+                        checked={pageImages}
+                        disabled={locked}
+                        onChange={setPageImages}
+                        title="원본 페이지 이미지 함께 보내기"
+                        description="이미지를 읽는 모델에서만 켤 수 있으며, 저장할 때 확인합니다. 외부 모델을 쓰면 페이지 이미지도 그 제공자에게 보냅니다."
+                    />
                 </SettingRow>
             </Card>
             <SynonymEditor projectId={project.id} canEdit={!locked} />

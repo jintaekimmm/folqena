@@ -753,6 +753,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "page_image_count": {
+            "type": "integer",
+            "description": "모델에 함께 보낸 원본 페이지 이미지 수."
           }
         },
         "additionalProperties": false,
@@ -766,7 +770,8 @@
           "usage",
           "mode",
           "searches",
-          "expanded_terms"
+          "expanded_terms",
+          "page_image_count"
         ],
         "description": "답변 상태·답변·인용 출처·넘긴 출처 전체·지운 인용 수·사용량을 반환한다."
       },

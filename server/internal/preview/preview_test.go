@@ -121,6 +121,15 @@ func TestPDFPages(t *testing.T) {
 		t.Errorf("large page size = %v", size)
 	}
 
+	// 모델에 보낼 쪽은 작아도 긴 변을 1600픽셀로 키운다.
+	rendered, err = renderer.ModelPage(t.Context(), korean, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := decode(t, rendered).Bounds().Size(); size != image.Pt(1600, 640) {
+		t.Errorf("model page size = %v", size)
+	}
+
 	if _, err := renderer.Page(t.Context(), makePDF(100, 100, MaxPages, ""), MaxPages); err != nil {
 		t.Errorf("last allowed page: %v", err)
 	}
@@ -164,6 +173,12 @@ func TestBusyRenderer(t *testing.T) {
 	renderer.slot <- struct{}{}
 	if _, err := renderer.Page(t.Context(), nil, 1); !errors.Is(err, errBusy) {
 		t.Errorf("error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := renderer.ModelPage(ctx, nil, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("model page error = %v", err)
 	}
 }
 

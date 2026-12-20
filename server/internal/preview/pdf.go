@@ -60,7 +60,7 @@ func startPDFEngine(ctx context.Context, fontRoot string, logger logging.Logger)
 }
 
 // render는 PDF 한 쪽을 그린다. ctx가 끝나면 그리던 인스턴스를 강제로 멈춘다.
-func (e *pdfEngine) render(ctx context.Context, content []byte, pageNumber int) ([]byte, error) {
+func (e *pdfEngine) render(ctx context.Context, content []byte, pageNumber int, fullSize bool) ([]byte, error) {
 	select {
 	case <-e.ready:
 	case <-ctx.Done():
@@ -81,7 +81,7 @@ func (e *pdfEngine) render(ctx context.Context, content []byte, pageNumber int) 
 	}
 	finished := make(chan result, 1)
 	go func() {
-		rendered, err := renderPDFPage(instance, content, pageNumber)
+		rendered, err := renderPDFPage(instance, content, pageNumber, fullSize)
 		finished <- result{png: rendered, err: err}
 	}()
 
@@ -101,7 +101,8 @@ func (e *pdfEngine) render(ctx context.Context, content []byte, pageNumber int) 
 }
 
 // renderPDFPage는 쪽수와 쪽 크기를 확인한 뒤 주석까지 그려 PNG로 바꾼다. 양식 필드와 링크는 실행하지 않는다.
-func renderPDFPage(instance pdfium.Pdfium, content []byte, pageNumber int) ([]byte, error) {
+// fullSize면 작은 쪽도 긴 변을 1600픽셀로 키워 그린다.
+func renderPDFPage(instance pdfium.Pdfium, content []byte, pageNumber int, fullSize bool) ([]byte, error) {
 	opened, err := instance.OpenDocument(&requests.OpenDocument{File: &content})
 	if err != nil {
 		return nil, fmt.Errorf("open PDF: %w", err)
@@ -123,7 +124,7 @@ func renderPDFPage(instance pdfium.Pdfium, content []byte, pageNumber int) ([]by
 		return nil, errors.New("page size out of range")
 	}
 
-	if max(size.Width, size.Height)*previewDPI/pointsPerInch <= maxSide {
+	if !fullSize && max(size.Width, size.Height)*previewDPI/pointsPerInch <= maxSide {
 		rendered, err := instance.RenderPageInDPI(&requests.RenderPageInDPI{
 			Page: page, DPI: previewDPI, RenderFlags: enums.FPDF_RENDER_FLAG_ANNOT,
 		})

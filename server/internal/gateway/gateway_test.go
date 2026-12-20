@@ -292,3 +292,18 @@ func TestAllowedModels(t *testing.T) {
 		t.Errorf("updates = %d, names = %v", updates, names)
 	}
 }
+
+// TestMessageWithImages는 그림이 있는 메시지만 글과 data URL 조각의 목록으로 바꾸는지 확인한다.
+func TestMessageWithImages(t *testing.T) {
+	for want, message := range map[string]Message{
+		`{"role":"user","content":"q"}`: {Role: "user", Content: "q"},
+		`{"role":"user","content":[{"type":"text","text":"q"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQI="}}]}`: {
+			Role: "user", Content: "q", Images: [][]byte{{1, 2}},
+		},
+	} {
+		got, err := json.Marshal([]Message{message})
+		if err != nil || string(got) != "["+want+"]" {
+			t.Errorf("message = %s, %v, want %s", got, err, want)
+		}
+	}
+}

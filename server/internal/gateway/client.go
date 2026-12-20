@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -58,12 +59,44 @@ func (e *UnavailableError) Error() string {
 	return "model unavailable: " + string(e.Reason)
 }
 
-// Message는 모델과 주고받는 메시지 하나다.
+// Message는 모델과 주고받는 메시지 하나다. Images는 글과 함께 보낼 PNG 그림이다.
 type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Images     [][]byte   `json:"-"`
+}
+
+// contentPart는 글과 그림을 함께 보낼 때 쓰는 OpenAI 형식의 본문 조각이다.
+type contentPart struct {
+	Type     string    `json:"type"`
+	Text     string    `json:"text,omitempty"`
+	ImageURL *imageURL `json:"image_url,omitempty"`
+}
+
+// imageURL은 data URL로 넣은 그림이다.
+type imageURL struct {
+	URL string `json:"url"`
+}
+
+// MarshalJSON은 그림이 있으면 본문을 글과 그림 조각의 목록으로, 없으면 문자열로 쓴다.
+func (m Message) MarshalJSON() ([]byte, error) {
+	type plain Message
+	if len(m.Images) == 0 {
+		return json.Marshal(plain(m))
+	}
+
+	parts := []contentPart{{Type: "text", Text: m.Content}}
+	for _, image := range m.Images {
+		url := "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
+		parts = append(parts, contentPart{Type: "image_url", ImageURL: &imageURL{URL: url}})
+	}
+
+	return json.Marshal(struct {
+		Role    string        `json:"role"`
+		Content []contentPart `json:"content"`
+	}{Role: m.Role, Content: parts})
 }
 
 // ToolCall은 모델이 요청한 도구 호출이다. Arguments는 모델이 만든 JSON 문자열이며 호출자가 검증한다.

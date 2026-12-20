@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"folqena/server/internal/answermodels"
 	"folqena/server/internal/httpapi"
 	"folqena/server/internal/projects"
 )
@@ -35,6 +36,7 @@ type projectSettingsView struct {
 	Options             []modelOption `json:"options"`
 	CanEdit             bool          `json:"can_edit"`
 	QueryExpansion      bool          `json:"query_expansion"`
+	PageImages          bool          `json:"page_images"`
 }
 
 // synonymsView는 동의어 묶음 목록이다.
@@ -60,6 +62,7 @@ func (h *Handler) showProjectSettings(c *gin.Context, access projects.Access) {
 		Options:             make([]modelOption, 0, len(settings.Catalog)),
 		CanEdit:             access.Role == projects.Admin,
 		QueryExpansion:      settings.Choice.QueryExpansion,
+		PageImages:          settings.Choice.PageImages,
 	}
 	for _, entry := range settings.Catalog {
 		view.Options = append(view.Options, modelOption{ID: entry.ID, DisplayName: entry.DisplayName, Scope: entry.Scope})
@@ -67,18 +70,22 @@ func (h *Handler) showProjectSettings(c *gin.Context, access projects.Access) {
 	c.PureJSON(http.StatusOK, view)
 }
 
-// saveProjectSettings는 프로젝트의 답변 모델·방식과 질문 확장을 바꾼다.
+// saveProjectSettings는 프로젝트의 답변 모델·방식과 질문 확장, 페이지 이미지 사용을 바꾼다.
+// 페이지 이미지를 켜면 모델이 그림을 읽는지 시험하므로 모델을 처음 불러오는 시간만큼 걸릴 수 있다.
 func (h *Handler) saveProjectSettings(c *gin.Context, access projects.Access) {
-	body := httpapi.ReadBody(c, "model_id", "answer_mode", "query_expansion")
+	body := httpapi.ReadBody(c, "model_id", "answer_mode", "query_expansion", "page_images")
 	body.Require("model_id")
-	modelID := httpapi.Nullable(body, "model_id", func() uuid.UUID { return body.UUID("model_id") })
-	mode := readAnswerMode(body, "answer_mode")
-	queryExpansion := httpapi.WithDefault(body, "query_expansion", false, func() bool { return body.Flag("query_expansion") })
+	chosen := answermodels.NewChoice{
+		ModelID:        httpapi.Nullable(body, "model_id", func() uuid.UUID { return body.UUID("model_id") }),
+		Mode:           readAnswerMode(body, "answer_mode"),
+		QueryExpansion: httpapi.WithDefault(body, "query_expansion", false, func() bool { return body.Flag("query_expansion") }),
+		PageImages:     httpapi.WithDefault(body, "page_images", false, func() bool { return body.Flag("page_images") }),
+	}
 	if !body.Accepted(c) {
 		return
 	}
 
-	err := h.options.Models.SaveProjectChoice(c.Request.Context(), access.UserID, access.ProjectID, modelID, mode, queryExpansion)
+	err := h.options.Models.SaveProjectChoice(c.Request.Context(), httpapi.RequestID(c), access.UserID, access.ProjectID, chosen)
 	if err != nil {
 		h.fail(c, err)
 		return

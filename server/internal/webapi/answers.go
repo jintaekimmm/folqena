@@ -45,6 +45,7 @@ type answerView struct {
 	Mode             string                `json:"mode"`
 	Searches         []string              `json:"searches"`
 	ExpandedTerms    []string              `json:"expanded_terms"`
+	PageImageCount   int                   `json:"page_image_count"`
 }
 
 // orEmpty는 없는 목록을 JSON 빈 배열로 쓰도록 바꾼다.
@@ -137,7 +138,7 @@ func (h *Handler) answerQuestion(c *gin.Context, access projects.Access) {
 	}
 
 	h.options.Logger.Event("ANSWER_COMPLETED",
-		"request_id", run.ID, "status", outcome.Status, "total", len(outcome.Cited),
+		"request_id", run.ID, "status", outcome.Status, "total", len(outcome.Cited), "page_images", outcome.PageImages,
 		"prompt_tokens", tokens.PromptTokens, "completion_tokens", tokens.CompletionTokens,
 		"elapsed_ms", time.Since(started).Milliseconds())
 	c.PureJSON(http.StatusOK, answerView{
@@ -150,6 +151,7 @@ func (h *Handler) answerQuestion(c *gin.Context, access projects.Access) {
 		Mode:             outcome.Mode,
 		Searches:         orEmpty(outcome.Searches),
 		ExpandedTerms:    orEmpty(outcome.ExtraTerms),
+		PageImageCount:   outcome.PageImages,
 	})
 }
 

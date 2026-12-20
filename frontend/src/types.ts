@@ -178,6 +178,7 @@ export interface ProjectSettings {
     options: ModelOption[];
     can_edit: boolean;
     query_expansion: boolean;
+    page_images: boolean;
 }
 
 export interface Evidence {

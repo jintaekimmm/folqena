@@ -50,17 +50,17 @@ DELETE FROM model_catalog WHERE id = @id;
 
 -- name: FindProjectChoice :one
 -- 프로젝트가 고른 답변 모델·방식을 읽는다. 저장한 적이 없으면 결과가 없다.
-SELECT s.catalog_model_id, s.answer_mode, s.query_expansion, m.gateway_name
+SELECT s.catalog_model_id, s.answer_mode, s.query_expansion, s.page_images, m.gateway_name
 FROM project_settings AS s
 LEFT JOIN model_catalog AS m ON m.id = s.catalog_model_id
 WHERE s.project_id = @project_id;
 
 -- name: SaveProjectChoice :exec
-INSERT INTO project_settings (project_id, catalog_model_id, answer_mode, query_expansion, updated_at)
-VALUES (@project_id, sqlc.narg('catalog_model_id'), sqlc.narg('answer_mode'), @query_expansion, @updated_at)
+INSERT INTO project_settings (project_id, catalog_model_id, answer_mode, query_expansion, page_images, updated_at)
+VALUES (@project_id, sqlc.narg('catalog_model_id'), sqlc.narg('answer_mode'), @query_expansion, @page_images, @updated_at)
 ON CONFLICT (project_id) DO UPDATE
 SET catalog_model_id = excluded.catalog_model_id, answer_mode = excluded.answer_mode,
-    query_expansion = excluded.query_expansion, updated_at = excluded.updated_at;
+    query_expansion = excluded.query_expansion, page_images = excluded.page_images, updated_at = excluded.updated_at;
 
 -- name: SaveProjectSynonyms :exec
 INSERT INTO project_settings (project_id, synonyms, updated_at)
