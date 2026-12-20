@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Agent struct {
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	Name           string
+	Description    string
+	Instructions   string
+	CatalogModelID *uuid.UUID
+	Tools          []string
+	MaxModelCalls  int16
+	DocumentIds    []uuid.UUID
+	Tags           []string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type AnswerModelChange struct {
 	ID         uuid.UUID
 	Source     string
@@ -74,6 +89,8 @@ type ConversationMessage struct {
 	RatingReason   *string
 	RatingComment  *string
 	RatedAt        *time.Time
+	AgentID        *uuid.UUID
+	AgentName      *string
 }
 
 type Document struct {

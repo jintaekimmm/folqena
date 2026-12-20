@@ -210,6 +210,25 @@ export interface Message {
     scope: MessageScope | null;
     // null이면 평가하지 않은 답변이다.
     rating: AnswerRating | null;
+    // 이 답을 만든 에이전트. 에이전트 없이 물었으면 null이고, 에이전트를 지웠으면 id만 null이다.
+    agent: {id: string | null; name: string} | null;
+}
+
+export type AgentTool = 'search_documents' | 'read_neighbors';
+
+// 채팅에서 골라 쓰는 에이전트. model_id가 null이면 프로젝트의 답변 모델을 쓴다.
+export interface Agent {
+    id: string;
+    name: string;
+    description: string;
+    instructions: string;
+    model_id: string | null;
+    tools: AgentTool[];
+    max_model_calls: number;
+    // 지웠거나 분석이 끝나지 않은 파일이면 filename이 null이다.
+    documents: {id: string; filename: string | null}[];
+    tags: string[];
+    updated_at: string;
 }
 
 export type RatingReason = 'wrong' | 'source' | 'missing' | 'other';

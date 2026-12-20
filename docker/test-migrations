@@ -43,6 +43,8 @@ latest=$(query "$database" 'SELECT max(version_id) FROM goose_db_version')
 
 # 버전 5(v0.7)의 구조로 되돌린다.
 drop_versions_after_5() {
+  query "$database" 'ALTER TABLE conversation_messages DROP COLUMN agent_id, DROP COLUMN agent_name'
+  query "$database" 'DROP TABLE agents'
   query "$database" 'ALTER TABLE conversation_messages DROP COLUMN rating, DROP COLUMN rating_reason, DROP COLUMN rating_comment, DROP COLUMN rated_at'
   query "$database" 'ALTER TABLE documents DROP COLUMN tags'
   query "$database" 'ALTER TABLE conversation_messages DROP COLUMN scope'

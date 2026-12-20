@@ -59,13 +59,23 @@ type Outcome struct {
 }
 
 // Question은 답할 질문과 방식이다. Area는 근거를 찾을 문서 범위다. SourceCount는 rag 방식의 출처 수다.
-// OnText가 있으면 답변을 스트리밍으로 받아 미리 보기 글자를 넘긴다.
+// OnText가 있으면 답변을 스트리밍으로 받아 미리 보기 글자를 넘긴다. OnStep이 있으면 진행 단계를 알린다.
+// Agent가 nil이면 프로젝트의 답변 방식을 그대로 쓴다.
 type Question struct {
 	Area        search.Area
 	Text        string
 	SourceCount int
 	Choice      answermodels.Choice
 	OnText      func(text string)
+	OnStep      func(step Step)
+	Agent       *Agent
+}
+
+// report는 받을 곳이 있으면 진행 단계를 알린다.
+func (q Question) report(step Step) {
+	if q.OnStep != nil {
+		q.OnStep(step)
+	}
 }
 
 // Service는 검색과 모델로 질문에 답한다.
@@ -100,7 +110,11 @@ func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Q
 
 	outcome := Outcome{Mode: question.Choice.Mode, ExtraTerms: extraTerms[:min(len(extraTerms), maxExtraTerms)]}
 	if outcome.Mode == answermodels.ModeAgentic {
-		outcome.Sources, outcome.Searches, err = s.research(ctx, caller, question, outcome.ExtraTerms)
+		agent := defaultAgent
+		if question.Agent != nil {
+			agent = *question.Agent
+		}
+		outcome.Sources, outcome.Searches, err = s.research(ctx, caller, question, agent, outcome.ExtraTerms)
 	} else {
 		outcome.Sources, err = s.collect(ctx, question.Area, question.Text, outcome.ExtraTerms, question.SourceCount)
 	}
@@ -120,7 +134,9 @@ func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Q
 	}
 	outcome.PageImages = len(images)
 
-	reply, err := askForAnswer(ctx, caller, answerMessages(question.Text, outcome.Sources, images), question.OnText)
+	question.report(Step{Kind: stepAnswer})
+	messages := applyAgent(answerMessages(question.Text, outcome.Sources, images), question.Agent)
+	reply, err := askForAnswer(ctx, caller, messages, question.OnText)
 	if err != nil {
 		return Outcome{}, err
 	}

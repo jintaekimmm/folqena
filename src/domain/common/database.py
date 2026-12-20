@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from domain.common.config import Settings
 
 # server/db/migrations의 가장 큰 번호와 같아야 한다(Go 단위 검사로 확인).
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def create_database_engine(settings: Settings, pool_size: int | None = None) -> AsyncEngine:

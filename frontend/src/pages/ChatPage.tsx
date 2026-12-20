@@ -3,7 +3,7 @@
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
 // 답변은 간단한 Markdown으로 그리고 본문의 [S1]을 누르면 그 출처를 연다. 답변마다 복사, 마지막 답변에는
 // 다시 묻기가 있다. 답변마다 좋음·나쁨으로 평가할 수 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
-// 입력창 위에서 답을 찾을 파일 범위를 고르면 그 범위로 묻고, 답에도 범위를 적는다.
+// 입력창 위에서 답을 찾을 파일 범위와 에이전트를 고르면 그 설정으로 묻고, 답에도 적는다. 답하는 동안 진행 단계를 보여 준다.
 // 멈춘 뒤에는 서버가 모델 호출을 정리했다고 알려 줄 때까지 보내기·다시 묻기를 막는다.
 import {type FormEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams} from 'react-router';
@@ -20,8 +20,8 @@ import {ChatIcon, ChevronRightIcon, CloseIcon, CopyIcon, FileIcon, MenuIcon, Plu
 import {useOpenAppMenu} from '../components/Layout';
 import {ConfirmDialog} from '../components/overlay';
 import ScopePicker, {type ChosenScope, WHOLE_PROJECT, scopeLabel, scopeOfMessage, scopeRequest} from '../components/ScopePicker';
-import {MODE_LABELS, Notice, Tag, formatTime, linkButtonClass} from '../components/ui';
-import type {AnswerStatusView, Conversation, ConversationDetail, Message, Page, SourceView} from '../types';
+import {MODE_LABELS, Notice, Tag, compactSelectClass, formatTime, linkButtonClass} from '../components/ui';
+import type {Agent, AnswerStatusView, Conversation, ConversationDetail, Message, Page, SourceView} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
 
 const EXAMPLE_QUESTIONS = ['이 문서들의 핵심 내용을 요약해 줘', '주요 일정과 기한을 알려 줘', '예산이나 금액이 나오는 부분을 찾아 줘'];
@@ -201,7 +201,7 @@ function Turn({message, ratingPath, onRated, onOpen, onCopy, onAskAgain}: {
     onRated: (message: Message) => void;
     onOpen: (target: DocumentTarget) => void;
     onCopy: (text: string) => void;
-    onAskAgain?: (question: string, scope: ChosenScope) => void;
+    onAskAgain?: (question: string, scope: ChosenScope, agentId: string) => void;
 }) {
     const sourcesOnly = message.status === 'sources_only';
     // 답변 방식(RAG·Agentic) 표시는 문서를 근거로 답한 경우에만 붙인다.
@@ -236,6 +236,7 @@ function Turn({message, ratingPath, onRated, onOpen, onCopy, onAskAgain}: {
                     )}
                     <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 text-xs text-slate-500">
                         {showMode && <Tag tone={message.mode === 'agentic' ? 'violet' : 'slate'}>{MODE_LABELS[message.mode]}</Tag>}
+                        {message.agent && <Tag tone="blue">{message.agent.name}</Tag>}
                         <span>{turnSummary(message)}</span>
                         {message.scope && <span title="질문할 때 고른 검색 범위">· 범위: {scopeLabel(scopeOfMessage(message.scope))}</span>}
                         {message.search_question && <span title="이전 대화를 참고해 다시 쓴 검색어">· 검색어: {message.search_question}</span>}
@@ -248,7 +249,7 @@ function Turn({message, ratingPath, onRated, onOpen, onCopy, onAskAgain}: {
                                 복사
                             </button>
                             {onAskAgain && (
-                                <button type="button" className={TURN_ACTION} onClick={() => onAskAgain(message.question, scopeOfMessage(message.scope))} aria-label="같은 질문 다시 묻기">
+                                <button type="button" className={TURN_ACTION} onClick={() => onAskAgain(message.question, scopeOfMessage(message.scope), message.agent?.id ?? '')} aria-label="같은 질문 다시 묻기">
                                     <RefreshIcon size={13} />
                                     다시 묻기
                                 </button>
@@ -261,14 +262,34 @@ function Turn({message, ratingPath, onRated, onOpen, onCopy, onAskAgain}: {
     );
 }
 
-// 질문을 스트림 API로 보내고 미리 보기 글자를 onPreview로 넘긴 뒤, 저장된 최종 메시지를 돌려준다.
+// 서버가 알려 준 진행 단계를 화면 문구로 바꾼다.
+function stepLabel(step: {kind: string; query?: string}): string {
+    if (step.kind === 'search') {
+        return `"${step.query ?? ''}"(으)로 다시 찾는 중입니다.`;
+    }
+    return step.kind === 'read' ? '찾은 문단의 앞뒤를 읽는 중입니다.' : '찾은 근거로 답을 쓰는 중입니다.';
+}
+
+// 답변 요청 하나에 보낼 내용.
+interface AnswerRequest {
+    question: string;
+    scope: ChosenScope;
+    // 빈 글자면 에이전트 없이 묻는다.
+    agentId: string;
+}
+
+// 질문을 스트림 API로 보내고 미리 보기 글자를 onPreview, 진행 단계를 onStep으로 넘긴 뒤, 저장된 최종 메시지를 돌려준다.
 // 미리 보기는 인용 확인 전 글자라서 화면은 최종 메시지로 바꿔 보여 준다.
-async function streamAnswer(path: string, question: string, scope: ChosenScope, onPreview: (text: string) => void, signal: AbortSignal): Promise<Message> {
+async function streamAnswer(
+    path: string, request: AnswerRequest, onPreview: (text: string) => void, onStep: (label: string) => void, signal: AbortSignal,
+): Promise<Message> {
     let finalMessage: Message | null = null;
     let failure: ApiError | null = null;
-    await postEventStream(path, {question, scope: scopeRequest(scope)}, (event) => {
+    await postEventStream(path, {question: request.question, scope: scopeRequest(request.scope), agent_id: request.agentId || null}, (event) => {
         if (event.name === 'delta') {
             onPreview((event.data as {text: string}).text);
+        } else if (event.name === 'step') {
+            onStep(stepLabel(event.data as {kind: string; query?: string}));
         } else if (event.name === 'done') {
             finalMessage = event.data as Message;
         } else if (event.name === 'error') {
@@ -297,8 +318,8 @@ function StreamingAnswer({text}: {text: string}) {
     );
 }
 
-// 답을 기다리는 동안 보이는 점 세 개.
-function Typing() {
+// 답을 기다리는 동안 보이는 점 세 개와 진행 단계. 단계를 받기 전에는 일반 안내를 보인다.
+function Typing({step}: {step: string}) {
     return (
         <div>
             <div className="py-2.5">
@@ -307,7 +328,7 @@ function Typing() {
                     <span className="typing-dot h-2 w-2 rounded-full bg-current" />
                     <span className="typing-dot h-2 w-2 rounded-full bg-current" />
                 </div>
-                <p className="mt-1.5 text-xs text-slate-500">문서에서 근거를 찾아 답하는 중입니다. 수십 초 걸릴 수 있습니다.</p>
+                <p className="mt-1.5 text-xs text-slate-500">{step || '문서에서 근거를 찾아 답하는 중입니다. 수십 초 걸릴 수 있습니다.'}</p>
             </div>
         </div>
     );
@@ -337,6 +358,11 @@ export default function ChatPage() {
     // 멈춘 답변을 서버가 정리하는 중인지. 정리가 끝날 때까지 새 질문을 보내지 않는다.
     const [stopping, setStopping] = useState(false);
     const [preview, setPreview] = useState('');
+    // 받는 중인 답변의 진행 단계 문구.
+    const [step, setStep] = useState('');
+    const [agents, setAgents] = useState<Agent[]>([]);
+    // 다음 질문에 쓸 에이전트. 빈 글자면 쓰지 않는다.
+    const [agentId, setAgentId] = useState('');
     const [error, setError] = useState('');
     const [opened, setOpened] = useState<DocumentTarget | null>(null);
     const [removing, setRemoving] = useState<Conversation | null>(null);
@@ -372,6 +398,24 @@ export default function ChatPage() {
             current = false;
         };
     }, [statusUrl]);
+
+    // 고를 수 있는 에이전트를 읽는다. 읽지 못하면 고르는 칸을 보이지 않는다(채팅은 그대로 쓸 수 있다).
+    const agentsUrl = `${projectApi(project)}/agents`;
+    useEffect(() => {
+        let current = true;
+        setAgentId('');
+        setAgents([]);
+        getJson<{items: Agent[]}>(agentsUrl)
+            .then((page) => {
+                if (current) {
+                    setAgents(page.items);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            current = false;
+        };
+    }, [agentsUrl]);
 
     // 대화 목록을 다시 읽는다.
     const loadList = useCallback(async () => {
@@ -446,7 +490,7 @@ export default function ChatPage() {
 
     // 질문을 보낸다. 대화가 없으면 먼저 만들고, 답이 끝났을 때 아직 새 대화 화면이면 그 대화로 이동한다.
     // 답을 받는 사이 다른 대화로 옮겼으면 그 화면에 답을 붙이지 않는다(답은 서버의 원래 대화에 저장된다).
-    async function ask(text: string, chosen: ChosenScope = scope) {
+    async function ask(text: string, chosenScope: ChosenScope = scope, chosenAgent: string = agentId) {
         const trimmed = text.trim();
         if (!trimmed || pending || stopping) {
             return;
@@ -458,6 +502,7 @@ export default function ChatPage() {
         setPending(trimmed);
         setPendingOrigin(origin);
         setPreview('');
+        setStep('');
         setQuestion('');
         try {
             let targetId = origin;
@@ -466,7 +511,7 @@ export default function ChatPage() {
                 targetId = created.id;
             }
             answerTarget.current = targetId;
-            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, chosen, (text) => setPreview((previous) => previous + text), abort.signal);
+            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, {question: trimmed, scope: chosenScope, agentId: chosenAgent}, (text) => setPreview((previous) => previous + text), setStep, abort.signal);
             const stillViewingOrigin = viewedConversation.current === origin;
             if (stillViewingOrigin && origin !== null) {
                 // 목록 새로 읽기를 기다리지 않는다. 기다리면 그동안 저장된 메시지와 받는 중 표시가
@@ -728,7 +773,7 @@ export default function ChatPage() {
                         {pending && pendingHere && (
                             <div className="space-y-6">
                                 <Question text={pending} pending />
-                                {preview ? <StreamingAnswer text={preview} /> : <Typing />}
+                                {preview ? <StreamingAnswer text={preview} /> : <Typing step={step} />}
                             </div>
                         )}
                         <div ref={bottomRef} />
@@ -742,7 +787,22 @@ export default function ChatPage() {
                     {pending !== null && !pendingHere && (
                         <p role="status" className="text-center text-[12.5px] text-slate-500">다른 대화에서 답변을 받는 중입니다. 끝나면 질문할 수 있습니다.</p>
                     )}
-                    <ScopePicker base={projectApi(project)} scope={scope} onChange={setScope} disabled={project.archived_at !== null} />
+                    <div className="flex flex-wrap items-center gap-2">
+                        {agents.length > 0 && (
+                            <select
+                                aria-label="에이전트"
+                                title={agents.find((agent) => agent.id === agentId)?.description || '답할 에이전트를 고릅니다'}
+                                value={agentId}
+                                disabled={project.archived_at !== null}
+                                onChange={(event) => setAgentId(event.target.value)}
+                                className={`${compactSelectClass} max-w-[14rem]`}
+                            >
+                                <option value="">에이전트 없음</option>
+                                {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                            </select>
+                        )}
+                        <ScopePicker base={projectApi(project)} scope={scope} onChange={setScope} disabled={project.archived_at !== null} />
+                    </div>
                     <div className="flex items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-3 shadow-[0_2px_8px_-2px_rgb(9_9_11/.08)] focus-within:border-slate-400 focus-within:shadow-[0_0_0_3px_rgb(9_9_11/.06)]">
                         <textarea
                             ref={questionRef}

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"folqena/server/internal/agents"
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/answers"
 	"folqena/server/internal/database"
@@ -57,6 +58,15 @@ type Question struct {
 	Text           string
 	// Scope가 비어 있으면 프로젝트 전체에서 찾는다.
 	Scope search.Scope
+	// AgentID가 nil이면 프로젝트의 답변 방식으로 답한다.
+	AgentID *uuid.UUID
+}
+
+// Progress는 답변 중 화면에 알릴 내용을 받는다. 받지 않을 항목은 nil이다.
+// OnText는 인용을 확인하기 전의 미리 보기 글자, OnStep은 진행 단계를 받는다.
+type Progress struct {
+	OnText func(text string)
+	OnStep func(step answers.Step)
 }
 
 // Service는 대화를 저장하고 질문에 답한다.
@@ -65,6 +75,7 @@ type Service struct {
 	search  *search.Service
 	answers *answers.Service
 	models  *answermodels.Service
+	agents  *agents.Service
 	client  *gateway.Client
 	logger  logging.Logger
 	running runningAnswers
@@ -72,9 +83,10 @@ type Service struct {
 
 // NewService는 서비스를 만든다. client가 nil(답변을 쓰지 않는 설치)이면 모델 없이 근거 문단만 답한다.
 func NewService(
-	store *database.Store, searchService *search.Service, answerService *answers.Service, models *answermodels.Service, client *gateway.Client, logger logging.Logger,
+	store *database.Store, searchService *search.Service, answerService *answers.Service, models *answermodels.Service,
+	agentService *agents.Service, client *gateway.Client, logger logging.Logger,
 ) *Service {
-	return &Service{store: store, search: searchService, answers: answerService, models: models, client: client, logger: logger}
+	return &Service{store: store, search: searchService, answers: answerService, models: models, agents: agentService, client: client, logger: logger}
 }
 
 // List는 내 대화를 최근 순으로 한 쪽 읽고 전체 수를 센다.
@@ -152,8 +164,8 @@ func (s *Service) Delete(ctx context.Context, owner Owner, id uuid.UUID) error {
 }
 
 // Send는 소유를 확인한 대화의 질문에 답하고 메시지를 저장한다. 실행과 모델 호출은 사용량에 남긴다.
-// onText가 있으면 답변을 스트리밍으로 받으며 인용을 확인하기 전의 미리 보기 글자를 넘긴다.
-func (s *Service) Send(ctx context.Context, question Question, onText func(text string)) (sqlcgen.ConversationMessage, error) {
+// progress.OnText가 있으면 답변을 스트리밍으로 받는다.
+func (s *Service) Send(ctx context.Context, question Question, progress Progress) (sqlcgen.ConversationMessage, error) {
 	started := time.Now()
 	var message sqlcgen.ConversationMessage
 	var promptTokens, completionTokens *int64
@@ -165,18 +177,26 @@ func (s *Service) Send(ctx context.Context, question Question, onText func(text 
 		if err != nil {
 			return err
 		}
-		area, err := s.search.Resolve(ctx, question.Owner.ProjectID, question.Scope)
+		agent, err := s.findAgent(ctx, question)
+		if err != nil {
+			return err
+		}
+		agentScope := search.Scope{}
+		if agent != nil {
+			agentScope = agents.ScopeOf(*agent)
+		}
+		area, err := s.search.Resolve(ctx, question.Owner.ProjectID, agentScope, question.Scope)
 		if err != nil {
 			return err
 		}
 		if area.IsEmpty() {
 			return errScopeEmpty
 		}
-		outcome, searchQuestion, err := s.answer(ctx, run, question, area, onText)
+		outcome, searchQuestion, err := s.answer(ctx, run, question, agent, area, progress)
 		if err != nil {
 			return err
 		}
-		message, err = s.save(ctx, question, area, position, outcome, searchQuestion)
+		message, err = s.save(ctx, question, agent, area, position, outcome, searchQuestion)
 		promptTokens, completionTokens = run.Tokens()
 		citations, pageImages = len(outcome.Cited), outcome.PageImages
 		return err
@@ -192,13 +212,13 @@ func (s *Service) Send(ctx context.Context, question Question, onText func(text 
 }
 
 // Stream은 Send와 같지만 다른 요청이 Stop으로 멈출 수 있다. 멈췄으면 409 ANSWER_STOPPED 거부 오류다.
-func (s *Service) Stream(ctx context.Context, question Question, onText func(text string)) (sqlcgen.ConversationMessage, error) {
+func (s *Service) Stream(ctx context.Context, question Question, progress Progress) (sqlcgen.ConversationMessage, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	finished := s.running.add(question.ConversationID, func() { cancel(errStopped) })
 	defer finished()
 
-	message, err := s.Send(ctx, question, onText)
+	message, err := s.Send(ctx, question, progress)
 	if err != nil && errors.Is(context.Cause(ctx), errStopped) {
 		return message, errStopped
 	}
@@ -226,17 +246,56 @@ func (s *Service) nextPosition(ctx context.Context, conversationID uuid.UUID) (i
 	return int32(count), err
 }
 
-// answer는 프로젝트 설정의 모델·방식으로 답한다. 이전 대화가 있으면 먼저 검색용 질문을 다시 쓴다.
-// 모델을 쓸 수 없는 설치나 고른 모델이 없는 프로젝트에서는 근거 문단만 찾는다.
-func (s *Service) answer(
-	ctx context.Context, run *usage.Tracker, question Question, area search.Area, onText func(text string),
-) (answers.Outcome, *string, error) {
+// findAgent는 질문에 고른 에이전트를 읽는다. 고르지 않았으면 nil이다.
+func (s *Service) findAgent(ctx context.Context, question Question) (*sqlcgen.Agent, error) {
+	if question.AgentID == nil {
+		return nil, nil
+	}
+	agent, err := s.agents.Find(ctx, question.Owner.ProjectID, *question.AgentID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &agent, nil
+}
+
+// chooseModel은 답변에 쓸 모델과 방식을 정한다. 에이전트를 골랐는데 쓸 모델이 없으면
+// 409 ANSWER_MODEL_NOT_CONFIGURED이고, 고르지 않았으면 Model이 빈 선택을 돌려준다.
+func (s *Service) chooseModel(ctx context.Context, projectID uuid.UUID, agent *sqlcgen.Agent) (answermodels.Choice, error) {
+	var modelID *uuid.UUID
+	if agent != nil {
+		modelID = agent.CatalogModelID
+	}
 	var choice answermodels.Choice
 	if s.client != nil {
 		var err error
-		if choice, err = s.models.ProjectChoice(ctx, question.Owner.ProjectID); err != nil {
-			return answers.Outcome{}, nil, err
+		if choice, err = s.models.AgentChoice(ctx, projectID, modelID); err != nil {
+			return choice, err
 		}
+	}
+	if agent == nil {
+		return choice, nil
+	}
+
+	if choice.Model == "" {
+		return choice, answers.ErrModelNotConfigured
+	}
+	choice.Mode = answermodels.ModeAgentic
+	if len(agent.Tools) == 0 {
+		choice.Mode = answermodels.ModeRAG
+	}
+
+	return choice, nil
+}
+
+// answer는 프로젝트 설정이나 고른 에이전트의 모델·방식으로 답한다. 이전 대화가 있으면 먼저 검색용 질문을 다시 쓴다.
+// 모델을 쓸 수 없는 설치나 고른 모델이 없는 프로젝트에서는 근거 문단만 찾는다.
+func (s *Service) answer(
+	ctx context.Context, run *usage.Tracker, question Question, agent *sqlcgen.Agent, area search.Area, progress Progress,
+) (answers.Outcome, *string, error) {
+	choice, err := s.chooseModel(ctx, question.Owner.ProjectID, agent)
+	if err != nil {
+		return answers.Outcome{}, nil, err
 	}
 	if choice.Model == "" {
 		outcome, err := s.answers.FindSources(ctx, area, question.Text, sourceCount)
@@ -258,9 +317,13 @@ func (s *Service) answer(
 		asked = parseRewrite(reply.Content, question.Text)
 		searchQuestion = &asked
 	}
-	outcome, err := s.answers.Answer(ctx, caller, answers.Question{
-		Area: area, Text: asked, SourceCount: sourceCount, Choice: choice, OnText: onText,
-	})
+	request := answers.Question{
+		Area: area, Text: asked, SourceCount: sourceCount, Choice: choice, OnText: progress.OnText, OnStep: progress.OnStep,
+	}
+	if agent != nil {
+		request.Agent = &answers.Agent{Instructions: agent.Instructions, Tools: agent.Tools, MaxModelCalls: int(agent.MaxModelCalls)}
+	}
+	outcome, err := s.answers.Answer(ctx, caller, request)
 
 	return outcome, searchQuestion, err
 }
@@ -281,7 +344,7 @@ func (s *Service) recentTurns(ctx context.Context, conversationID uuid.UUID) ([]
 
 // save는 메시지를 저장하고 대화의 갱신 시각과, 첫 질문이면 제목도 바꾼다.
 func (s *Service) save(
-	ctx context.Context, question Question, area search.Area, position int32, outcome answers.Outcome, searchQuestion *string,
+	ctx context.Context, question Question, agent *sqlcgen.Agent, area search.Area, position int32, outcome answers.Outcome, searchQuestion *string,
 ) (sqlcgen.ConversationMessage, error) {
 	citations, err := json.Marshal(answers.ViewSources(outcome.Cited, outcome.Status == answers.SourcesOnly))
 	if err != nil {
@@ -306,6 +369,11 @@ func (s *Service) save(
 		title = &made
 	}
 
+	var agentName *string
+	if agent != nil {
+		agentName = &agent.Name
+	}
+
 	var message sqlcgen.ConversationMessage
 	err = s.store.Write(ctx, func(ctx context.Context, queries *sqlcgen.Queries) (err error) {
 		message, err = queries.InsertConversationMessage(ctx, sqlcgen.InsertConversationMessageParams{
@@ -324,6 +392,8 @@ func (s *Service) save(
 			UsageRunID:     question.RequestID,
 			CreatedAt:      now,
 			Scope:          scope,
+			AgentID:        question.AgentID,
+			AgentName:      agentName,
 		})
 		if err != nil {
 			return err

@@ -36,9 +36,11 @@ LIMIT @message_limit;
 
 -- name: InsertConversationMessage :one
 INSERT INTO conversation_messages (id, conversation_id, position, question, search_question, answer, status, mode,
-                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope)
+                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope,
+                                   agent_id, agent_name)
 VALUES (@id, @conversation_id, @position, @question, sqlc.narg('search_question'), @answer, @status, @mode,
-        @citations, @source_count, @searches, @expanded_terms, @usage_run_id, @created_at, sqlc.narg('scope'))
+        @citations, @source_count, @searches, @expanded_terms, @usage_run_id, @created_at, sqlc.narg('scope'),
+        sqlc.narg('agent_id'), sqlc.narg('agent_name'))
 RETURNING *;
 
 -- name: TouchConversation :exec

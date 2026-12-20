@@ -144,10 +144,12 @@ func (q *Queries) InsertConversation(ctx context.Context, arg InsertConversation
 
 const insertConversationMessage = `-- name: InsertConversationMessage :one
 INSERT INTO conversation_messages (id, conversation_id, position, question, search_question, answer, status, mode,
-                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope)
+                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope,
+                                   agent_id, agent_name)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at
+        $9, $10, $11, $12, $13, $14, $15,
+        $16, $17)
+RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at, agent_id, agent_name
 `
 
 type InsertConversationMessageParams struct {
@@ -166,6 +168,8 @@ type InsertConversationMessageParams struct {
 	UsageRunID     uuid.UUID
 	CreatedAt      time.Time
 	Scope          []byte
+	AgentID        *uuid.UUID
+	AgentName      *string
 }
 
 func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConversationMessageParams) (ConversationMessage, error) {
@@ -185,6 +189,8 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		arg.UsageRunID,
 		arg.CreatedAt,
 		arg.Scope,
+		arg.AgentID,
+		arg.AgentName,
 	)
 	var i ConversationMessage
 	err := row.Scan(
@@ -207,12 +213,14 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		&i.RatingReason,
 		&i.RatingComment,
 		&i.RatedAt,
+		&i.AgentID,
+		&i.AgentName,
 	)
 	return i, err
 }
 
 const listConversationMessages = `-- name: ListConversationMessages :many
-SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
+SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at, agent_id, agent_name FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
 `
 
 func (q *Queries) ListConversationMessages(ctx context.Context, conversationID uuid.UUID) ([]ConversationMessage, error) {
@@ -244,6 +252,8 @@ func (q *Queries) ListConversationMessages(ctx context.Context, conversationID u
 			&i.RatingReason,
 			&i.RatingComment,
 			&i.RatedAt,
+			&i.AgentID,
+			&i.AgentName,
 		); err != nil {
 			return nil, err
 		}
@@ -303,7 +313,7 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 }
 
 const listRatedMessages = `-- name: ListRatedMessages :many
-SELECT message.id, message.conversation_id, message.position, message.question, message.search_question, message.answer, message.status, message.mode, message.citations, message.source_count, message.searches, message.usage_run_id, message.created_at, message.expanded_terms, message.scope, message.rating, message.rating_reason, message.rating_comment, message.rated_at
+SELECT message.id, message.conversation_id, message.position, message.question, message.search_question, message.answer, message.status, message.mode, message.citations, message.source_count, message.searches, message.usage_run_id, message.created_at, message.expanded_terms, message.scope, message.rating, message.rating_reason, message.rating_comment, message.rated_at, message.agent_id, message.agent_name
 FROM conversation_messages AS message
 JOIN conversations AS conversation ON conversation.id = message.conversation_id
 WHERE conversation.project_id = $1 AND message.rating IS NOT NULL
@@ -358,6 +368,8 @@ func (q *Queries) ListRatedMessages(ctx context.Context, arg ListRatedMessagesPa
 			&i.ConversationMessage.RatingReason,
 			&i.ConversationMessage.RatingComment,
 			&i.ConversationMessage.RatedAt,
+			&i.ConversationMessage.AgentID,
+			&i.ConversationMessage.AgentName,
 		); err != nil {
 			return nil, err
 		}
@@ -412,7 +424,7 @@ UPDATE conversation_messages
 SET rating = $1::text, rating_reason = $2, rating_comment = $3,
     rated_at = CASE WHEN $1::text IS NULL THEN NULL ELSE clock_timestamp() END
 WHERE id = $4 AND conversation_id = $5
-RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at
+RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at, agent_id, agent_name
 `
 
 type SetMessageRatingParams struct {
@@ -453,6 +465,8 @@ func (q *Queries) SetMessageRating(ctx context.Context, arg SetMessageRatingPara
 		&i.RatingReason,
 		&i.RatingComment,
 		&i.RatedAt,
+		&i.AgentID,
+		&i.AgentName,
 	)
 	return i, err
 }

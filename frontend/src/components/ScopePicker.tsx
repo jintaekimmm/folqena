@@ -89,7 +89,7 @@ export function scopeLabel(scope: ChosenScope): string {
 }
 
 // 고른 파일을 이름으로 찾아 켜고 끄는 목록.
-function FileChoices({base, chosen, onToggle}: {base: string; chosen: ScopeDocument[]; onToggle: (document: ScopeDocument) => void}) {
+export function FileChoices({base, chosen, onToggle}: {base: string; chosen: ScopeDocument[]; onToggle: (document: ScopeDocument) => void}) {
     const [query, setQuery] = useState('');
     const [files, setFiles] = useState<ScopeDocument[] | null>(null);
     const [error, setError] = useState('');
@@ -158,7 +158,7 @@ function FileChoices({base, chosen, onToggle}: {base: string; chosen: ScopeDocum
 }
 
 // 프로젝트의 태그를 켜고 끄는 단추들. 태그가 없으면 붙이는 곳을 알려 준다.
-function TagChoices({base, chosen, onToggle}: {base: string; chosen: string[]; onToggle: (tag: string) => void}) {
+export function TagChoices({base, chosen, onToggle}: {base: string; chosen: string[]; onToggle: (tag: string) => void}) {
     const [tags, setTags] = useState<DocumentTag[] | null>(null);
     const [error, setError] = useState('');
 
