@@ -10,6 +10,7 @@ from docling_core.types.doc.document import DoclingDocument
 from docling_core.types.doc.page import TextCell
 
 from domain.common.recognition import RecognitionLine
+from worker.document_json import document_fields
 from worker.restoration_selection import (
     MAX_RESTORATION_COMPARISONS,
     RestorationDuplicate,
@@ -290,7 +291,7 @@ def build_structure_payload(
         "recognition": recognition.model_dump(mode="json"),
         "checksum": hashlib.sha256(content).hexdigest(),
         "parser": {"name": "docling-structure", "version": "2.150.1"},
-        "document": document.export_to_dict(),
+        "document": document_fields(document),
         "ocr": runtime,
         "structure": {
             "policy": STRUCTURE_POLICY,

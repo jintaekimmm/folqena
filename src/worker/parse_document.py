@@ -21,15 +21,15 @@ import resource
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from docling_core.types.doc.document import DoclingDocument
 from pydantic import ValidationError
 
 from domain.common.logging import exception_fields
 from domain.common.reading import build_reading_result
 from domain.common.recognition import RecognitionResult
 from worker.converted_document import ConvertedDocument, quality_of
+from worker.document_json import document_fields
 from worker.legacy_office import (
     CONVERSIONS,
     MAX_CONVERTED_BYTES,
@@ -84,24 +84,6 @@ STRUCTURE_PRELOAD_MODULES = (
 )
 # 대기 모드에서 stdin으로 받는 작업 한 줄(경로 세 개의 JSON)의 최대 길이.
 MAX_REQUEST_BYTES = 4096
-
-
-def document_fields(document: DoclingDocument) -> dict[str, Any]:
-    """
-    결과에 저장할 문서 JSON을 만든다.
-
-    표의 grid는 칸 목록(table_cells)으로 다시 계산되는 값이다. 함께 저장하면 표가 큰 문서의 결과가
-    두 배가 되므로 뺀다.
-
-    :param document: 변환을 마친 문서.
-    :return: JSON으로 쓸 수 있는 값.
-    """
-
-    fields = document.export_to_dict()
-    for table in fields["tables"]:
-        table["data"].pop("grid", None)
-
-    return fields
 
 
 def convert_document(input_path: Path, content: bytes, limits: ParseLimits) -> ConvertedDocument:
