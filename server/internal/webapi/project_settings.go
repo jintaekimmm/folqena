@@ -70,8 +70,8 @@ func (h *Handler) showProjectSettings(c *gin.Context, access projects.Access) {
 	c.PureJSON(http.StatusOK, view)
 }
 
-// saveProjectSettings는 프로젝트의 답변 모델·방식과 질문 확장, 쪽 그림 사용을 바꾼다.
-// 쪽 그림을 켜면 모델이 그림을 읽는지 시험하므로 모델을 처음 불러오는 시간만큼 걸릴 수 있다.
+// saveProjectSettings는 프로젝트의 답변 모델·방식과 질문 확장, 페이지 이미지 사용을 바꾼다.
+// 페이지 이미지를 켜면 모델이 그림을 읽는지 시험하므로 모델을 처음 불러오는 시간만큼 걸릴 수 있다.
 func (h *Handler) saveProjectSettings(c *gin.Context, access projects.Access) {
 	body := httpapi.ReadBody(c, "model_id", "answer_mode", "query_expansion", "page_images")
 	body.Require("model_id")

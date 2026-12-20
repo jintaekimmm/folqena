@@ -287,9 +287,11 @@ async def test_browser_api_key_card_create_use_and_revoke() -> None:
         project_id = await open_project(page)
         await page.goto(f"{WEB}/projects/{project_id}/settings")
 
-        # 답변 모델이 없으면 쪽 그림을 켤 수 없고 이유가 보인다.
-        answers = page.locator("section").filter(has=page.get_by_label("원본 쪽 그림 함께 보내기"))
-        await answers.get_by_label("원본 쪽 그림 함께 보내기").check()
+        # 답변 모델이 없으면 페이지 이미지를 켤 수 없고 이유가 보인다.
+        answers = page.locator("section").filter(
+            has=page.get_by_label("원본 페이지 이미지 함께 보내기")
+        )
+        await answers.get_by_label("원본 페이지 이미지 함께 보내기").check()
         await page.screenshot(path="/artifacts/project-answer-settings.png", full_page=True)
         await answers.get_by_role("button", name="변경 저장").click()
         await expect(page.get_by_text("답변 모델이 아직 없습니다.").first).to_be_visible()

@@ -47,7 +47,7 @@ var (
 
 // Outcome은 답변 결과다. Cited는 확인된 인용, Sources는 모델에 넘긴 출처 전체다.
 // Searches는 agentic 방식이 쓴 검색어, ExtraTerms는 키워드 검색에 덧붙인 말이다.
-// PageImages는 모델에 함께 보낸 쪽 그림 수다.
+// PageImages는 모델에 함께 보낸 페이지 이미지 수다.
 type Outcome struct {
 	Status           Status
 	Answer           string
@@ -78,7 +78,7 @@ type Service struct {
 	logger    logging.Logger
 }
 
-// NewService는 답변 서비스를 만든다. documents와 pages는 쪽 그림을 켠 프로젝트에서만 쓴다.
+// NewService는 답변 서비스를 만든다. documents와 pages는 페이지 이미지를 켠 프로젝트에서만 쓴다.
 func NewService(searchService *search.Service, documentService *documents.Service, pages *preview.Renderer, logger logging.Logger) *Service {
 	return &Service{search: searchService, documents: documentService, pages: pages, logger: logger}
 }

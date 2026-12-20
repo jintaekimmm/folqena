@@ -219,7 +219,7 @@ export default function OverviewPage() {
                                 <dd className="font-medium text-slate-900">{settings.data.query_expansion ? '사용' : '사용 안 함'}</dd>
                             </div>
                             <div className="flex justify-between gap-3">
-                                <dt className="text-slate-500">원본 쪽 그림</dt>
+                                <dt className="text-slate-500">원본 페이지 이미지</dt>
                                 <dd className="font-medium text-slate-900">{settings.data.page_images ? '사용' : '사용 안 함'}</dd>
                             </div>
                         </dl>

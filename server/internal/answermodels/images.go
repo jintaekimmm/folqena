@@ -31,7 +31,7 @@ var (
 	errImagesNotRead    = refusal.New(http.StatusUnprocessableEntity, "ANSWER_MODEL_CANNOT_READ_IMAGES")
 )
 
-// testNewImages는 쪽 그림을 새로 켜거나 모델이 달라질 때만 그 모델로 그림 시험을 한다.
+// testNewImages는 페이지 이미지를 새로 켜거나 모델이 달라질 때만 그 모델로 그림 시험을 한다.
 func (s *Service) testNewImages(ctx context.Context, requestID, projectID uuid.UUID, modelID *uuid.UUID) error {
 	var current Choice
 	var wanted string

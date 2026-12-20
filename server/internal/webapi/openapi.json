@@ -756,7 +756,7 @@
           },
           "page_image_count": {
             "type": "integer",
-            "description": "모델에 함께 보낸 원본 쪽 그림 수."
+            "description": "모델에 함께 보낸 원본 페이지 이미지 수."
           }
         },
         "additionalProperties": false,

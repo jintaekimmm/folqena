@@ -302,15 +302,15 @@ export default function ProjectSettingsPage() {
                     />
                 </SettingRow>
                 <SettingRow
-                    title="원본 쪽 그림"
-                    description="찾은 문단이 있는 PDF·이미지의 원본 쪽을 최대 3장까지 답변 모델에 함께 보냅니다. 표·도표 질문에 도움이 될 수 있지만 답변이 2배쯤 오래 걸립니다."
+                    title="원본 페이지 이미지"
+                    description="답변 모델에 찾은 문단의 글자와 함께 그 문단이 있는 페이지의 이미지를 최대 3장 보냅니다(PDF·PNG·JPEG 문서). 표·도표 질문에 도움이 될 수 있지만 답변이 2배쯤 오래 걸립니다."
                 >
                     <Toggle
                         checked={pageImages}
                         disabled={locked}
                         onChange={setPageImages}
-                        title="원본 쪽 그림 함께 보내기"
-                        description="그림을 읽는 모델에서만 켤 수 있으며, 저장할 때 확인합니다. 외부 모델을 쓰면 쪽 그림도 그 제공자에게 보냅니다."
+                        title="원본 페이지 이미지 함께 보내기"
+                        description="이미지를 읽는 모델에서만 켤 수 있으며, 저장할 때 확인합니다. 외부 모델을 쓰면 페이지 이미지도 그 제공자에게 보냅니다."
                     />
                 </SettingRow>
             </Card>

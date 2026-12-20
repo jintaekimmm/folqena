@@ -563,8 +563,8 @@ async def test_models_are_registered_tested_and_removed() -> None:
 @pytest.mark.asyncio
 async def test_page_images_are_sent_only_to_models_that_read_them() -> None:
     """
-    그림을 읽는 모델에서만 쪽 그림을 켤 수 있고, 켜면 마지막 답변 호출에만 원본 쪽이 들어가는지
-    확인한다. 켠 뒤 그림을 거절하면 글자만으로 다시 부르지 않고 실패하는지도 확인한다.
+    그림을 읽는 모델에서만 페이지 이미지를 켤 수 있고, 켜면 마지막 답변 호출에만 원본 쪽이
+    들어가는지 확인한다. 켠 뒤 그림을 거절하면 글자만으로 다시 부르지 않고 실패하는지도 확인한다.
 
     :return: 없음.
     """
@@ -582,7 +582,7 @@ async def test_page_images_are_sent_only_to_models_that_read_them() -> None:
 
         def choice(name: str) -> dict[str, Any]:
             """
-            쪽 그림을 켜고 모델을 고른 설정을 만든다.
+            페이지 이미지를 켜고 모델을 고른 설정을 만든다.
 
             :param name: 등록한 모델 이름.
             :return: 설정 저장 요청 본문.

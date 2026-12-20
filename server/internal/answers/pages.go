@@ -9,7 +9,7 @@ import (
 	"folqena/server/internal/preview"
 )
 
-// maxPageImages는 답변 한 번에 함께 보내는 쪽 그림 수다. 평가(결정 0127)와 같은 값이다.
+// maxPageImages는 답변 한 번에 함께 보내는 페이지 이미지 수다. 품질을 평가한 값과 같다.
 const maxPageImages = 3
 
 // page는 그림으로 보낼 원본의 한 쪽이다. resultKey는 출처 문단을 만든 분석 결과다.

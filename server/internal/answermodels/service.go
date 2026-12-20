@@ -199,7 +199,7 @@ type NewChoice struct {
 }
 
 // SaveProjectChoice는 프로젝트의 선택을 감사 기록과 함께 저장한다.
-// 쪽 그림을 새로 켜거나 켠 채로 모델을 바꾸면 그 모델이 그림을 읽는지 먼저 시험하고, 읽지 못하면 저장하지 않는다.
+// 페이지 이미지를 새로 켜거나 켠 채로 모델을 바꾸면 그 모델이 그림을 읽는지 먼저 시험하고, 읽지 못하면 저장하지 않는다.
 func (s *Service) SaveProjectChoice(ctx context.Context, requestID, actorID, projectID uuid.UUID, chosen NewChoice) error {
 	if chosen.PageImages {
 		if err := s.testNewImages(ctx, requestID, projectID, chosen.ModelID); err != nil {

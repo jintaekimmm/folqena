@@ -111,7 +111,7 @@ func neutralize(text string) string {
 	return boundaryPattern.ReplaceAllString(text, "(${1}source")
 }
 
-// answerMessages는 지시, 번호를 붙인 출처, 질문으로 모델 입력을 만든다. images는 출처의 원본 쪽 그림이다.
+// answerMessages는 지시, 번호를 붙인 출처, 질문으로 모델 입력을 만든다. images는 출처의 원본 페이지 이미지다.
 func answerMessages(question string, sources []Source, images [][]byte) []gateway.Message {
 	blocks := make([]string, 0, len(sources))
 	for _, source := range sources {
