@@ -21,9 +21,15 @@ OpenAI API·Claude API 같은 외부 제공자를 등록하지 못하게 하려�
 
 ## 모델 실행 위치
 
-CPU만 있는 서버에서는 8B 모델로도 답변이 제한 시간(180초) 안에 끝나지 않는다. GPU 장비에서 Ollama나 vLLM 같은 OpenAI 호환 서버를 실행해 그 주소로 등록하거나, 외부 제공자를 쓴다.
+CPU만 있는 서버에서는 8B 모델로도 답변 하나에 1분 가까이 걸리고, 느린 CPU에서는 제한 시간(180초)을 넘긴다([CPU·GPU 성능](performance.md)). GPU 장비에서 Ollama나 vLLM 같은 OpenAI 호환 서버를 실행해 그 주소로 등록하거나, 외부 제공자를 쓴다.
 
-Folqena 서버에 GPU가 있으면 선택 서비스 `model-server`(Ollama)를 함께 실행할 수 있다.
+Folqena 서버에 GPU가 있으면 선택 서비스 `model-server`(Ollama)를 함께 실행할 수 있다. 서버에 NVIDIA 드라이버와 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)이 있어야 한다. 먼저 컨테이너에서 GPU가 보이는지 확인한다.
+
+```sh
+docker run --rm --gpus all ubuntu:24.04 nvidia-smi
+```
+
+GPU 이름이 나오면 모델 서버를 실행한다.
 
 ```sh
 GPU_ENABLED=true docker/compose LOCAL --profile models up -d --wait model-server

@@ -139,6 +139,7 @@ Detailed documentation is written in Korean.
 | --- | --- |
 | Installation, backup, upgrade, troubleshooting | [docs/operations.md](docs/operations.md) |
 | Answer models | [docs/answer-models.md](docs/answer-models.md) |
+| CPU and GPU performance | [docs/performance.md](docs/performance.md) |
 | Document formats and processing, OCR | [docs/documents.md](docs/documents.md) |
 | Search, answers, chat, related keywords | [docs/search.md](docs/search.md) |
 | Accounts, roles, API keys | [docs/auth.md](docs/auth.md) |
