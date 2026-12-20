@@ -8,6 +8,8 @@
 - ZIP: 안의 파일이 하나씩 목록에 들어가고 건너뛴 파일의 이유가 보이며, 한글 문서의 본문과 표가
   분석 화면에 보이는지 본다.
 - 문서 비교: 고른 두 파일의 바뀐 곳과 강조된 낱말이 보이고, 출처를 누르면 문서 서랍이 열리는지 본다.
+- 태그와 검색 범위: 파일에 붙인 태그로 목록을 거르고, 채팅에서 고른 파일·태그·날짜가 질문과 함께
+  전송되고 답에 표시되는지 본다.
 - 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
@@ -33,6 +35,7 @@ import ssl
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from io import BytesIO
+from typing import Any
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -270,6 +273,96 @@ async def test_browser_compares_two_selected_files() -> None:
 
 
 @pytest.mark.asyncio
+async def test_browser_tags_files_and_limits_the_chat_scope() -> None:
+    """
+    파일에 태그를 붙여 목록을 거르고, 채팅에서 파일·태그·올린 날짜로 범위를 좁혀 묻는다.
+
+    질문과 함께 보낸 조건(끝 날짜는 다음 날 0시 전), 답에 적힌 범위, 같은 질문을 다시 물을 때
+    그 답의 범위를 다시 쓰는지, 범위를 지우면 전체로 묻는지 확인한다. 대화 API는 고정 응답이다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True, timezone_id="Asia/Seoul")
+        page = await context.new_page()
+        project_id = await open_project(page)
+        for name in ("scope-a.docx", "scope-b.docx"):
+            files: list[FilePayload] = [
+                {
+                    "name": name,
+                    "mimeType": "application/octet-stream",
+                    "buffer": make_rules_docx(
+                        [f"제1조({name}) 범위 확인용 문서이다."], [("구분",)]
+                    ),
+                }
+            ]
+            await page.locator("#document-file").set_input_files(files)
+            await page.get_by_role("button", name="업로드", exact=True).click()
+            await expect(document_row(page, name)).to_contain_text(FINISHED_LABEL, timeout=60000)
+
+        await document_row(page, "scope-a.docx").get_by_role("checkbox").check()
+        await page.get_by_role("button", name="태그", exact=True).click()
+        dialog = page.get_by_role("dialog")
+        await dialog.get_by_label("새 태그").fill("여비, 시행 중")
+        await dialog.get_by_role("button", name="추가", exact=True).click()
+        await expect(dialog.get_by_role("list", name="붙일 태그")).to_contain_text("시행 중")
+        await dialog.get_by_role("button", name="저장").click()
+        await expect(dialog).to_have_count(0)
+
+        await page.get_by_role("button", name="#여비").click()
+        await expect(document_row(page, "scope-b.docx")).to_have_count(0)
+        await expect(document_row(page, "scope-a.docx")).to_be_visible()
+        await page.screenshot(path="/artifacts/files-tags.png", full_page=True)
+        await page.get_by_role("button", name="태그 여비 거르기 끄기").click()
+        await expect(document_row(page, "scope-b.docx")).to_be_visible()
+
+        sent: list[dict[str, Any]] = []
+        page.on(
+            "request",
+            lambda request: (
+                sent.append(json.loads(request.post_data or "{}"))
+                if request.url.endswith("/messages/stream")
+                else None
+            ),
+        )
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+        await page.get_by_role("button", name="검색 범위: 프로젝트 전체").click()
+        dialog = page.get_by_role("dialog")
+        await dialog.get_by_label("scope-a.docx").check()
+        await dialog.get_by_role("button", name="여비").click()
+        await dialog.get_by_label("올린 날짜(까지)").fill("2026-12-31")
+        await page.screenshot(path="/artifacts/chat-scope-dialog.png")
+        await dialog.get_by_role("button", name="적용").click()
+        await expect(page.get_by_role("button", name="검색 범위: scope-a.docx")).to_be_visible()
+
+        await ask(page, ANSWERED_QUESTION)
+        answered = page.locator("div.space-y-6").filter(has_text=ANSWERED_QUESTION)
+        await expect(answered).to_contain_text("#여비 · 올린 날짜 처음 ~ 2026-12-31")
+        await page.screenshot(path="/artifacts/chat-scope-answer.png")
+
+        # 입력창의 범위를 지워도 다시 묻기는 그 답의 범위를 쓴다.
+        await page.get_by_role("button", name="검색 범위 지우기").click()
+        await page.get_by_role("button", name="같은 질문 다시 묻기").click()
+        await expect(answered).to_have_count(2)
+        await ask(page, GREETING_QUESTION)
+        await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
+
+        chosen = sent[0]["scope"]
+        assert len(chosen["document_ids"]) == 1
+        assert chosen["tags"] == ["여비"]
+        assert chosen["uploaded_from"] is None
+        assert chosen["uploaded_before"] == "2026-12-31T15:00:00.000Z"
+        assert [item["scope"] for item in sent] == [chosen, chosen, None]
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
 async def test_browser_file_list_shows_page_progress() -> None:
     """
     실제 업로드한 문서의 목록 응답을 분석 중·진행 쪽수로 바꿔, 파일 목록에 "3/12쪽"이 보이고
@@ -438,6 +531,7 @@ def stub_message(question: str, position: int) -> dict[str, object] | None:
         "searches": [],
         "expanded_terms": [],
         "created_at": now,
+        "scope": None,
     }
 
     if question == MARKDOWN_QUESTION:
@@ -534,7 +628,8 @@ def conversation_stub(
             await route.fulfill(status=201, json=conversations[conversation_id])
         elif path.endswith("/messages/stream") and request.method == "POST":
             conversation_id = path.removeprefix(f"{base}/").removesuffix("/messages/stream")
-            question = json.loads(request.post_data or "{}")["question"]
+            asked = json.loads(request.post_data or "{}")
+            question = asked["question"]
             if question == SLOW_QUESTION:
                 await asyncio.sleep(SLOW_ANSWER_SECONDS)
             message = stub_message(question, len(messages[conversation_id]) + 1)
@@ -542,6 +637,10 @@ def conversation_stub(
                 error = {"code": "ANSWER_MODEL_UNAVAILABLE", "status": 502}
                 body = sse([("error", error)])
             else:
+                # 실제 서버처럼 고른 범위를 메시지에 남긴다. 파일 이름은 ID로 대신한다.
+                if scope := asked["scope"]:
+                    chosen = [{"id": item, "filename": item} for item in scope.pop("document_ids")]
+                    message["scope"] = scope | {"documents": chosen}
                 messages[conversation_id].append(message)
                 answer = str(message["answer"])
                 deltas = [("delta", {"text": answer[:5]}), ("delta", {"text": answer[5:]})]

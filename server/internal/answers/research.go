@@ -59,7 +59,7 @@ func sourceID(number int) string {
 // 고른 것이 없거나 한도에 닿으면 첫 검색 결과를 쓴다. 프로젝트와 문서는 서버가 정하고 모델은 검색어와 번호만 정한다.
 func (s *Service) research(ctx context.Context, caller *gateway.Caller, question Question, extraTerms []string) ([]Source, []string, error) {
 	notes := &researchNotes{}
-	found, err := s.lookUp(ctx, notes, question.ProjectID, question.Text, extraTerms, firstResults)
+	found, err := s.lookUp(ctx, notes, question.Area, question.Text, extraTerms, firstResults)
 	if err != nil || len(notes.passages) == 0 {
 		return nil, notes.searches, err
 	}
@@ -87,7 +87,7 @@ func (s *Service) research(ctx context.Context, caller *gateway.Caller, question
 
 		messages = append(messages, gateway.Message{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls})
 		for _, call := range reply.ToolCalls {
-			output, err := s.runTool(ctx, notes, question.ProjectID, call.Function)
+			output, err := s.runTool(ctx, notes, question.Area, call.Function)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -99,7 +99,7 @@ func (s *Service) research(ctx context.Context, caller *gateway.Caller, question
 }
 
 // runTool은 도구 호출의 이름과 인자를 확인해 실행한다. 잘못된 호출은 모델에 안내 문구로 알린다.
-func (s *Service) runTool(ctx context.Context, notes *researchNotes, projectID uuid.UUID, call gateway.ToolFunction) (string, error) {
+func (s *Service) runTool(ctx context.Context, notes *researchNotes, area search.Area, call gateway.ToolFunction) (string, error) {
 	query, label, err := parseTool(call)
 	switch {
 	case err != nil:
@@ -112,7 +112,7 @@ func (s *Service) runTool(ctx context.Context, notes *researchNotes, projectID u
 		return "이미 같은 검색어로 찾았다. 다른 표현으로 검색하거나 DONE 형식으로 끝내라.", nil
 	}
 
-	return s.lookUp(ctx, notes, projectID, query, nil, toolResults)
+	return s.lookUp(ctx, notes, area, query, nil, toolResults)
 }
 
 // parseTool은 도구 인자를 읽는다. search_documents면 query, read_neighbors면 label만 채운다.
@@ -148,13 +148,13 @@ func parseTool(call gateway.ToolFunction) (query, label string, err error) {
 }
 
 // lookUp은 검색해 새 문단을 더하고 모델에 보여 줄 글을 만든다. 동의어와 extraTerms는 키워드 검색에만 쓴다.
-func (s *Service) lookUp(ctx context.Context, notes *researchNotes, projectID uuid.UUID, query string, extraTerms []string, size int) (string, error) {
+func (s *Service) lookUp(ctx context.Context, notes *researchNotes, area search.Area, query string, extraTerms []string, size int) (string, error) {
 	notes.searches = append(notes.searches, query)
-	synonyms, err := s.search.Synonyms(ctx, projectID, query)
+	synonyms, err := s.search.Synonyms(ctx, area.ProjectID, query)
 	if err != nil {
 		return "", err
 	}
-	passages, err := s.search.Passages(ctx, projectID, query, unique(append(synonyms, extraTerms...)), size)
+	passages, err := s.search.Passages(ctx, area, query, unique(append(synonyms, extraTerms...)), size)
 	if err != nil {
 		return "", err
 	}

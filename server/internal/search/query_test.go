@@ -5,9 +5,12 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"folqena/server/internal/database/sqlcgen"
 )
 
 // TestBuildBodyMatchesSharedFixture는 평가로 정한 검색식을 담은 기준 파일의 요청 본문과 같은지 확인한다.
@@ -35,7 +38,7 @@ func TestBuildBodyMatchesSharedFixture(t *testing.T) {
 	}
 
 	for _, item := range fixture.Cases {
-		encoded, err := json.Marshal(buildBody(item.Query, item.Mode, fixture.ProjectID, item.ExtraTerms, item.QueryVector))
+		encoded, err := json.Marshal(buildBody(item.Query, item.Mode, WholeProject(fixture.ProjectID), item.ExtraTerms, item.QueryVector))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,5 +86,32 @@ func TestSearchPipelineName(t *testing.T) {
 		if _, err := searchPipelineName(index); err == nil {
 			t.Errorf("%s was accepted", index)
 		}
+	}
+}
+
+// TestAreaLimitsEveryCandidateQuery는 좁힌 범위가 키워드와 벡터 후보 단계에 모두 들어가는지,
+// 맞는 문서가 없는 범위를 프로젝트 전체와 구분하는지 확인한다.
+func TestAreaLimitsEveryCandidateQuery(t *testing.T) {
+	projectID, chosen, other := uuid.New(), uuid.New(), uuid.New()
+	area := Area{ProjectID: projectID, isLimited: true, documents: []sqlcgen.FindDocumentsInScopeRow{{ID: chosen}}}
+
+	encoded, err := json.Marshal(buildBody("출장비", Hybrid, area, nil, []float32{1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	condition := `{"terms":{"document_id":["` + chosen.String() + `"]}}`
+	if count := strings.Count(string(encoded), condition); count != 2 {
+		t.Errorf("expected the filter in 2 queries, got %d: %s", count, encoded)
+	}
+	if !area.contains(chosen) || area.contains(other) || area.IsEmpty() {
+		t.Error("area does not match the chosen document")
+	}
+
+	nothing := Area{ProjectID: projectID, isLimited: true}
+	if !nothing.IsEmpty() || nothing.contains(chosen) {
+		t.Error("an empty scope must not mean the whole project")
+	}
+	if whole := WholeProject(projectID); whole.IsEmpty() || !whole.contains(other) {
+		t.Error("the whole project must contain every document")
 	}
 }

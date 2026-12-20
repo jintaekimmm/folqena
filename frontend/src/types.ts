@@ -86,6 +86,26 @@ export interface DocumentStatus {
     // 분석 중인 PDF의 글자 인식을 마친 쪽 수와 전체 쪽수. 분석 중이 아니거나 모르면 null.
     parse_pages_done: number | null;
     parse_pages_total: number | null;
+    tags: string[];
+}
+
+// 프로젝트에서 쓰는 태그와 그 태그가 붙은 파일 수.
+export interface DocumentTag {
+    tag: string;
+    documents: number;
+}
+
+export interface ScopeDocument {
+    id: string;
+    filename: string;
+}
+
+// 질문할 때 고른 검색 범위. uploaded_before는 포함하지 않는 시각이다.
+export interface MessageScope {
+    documents: ScopeDocument[];
+    tags: string[];
+    uploaded_from: string | null;
+    uploaded_before: string | null;
 }
 
 // 비교한 글의 출처. 쪽이 없는 형식(DOCX 등)이면 page_nos가 비어 있다.
@@ -186,6 +206,8 @@ export interface Message {
     searches: string[];
     expanded_terms: string[];
     created_at: string;
+    // null이면 프로젝트 전체에서 찾은 질문이다.
+    scope: MessageScope | null;
 }
 
 export interface ConversationDetail {

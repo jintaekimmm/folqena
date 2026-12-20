@@ -292,6 +292,46 @@ async def test_chat_answers_and_rewrites_the_next_question() -> None:
 
 
 @pytest.mark.asyncio
+async def test_question_keeps_the_chosen_scope() -> None:
+    """
+    고른 범위로 답하고 그 범위를 메시지에 저장하는지, 범위에 맞는 문서가 없으면 모델을 부르지 않고
+    거부하는지 확인한다. 거부한 질문은 저장하지 않는다.
+
+    :return: 없음.
+    """
+
+    async with chat_project() as project:
+        conversation = await project.conversation()
+        whole = await project.api.post(f"{conversation}/messages", json={"question": "기한은?"})
+        assert whole.json()["scope"] is None
+
+        chosen = await project.api.post(
+            f"{conversation}/messages",
+            json={"question": "기한은?", "scope": {"document_ids": [project.document_id]}},
+        )
+        assert chosen.status_code == 200, chosen.text
+        assert chosen.json()["status"] == "answered"
+        assert chosen.json()["scope"] == {
+            "documents": [{"id": project.document_id, "filename": "여비 규정.docx"}],
+            "tags": [],
+            "uploaded_from": None,
+            "uploaded_before": None,
+        }
+
+        request_id = str(uuid4())
+        refused = await project.api.post(
+            f"{conversation}/messages",
+            json={"question": "기한은?", "scope": {"tags": ["없는 태그"]}},
+            headers={"X-Request-ID": request_id},
+        )
+        assert refused.status_code == 409
+        assert refused.json() == {"detail": {"code": "SEARCH_SCOPE_EMPTY"}}
+        assert await calls_of(request_id) == []
+        detail = (await project.api.get(conversation)).json()
+        assert detail["messages"] == [whole.json(), chosen.json()]
+
+
+@pytest.mark.asyncio
 async def test_stream_sends_previews_and_the_saved_message() -> None:
     """
     스트림이 조각을 차례로 보내고 저장한 메시지로 끝나는지, 대화 표식을 숨기는지 확인한다.

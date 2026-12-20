@@ -61,6 +61,7 @@ type documentItem struct {
 	Status     string    `json:"status"`
 	Readable   bool      `json:"readable"`
 	UploadedAt string    `json:"uploaded_at"`
+	Tags       []string  `json:"tags"`
 }
 
 type documentPart struct {
@@ -105,6 +106,7 @@ func (t tools) searchDocuments(ctx context.Context, arguments searchArguments, f
 		Query:     arguments.Query,
 		Mode:      arguments.Mode,
 		Size:      arguments.Size,
+		Scope:     arguments.Scope,
 	})
 	if err != nil {
 		return nil, asToolError(err)
@@ -143,6 +145,7 @@ func (t tools) listDocuments(ctx context.Context, arguments listArguments, from 
 			Status:     row.Status,
 			Readable:   documents.IsReadable(row.Status),
 			UploadedAt: isoTime(row.CreatedAt),
+			Tags:       row.Tags,
 		})
 	}
 

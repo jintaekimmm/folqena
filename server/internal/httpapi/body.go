@@ -121,6 +121,61 @@ func (b *Body) TextGroups(name string, maxGroups, maxLength int) [][]string {
 	return texts
 }
 
+// Texts는 문자열 배열을 읽는다. 앞뒤 공백을 빼고 같은 값은 한 번만 남긴다.
+// 빈 값, maximum자를 넘는 값, maxItems개를 넘는 배열은 잘못된 입력이다.
+func (b *Body) Texts(name string, maxItems, maximum int) []string {
+	var values []*string
+	if err := json.Unmarshal(b.values[name], &values); err != nil || values == nil || len(values) > maxItems {
+		b.invalid = true
+		return nil
+	}
+
+	texts := []string{}
+	for _, value := range values {
+		if value == nil {
+			b.invalid = true
+			return nil
+		}
+		text := strings.TrimSpace(*value)
+		if text == "" || utf8.RuneCountInString(text) > maximum || strings.ContainsRune(text, 0) {
+			b.invalid = true
+			return nil
+		}
+		if !slices.Contains(texts, text) {
+			texts = append(texts, text)
+		}
+	}
+
+	return texts
+}
+
+// UUIDs는 UUID 문자열 배열을 읽는다. 같은 값은 한 번만 남긴다.
+func (b *Body) UUIDs(name string, maxItems int) []uuid.UUID {
+	ids := []uuid.UUID{}
+	for _, text := range b.Texts(name, maxItems, uuidLength) {
+		id, err := uuid.Parse(text)
+		if err != nil {
+			b.invalid = true
+			return nil
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
+}
+
+// Time은 시간대가 있는 RFC 3339 시각을 읽는다.
+func (b *Body) Time(name string) time.Time {
+	value, err := time.Parse(time.RFC3339, b.Text(name, 1, maxBodyBytes))
+	if err != nil || value.Year() < 1 || value.Year() > 9999 {
+		b.invalid = true
+	}
+
+	return value
+}
+
 // isJSON은 application/json 또는 application/*+json인지 확인한다.
 func isJSON(contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(contentType)
@@ -136,9 +191,10 @@ func isJSON(contentType string) bool {
 func (b *Body) Accepted(c *gin.Context) bool {
 	if b.isInvalid() {
 		RejectInput(c)
+		return false
 	}
 
-	return !b.invalid
+	return true
 }
 
 // Has는 이름이 본문에 있고 값이 null이 아닌지 확인한다.

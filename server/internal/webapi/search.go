@@ -45,7 +45,7 @@ func (h *Handler) searchDocuments(c *gin.Context, access projects.Access) {
 		return
 	}
 
-	body := httpapi.ReadBody(c, "query", "mode", "size")
+	body := httpapi.ReadBody(c, "query", "mode", "size", "scope")
 	request := search.Request{
 		ID:        httpapi.RequestID(c),
 		ProjectID: access.ProjectID,
@@ -54,7 +54,8 @@ func (h *Handler) searchDocuments(c *gin.Context, access projects.Access) {
 		Mode: httpapi.WithDefault(body, "mode", search.Hybrid, func() search.Mode {
 			return search.Mode(body.Choice("mode", string(search.Hybrid), string(search.Vector), string(search.Keyword)))
 		}),
-		Size: int(httpapi.WithDefault(body, "size", defaultResultSize, func() int32 { return body.Integer("size", 1, maxResultSize) })),
+		Size:  int(httpapi.WithDefault(body, "size", defaultResultSize, func() int32 { return body.Integer("size", 1, maxResultSize) })),
+		Scope: readScope(body),
 	}
 	if !body.Accepted(c) {
 		return

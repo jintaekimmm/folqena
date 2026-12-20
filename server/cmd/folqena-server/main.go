@@ -188,7 +188,7 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		Search:           searchService,
 		Keywords:         keywords.NewService(store, searchService, modelService, gatewayClient, root.Component("folqena.api.keywords")),
 		Answers:          answerService,
-		Chat:             chat.NewService(store, answerService, modelService, gatewayClient, root.Component("folqena.api.conversations")),
+		Chat:             chat.NewService(store, searchService, answerService, modelService, gatewayClient, root.Component("folqena.api.conversations")),
 		Models:           modelService,
 		Gateway:          gatewayClient,
 		AnswerSettings:   settings.Answers,

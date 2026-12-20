@@ -436,7 +436,7 @@ async def test_initialize_and_tool_list() -> None:
 
     schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
     assert {name: set(schema["properties"]) for name, schema in schemas.items()} == {
-        "search_documents": {"query", "size", "mode"},
+        "search_documents": {"query", "size", "mode", "document_ids", "tags"},
         "list_documents": {"filename", "limit", "offset"},
         "read_document": {"document_id", "start", "max_blocks", "page"},
     }
@@ -507,6 +507,8 @@ async def test_tool_arguments_are_limited() -> None:
         ("search_documents", {"query": "비밀원문", "size": 21}),
         ("search_documents", {"query": "비밀원문", "mode": "fuzzy"}),
         ("search_documents", {"query": "비밀원문", "project_id": document_id}),
+        ("search_documents", {"query": "비밀원문", "document_ids": ["비밀원문"]}),
+        ("search_documents", {"query": "비밀원문", "tags": []}),
         ("list_documents", {"limit": 0}),
         ("list_documents", {"limit": 51}),
         ("list_documents", {"offset": -1}),
@@ -549,7 +551,14 @@ async def test_list_documents_pages_filters_and_isolates() -> None:
         assert listed["total"] == 3
         assert [item["document_id"] for item in listed["documents"]] == [third, second, first]
         newest = listed["documents"][0]
-        assert set(newest) == {"document_id", "filename", "status", "readable", "uploaded_at"}
+        assert set(newest) == {
+            "document_id",
+            "filename",
+            "status",
+            "readable",
+            "uploaded_at",
+            "tags",
+        }
         assert newest["filename"] == "Security Policy.docx"
         assert newest["status"] == "succeeded"
         assert newest["readable"] is True
@@ -732,6 +741,93 @@ async def test_search_documents_returns_only_current_project_chunks() -> None:
             assert deleted.status_code == 200
         # 검색 엔진의 삭제 표시가 늦어도(이 환경은 색인 작업을 끔) DB 상태로 걸러야 한다.
         assert await call_tool(project.key, "search_documents", arguments) == {"results": []}
+
+
+@pytest.mark.asyncio
+async def test_search_is_limited_to_the_chosen_documents() -> None:
+    """
+    실제 검색 엔진에서 파일·태그·올린 시각으로 좁힌 검색이 그 문서의 문단만 돌려주는지 확인한다.
+
+    맞는 문서가 없거나 다른 프로젝트 문서를 고르면 프로젝트 전체가 아니라 빈 결과여야 한다.
+    태그 저장의 정리·상한·권한과 태그 목록, 태그로 거른 파일 목록도 확인한다.
+
+    :return: 없음.
+    """
+
+    async with mcp_project() as project:
+        old = await upload(project, "여비 규정 2025.docx", make_docx(1))
+        new = await upload(project, "여비 규정 2026.docx", make_docx(2))
+        for document_id, body in ((old, "출장비 기한은 5일이다."), (new, "출장비 기한은 7일이다.")):
+            index_chunk(
+                project.project_id, document_id, await current_result_key(document_id), 0, body
+            )
+
+        saved = await project.admin.put(
+            f"{project.path}/documents/{new}/tags", json={"tags": [" 시행 중 ", "여비", "여비"]}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["tags"] == ["시행 중", "여비"]
+        await project.admin.put(f"{project.path}/documents/{old}/tags", json={"tags": ["여비"]})
+        assert (await project.admin.get(f"{project.path}/tags")).json() == {
+            "items": [{"tag": "시행 중", "documents": 1}, {"tag": "여비", "documents": 2}]
+        }
+        listed = await project.admin.get(f"{project.path}/documents", params={"tag": "시행 중"})
+        assert [item["id"] for item in listed.json()["items"]] == [new]
+        for invalid in (["가" * 31], [""], [str(number) for number in range(11)], "여비", None):
+            refused = await project.admin.put(
+                f"{project.path}/documents/{new}/tags", json={"tags": invalid}
+            )
+            assert refused.status_code == 422, invalid
+
+        other = await new_project(project.admin)
+        foreign = await upload(other, "다른 프로젝트.docx", make_docx(3))
+        index_chunk(
+            other.project_id, foreign, await current_result_key(foreign), 0, "다른 출장비 기한"
+        )
+        uploaded = {
+            item["id"]: item["created_at"]
+            for item in (await project.admin.get(f"{project.path}/documents")).json()["items"]
+        }
+
+        cases: list[tuple[dict[str, Any], set[str]]] = [
+            ({}, {old, new}),
+            ({"tags": [], "document_ids": None}, {old, new}),
+            ({"document_ids": [old]}, {old}),
+            ({"tags": ["시행 중"]}, {new}),
+            ({"tags": ["시행 중", "여비"]}, {old, new}),
+            ({"tags": ["시행 중"], "document_ids": [old]}, set()),
+            ({"tags": ["없는 태그"]}, set()),
+            ({"document_ids": [foreign]}, set()),
+            ({"uploaded_from": uploaded[new]}, {new}),
+            ({"uploaded_before": uploaded[new]}, {old}),
+        ]
+        for scope, expected in cases:
+            found = await project.admin.post(
+                f"{project.path}/search",
+                json={"query": "출장비", "mode": "keyword", "scope": scope},
+            )
+            assert found.status_code == 200, found.text
+            assert {item["document_id"] for item in found.json()["results"]} == expected, scope
+
+        invalid_scopes: list[Any] = [
+            {"project_id": old},
+            {"uploaded_from": "2026-01-01"},
+            [],
+            "여비",
+        ]
+        for invalid_scope in invalid_scopes:
+            refused = await project.admin.post(
+                f"{project.path}/search",
+                json={"query": "출장비", "mode": "keyword", "scope": invalid_scope},
+            )
+            assert refused.status_code == 422, invalid_scope
+
+        tagged = await call_tool(
+            project.key,
+            "search_documents",
+            {"query": "출장비", "mode": "keyword", "tags": ["시행 중"]},
+        )
+        assert [item["document_id"] for item in tagged["results"]] == [new]
 
 
 @pytest.mark.asyncio

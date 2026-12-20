@@ -36,6 +36,7 @@ type documentView struct {
 	SearchDataRemoved *bool              `json:"search_data_removed"`
 	ParsePagesDone    *int32             `json:"parse_pages_done"`
 	ParsePagesTotal   *int32             `json:"parse_pages_total"`
+	Tags              []string           `json:"tags"`
 }
 
 // uploadView는 업로드한 문서와 내용이 같은 다른 문서의 ID다.
@@ -89,6 +90,7 @@ func viewDocument(document sqlcgen.Document) documentView {
 		CreatedAt:         httpapi.Timestamp(document.CreatedAt),
 		DeletedAt:         httpapi.OptionalTimestamp(document.DeletedAt),
 		SearchDataRemoved: document.SearchDataRemoved,
+		Tags:              orEmpty(document.Tags),
 	}
 	// 끝난 시도의 진행 수가 DB에 남아 있을 수 있다.
 	if document.Status == "running" {
@@ -109,17 +111,18 @@ func (h *Handler) respondDocument(c *gin.Context, status int, document sqlcgen.D
 	c.PureJSON(status, viewDocument(document))
 }
 
-// listDocuments는 문서를 최근 올린 순으로 한 쪽 돌려준다. q는 파일 이름, state는 상태 묶음이다.
+// listDocuments는 문서를 최근 올린 순으로 한 쪽 돌려준다. q는 파일 이름, state는 상태 묶음, tag는 태그다.
 func (h *Handler) listDocuments(c *gin.Context, access projects.Access) {
-	filter := documents.Filter{Filename: c.Query("q"), StateGroup: c.Query("state")}
+	filter := documents.Filter{Filename: c.Query("q"), StateGroup: c.Query("state"), Tag: c.Query("tag")}
 	var validOffset, validLimit, validDeleted bool
 	filter.Offset, validOffset = queryInteger(c, "offset", 0, 0, maxOffset)
 	filter.Limit, validLimit = queryInteger(c, "limit", defaultDocumentPage, 1, maxPageSize)
 	filter.Deleted, validDeleted = queryFlag(c, "deleted", false)
 	_, hasText := c.GetQuery("q")
 	_, hasState := c.GetQuery("state")
+	_, hasTag := c.GetQuery("tag")
 	validState := !hasState || documents.StateGroups[filter.StateGroup] != nil
-	if !validOffset || !validLimit || !validDeleted || !validState || hasText && !isSearchText(filter.Filename) {
+	if !validOffset || !validLimit || !validDeleted || !validState || hasText && !isSearchText(filter.Filename) || hasTag && !isSearchText(filter.Tag) {
 		httpapi.RejectInput(c)
 		return
 	}

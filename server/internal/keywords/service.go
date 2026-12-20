@@ -103,7 +103,7 @@ func (s *Service) passages(ctx context.Context, request Request) ([]passage, err
 	if err != nil {
 		return nil, err
 	}
-	chunks, err := s.search.Chunks(ctx, request.ProjectID, request.Query, synonyms)
+	chunks, err := s.search.Chunks(ctx, search.WholeProject(request.ProjectID), request.Query, synonyms)
 	if err != nil {
 		return nil, err
 	}

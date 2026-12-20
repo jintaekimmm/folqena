@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"time"
 
@@ -29,6 +30,8 @@ type Request struct {
 	Query     string
 	Mode      Mode
 	Size      int
+	// Scope가 비어 있으면 프로젝트 전체에서 찾는다.
+	Scope Scope
 }
 
 // Result는 DB 상태까지 확인한 문단 하나다. Duplicates는 본문이 같은 다른 문단의 위치다.
@@ -87,11 +90,15 @@ func (s *Service) Search(ctx context.Context, request Request) ([]Result, error)
 	var results []Result
 	run := usage.Execution{ID: request.ID, ProjectID: request.ProjectID, UserID: request.UserID, Kind: "search"}
 	err := usage.Track(ctx, s.store, s.logger, run, func(*usage.Tracker) error {
+		area, err := s.Resolve(ctx, request.ProjectID, request.Scope)
+		if err != nil {
+			return err
+		}
 		terms, err := s.Synonyms(ctx, request.ProjectID, request.Query)
 		if err != nil {
 			return err
 		}
-		chunks, err := s.currentChunks(ctx, request, terms)
+		chunks, err := s.currentChunks(ctx, area, request.Query, request.Mode, terms)
 		results = collapse(chunks, request.Size)
 		return err
 	})
@@ -124,17 +131,17 @@ func (s *Service) Synonyms(ctx context.Context, projectID uuid.UUID, query strin
 	return matchingSynonyms(query, groups), nil
 }
 
-// Passages는 hybrid 검색으로 본문이 서로 다른 문단을 점수 순으로 최대 size개 찾는다.
+// Passages는 area 안에서 hybrid 검색으로 본문이 서로 다른 문단을 점수 순으로 최대 size개 찾는다.
 // extraTerms는 키워드 검색에만 덧붙인다. 사용량은 호출자가 기록한다.
-func (s *Service) Passages(ctx context.Context, projectID uuid.UUID, query string, extraTerms []string, size int) ([]Result, error) {
-	chunks, err := s.Chunks(ctx, projectID, query, extraTerms)
+func (s *Service) Passages(ctx context.Context, area Area, query string, extraTerms []string, size int) ([]Result, error) {
+	chunks, err := s.Chunks(ctx, area, query, extraTerms)
 
 	return collapse(chunks, size), err
 }
 
 // Chunks는 Passages와 같지만 본문이 같은 문단도 합치지 않고 검색 후보를 모두 돌려준다.
-func (s *Service) Chunks(ctx context.Context, projectID uuid.UUID, query string, extraTerms []string) ([]Result, error) {
-	return s.currentChunks(ctx, Request{ProjectID: projectID, Query: query, Mode: Hybrid}, extraTerms)
+func (s *Service) Chunks(ctx context.Context, area Area, query string, extraTerms []string) ([]Result, error) {
+	return s.currentChunks(ctx, area, query, Hybrid, extraTerms)
 }
 
 // asRefusal은 검색 엔진 실패를 사용자에게 알릴 고정 코드로 바꾼다. 취소와 다른 오류는 그대로 둔다.
@@ -152,24 +159,30 @@ func asRefusal(ctx context.Context, err error) error {
 }
 
 // currentChunks는 후보를 찾고 DB로 확인한 문단만 남긴다.
-func (s *Service) currentChunks(ctx context.Context, request Request, extraTerms []string) ([]Result, error) {
-	hits, err := s.candidates(ctx, request, extraTerms)
+func (s *Service) currentChunks(ctx context.Context, area Area, query string, mode Mode, extraTerms []string) ([]Result, error) {
+	if area.IsEmpty() {
+		return nil, nil
+	}
+	hits, err := s.candidates(ctx, area, query, mode, extraTerms)
 	if err != nil || len(hits) == 0 {
 		return nil, asRefusal(ctx, err)
 	}
 
-	documents, err := s.store.SearchableDocuments(ctx, request.ProjectID, documentIDs(hits))
+	documents, err := s.store.SearchableDocuments(ctx, area.ProjectID, documentIDs(hits))
 	if err != nil {
 		return nil, err
 	}
+
+	// 검색 엔진의 필터와 별개로 DB에서 정한 범위를 다시 확인한다.
+	maps.DeleteFunc(documents, func(id uuid.UUID, _ sqlcgen.FindSearchableDocumentsRow) bool { return !area.contains(id) })
 
 	return verify(hits, documents), nil
 }
 
 // candidates는 검색 후보를 가져온다. 키워드 검색이거나 벡터를 보관하지 않으면 alias를 그대로 검색한다.
-func (s *Service) candidates(ctx context.Context, request Request, extraTerms []string) ([]hit, error) {
-	if s.embeddings == nil || request.Mode == Keyword {
-		body := buildBody(request.Query, request.Mode, request.ProjectID, extraTerms, nil)
+func (s *Service) candidates(ctx context.Context, area Area, query string, mode Mode, extraTerms []string) ([]hit, error) {
+	if s.embeddings == nil || mode == Keyword {
+		body := buildBody(query, mode, area, extraTerms, nil)
 		return s.client.search(ctx, indexAlias, body)
 	}
 
@@ -178,11 +191,11 @@ func (s *Service) candidates(ctx context.Context, request Request, extraTerms []
 		return nil, err
 	}
 
-	vector, err := s.embeddings.vector(ctx, current.modelID, request.Query)
+	vector, err := s.embeddings.vector(ctx, current.modelID, query)
 	if err != nil {
 		return nil, err
 	}
-	body := buildBody(request.Query, request.Mode, request.ProjectID, extraTerms, vector)
+	body := buildBody(query, mode, area, extraTerms, vector)
 
 	return s.client.search(ctx, current.index, body)
 }

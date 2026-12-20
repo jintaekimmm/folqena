@@ -23,6 +23,7 @@ import (
 	"folqena/server/internal/gateway"
 	"folqena/server/internal/logging"
 	"folqena/server/internal/refusal"
+	"folqena/server/internal/search"
 	"folqena/server/internal/usage"
 )
 
@@ -54,11 +55,14 @@ type Question struct {
 	Owner          Owner
 	ConversationID uuid.UUID
 	Text           string
+	// Scope가 비어 있으면 프로젝트 전체에서 찾는다.
+	Scope search.Scope
 }
 
 // Service는 대화를 저장하고 질문에 답한다.
 type Service struct {
 	store   *database.Store
+	search  *search.Service
 	answers *answers.Service
 	models  *answermodels.Service
 	client  *gateway.Client
@@ -68,9 +72,9 @@ type Service struct {
 
 // NewService는 서비스를 만든다. client가 nil(답변을 쓰지 않는 설치)이면 모델 없이 근거 문단만 답한다.
 func NewService(
-	store *database.Store, answerService *answers.Service, models *answermodels.Service, client *gateway.Client, logger logging.Logger,
+	store *database.Store, searchService *search.Service, answerService *answers.Service, models *answermodels.Service, client *gateway.Client, logger logging.Logger,
 ) *Service {
-	return &Service{store: store, answers: answerService, models: models, client: client, logger: logger}
+	return &Service{store: store, search: searchService, answers: answerService, models: models, client: client, logger: logger}
 }
 
 // List는 내 대화를 최근 순으로 한 쪽 읽고 전체 수를 센다.
@@ -161,11 +165,18 @@ func (s *Service) Send(ctx context.Context, question Question, onText func(text 
 		if err != nil {
 			return err
 		}
-		outcome, searchQuestion, err := s.answer(ctx, run, question, onText)
+		area, err := s.search.Resolve(ctx, question.Owner.ProjectID, question.Scope)
 		if err != nil {
 			return err
 		}
-		message, err = s.save(ctx, question, position, outcome, searchQuestion)
+		if area.IsEmpty() {
+			return errScopeEmpty
+		}
+		outcome, searchQuestion, err := s.answer(ctx, run, question, area, onText)
+		if err != nil {
+			return err
+		}
+		message, err = s.save(ctx, question, area, position, outcome, searchQuestion)
 		promptTokens, completionTokens = run.Tokens()
 		citations, pageImages = len(outcome.Cited), outcome.PageImages
 		return err
@@ -218,7 +229,7 @@ func (s *Service) nextPosition(ctx context.Context, conversationID uuid.UUID) (i
 // answer는 프로젝트 설정의 모델·방식으로 답한다. 이전 대화가 있으면 먼저 검색용 질문을 다시 쓴다.
 // 모델을 쓸 수 없는 설치나 고른 모델이 없는 프로젝트에서는 근거 문단만 찾는다.
 func (s *Service) answer(
-	ctx context.Context, run *usage.Tracker, question Question, onText func(text string),
+	ctx context.Context, run *usage.Tracker, question Question, area search.Area, onText func(text string),
 ) (answers.Outcome, *string, error) {
 	var choice answermodels.Choice
 	if s.client != nil {
@@ -228,7 +239,7 @@ func (s *Service) answer(
 		}
 	}
 	if choice.Model == "" {
-		outcome, err := s.answers.FindSources(ctx, question.Owner.ProjectID, question.Text, sourceCount)
+		outcome, err := s.answers.FindSources(ctx, area, question.Text, sourceCount)
 		return outcome, nil, err
 	}
 
@@ -248,7 +259,7 @@ func (s *Service) answer(
 		searchQuestion = &asked
 	}
 	outcome, err := s.answers.Answer(ctx, caller, answers.Question{
-		ProjectID: question.Owner.ProjectID, Text: asked, SourceCount: sourceCount, Choice: choice, OnText: onText,
+		Area: area, Text: asked, SourceCount: sourceCount, Choice: choice, OnText: onText,
 	})
 
 	return outcome, searchQuestion, err
@@ -270,7 +281,7 @@ func (s *Service) recentTurns(ctx context.Context, conversationID uuid.UUID) ([]
 
 // save는 메시지를 저장하고 대화의 갱신 시각과, 첫 질문이면 제목도 바꾼다.
 func (s *Service) save(
-	ctx context.Context, question Question, position int32, outcome answers.Outcome, searchQuestion *string,
+	ctx context.Context, question Question, area search.Area, position int32, outcome answers.Outcome, searchQuestion *string,
 ) (sqlcgen.ConversationMessage, error) {
 	citations, err := json.Marshal(answers.ViewSources(outcome.Cited, outcome.Status == answers.SourcesOnly))
 	if err != nil {
@@ -281,6 +292,10 @@ func (s *Service) save(
 		return sqlcgen.ConversationMessage{}, err
 	}
 	extraTerms, err := encodeTexts(outcome.ExtraTerms)
+	if err != nil {
+		return sqlcgen.ConversationMessage{}, err
+	}
+	scope, err := encodeScope(question.Scope, area)
 	if err != nil {
 		return sqlcgen.ConversationMessage{}, err
 	}
@@ -308,6 +323,7 @@ func (s *Service) save(
 			ExpandedTerms:  extraTerms,
 			UsageRunID:     question.RequestID,
 			CreatedAt:      now,
+			Scope:          scope,
 		})
 		if err != nil {
 			return err

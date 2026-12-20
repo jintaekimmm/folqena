@@ -3,6 +3,8 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,8 @@ func TestArgumentsAreStrict(t *testing.T) {
 	for _, text := range []string{
 		`{"Query":"출장비"}`, `{"query":null}`, `{"query":1}`, `{"query":"a","size":null}`,
 		`{"query":"a","size":1.5}`, `{"query":"a","size":true}`, `{"query":"a","size":1e400}`, `{"query":"a","mode":null}`,
+		`{"query":"a","tags":[]}`, `{"query":"a","tags":[" "]}`, `{"query":"a","tags":[null]}`, `{"query":"a","tags":"규정"}`,
+		`{"query":"a","document_ids":["x"]}`, `{"query":"a","document_ids":[]}`,
 	} {
 		if _, err := parseSearchArguments(objectOf(t, text)); !errors.Is(err, errInvalidArguments) {
 			t.Errorf("%s was accepted", text)
@@ -31,8 +35,13 @@ func TestArgumentsAreStrict(t *testing.T) {
 	}
 
 	searching, err := parseSearchArguments(objectOf(t, `{"query":" 출장비 ","size":5.0}`))
-	if err != nil || searching != (searchArguments{Query: "출장비", Size: 5, Mode: "hybrid"}) {
+	if err != nil || !reflect.DeepEqual(searching, searchArguments{Query: "출장비", Size: 5, Mode: "hybrid"}) {
 		t.Errorf("unexpected search arguments: %v, %v", searching, err)
+	}
+	scoped, err := parseSearchArguments(objectOf(t,
+		`{"query":"출장비","tags":[" 규정 "],"document_ids":["11111111-2222-4333-8444-555555555555"]}`))
+	if err != nil || len(scoped.Scope.DocumentIDs) != 1 || !slices.Equal(scoped.Scope.Tags, []string{"규정"}) {
+		t.Errorf("unexpected scope: %+v, %v", scoped.Scope, err)
 	}
 	listing, err := parseListArguments(objectOf(t, `{"filename":null}`))
 	if err != nil || listing != (listArguments{Limit: 20}) {
