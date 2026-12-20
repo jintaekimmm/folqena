@@ -12,7 +12,7 @@ Components fall into three groups:
 
 | Model | Publisher / source | Revision | License | Used for |
 | --- | --- | --- | --- | --- |
-| PP-OCRv5 detection (`ch_PP-OCRv5_det_mobile`, ONNX) | PaddleOCR, converted by RapidOCR | RapidOCR `v3.10.0` | Apache-2.0 | OCR text detection |
+| PP-OCRv6 detection (`PP-OCRv6_det_small`, ONNX) | PaddleOCR, converted by RapidOCR | RapidOCR `v3.10.0` | Apache-2.0 | OCR text detection |
 | PP-OCRv5 Korean recognition (`korean_PP-OCRv5_rec_mobile`, ONNX) | PaddleOCR, converted by RapidOCR | RapidOCR `v3.10.0` | Apache-2.0 | OCR text recognition |
 | `docling-project/docling-layout-heron` | Docling project (IBM Research) | `8f39ad3c0b4c58e9c2d2c84a38465abf757272d8` | Apache-2.0 | Page layout analysis |
 | `docling-project/docling-models` (TableFormer) | Docling project (IBM Research) | `fc0f2d45e2218ea24bce5045f58a389aed16dc23` | CDLA-Permissive-2.0 and Apache-2.0 | Table structure recognition |

@@ -1,7 +1,8 @@
 """
 RapidOCR3.10.0의 한국어 ONNX 모델을 명시적으로 준비하고 고정 체크섬과 라이선스를 저장한다.
 
-기존 Paddle 모델 디렉터리는 수정하지 않으며 추론·API 시작 중 다운로드하지 않는다.
+모델을 바꾸면 폴더 이름도 바꾼다. 이전 버전으로 되돌릴 때 그 버전의 모델이 그대로 있어야 하기 때문이다.
+추론·API 시작 중에는 다운로드하지 않는다.
 """
 
 import hashlib
@@ -12,7 +13,7 @@ from urllib.request import urlopen
 from domain.common.ocr import MODEL_RELEASE, MODEL_SHA256
 
 LICENSE_SHA256 = "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333"
-ROOT = Path(__file__).resolve().parents[1] / ".runtime/rapidocr-models"
+ROOT = Path(__file__).resolve().parents[1] / ".runtime/ocr-models-v6"
 
 
 def fetch_checked(url: str, target: Path, expected: str) -> None:
@@ -55,15 +56,15 @@ def main() -> None:
         LICENSE_SHA256,
     )
     definitions = {
-        "detection": ("det/ch_PP-OCRv5_det_mobile.onnx", MODEL_SHA256["detection"]),
-        "recognition": ("rec/korean_PP-OCRv5_rec_mobile.onnx", MODEL_SHA256["recognition"]),
+        "detection": ("PP-OCRv6/det/PP-OCRv6_det_small.onnx", MODEL_SHA256["detection"]),
+        "recognition": ("PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx", MODEL_SHA256["recognition"]),
     }
     manifest = {}
 
     for name, (filename, checksum) in definitions.items():
         directory = root / name
         directory.mkdir(exist_ok=True)
-        url = f"https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/{MODEL_RELEASE}/onnx/PP-OCRv5/{filename}"
+        url = f"https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/{MODEL_RELEASE}/onnx/{filename}"
         fetch_checked(url, directory / "model.onnx", checksum)
         manifest[name] = {
             "repository": "RapidAI/RapidOCR",
