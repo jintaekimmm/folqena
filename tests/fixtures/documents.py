@@ -2,12 +2,13 @@
 한영 문단·표·빈 값·0이 있는 작은 DOCX를 메모리에서 생성한다.
 """
 
+from collections.abc import Sequence
 from io import BytesIO
 
 from docx import Document
 
 
-def make_rules_docx(paragraphs: list[str], rows: list[tuple[str, ...]]) -> bytes:
+def make_rules_docx(paragraphs: list[str], rows: Sequence[tuple[str, ...]]) -> bytes:
     """
     규정 모양의 합성 DOCX를 메모리에서 만든다.
 

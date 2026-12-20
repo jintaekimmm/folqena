@@ -702,7 +702,7 @@ async def test_comparison_finds_changes_and_rejects_invalid_targets() -> None:
             assert refused.status_code == status, refused.text
             assert code is None or code in refused.text
 
-        sheets = []
+        sheets: list[str] = []
         for number in range(2):
             uploaded = await api.post(
                 "/documents",
@@ -710,7 +710,8 @@ async def test_comparison_finds_changes_and_rejects_invalid_targets() -> None:
                 headers={"Idempotency-Key": str(uuid4())},
                 content=make_xlsx(),
             )
-            sheets.append((await wait_finished(api, uploaded.json()["id"]))["id"])
+            finished = await wait_finished(api, uploaded.json()["id"])
+            sheets.append(str(finished["id"]))
         same = await api.get("/comparison", params={"before": sheets[0], "after": sheets[1]})
         assert same.status_code == 200, same.text
         assert same.json()["changes"] == []
