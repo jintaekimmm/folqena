@@ -421,6 +421,8 @@ def set_resource_limits() -> None:
     결과 파일 크기·열린 파일 수·(Linux) 주소 공간 상한을 이 프로세스에 건다.
 
     파일 크기와 열린 파일 수의 최댓값(hard limit)은 LibreOffice가 올려 쓸 수 있게 더 크게 둔다.
+    CUDA는 시작할 때 실제 사용량보다 훨씬 큰 주소 공간을 잡아 상한이 있으면 추론이 실패한다. 그래서
+    OCR_DEVICE=cuda이면 주소 공간 상한을 걸지 않고 worker 컨테이너의 메모리 한도만 쓴다.
 
     :return: 없음.
     """
@@ -428,7 +430,7 @@ def set_resource_limits() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_RESULT_BYTES, MAX_CONVERTED_BYTES))
     resource.setrlimit(resource.RLIMIT_NOFILE, (128, MAX_OPEN_FILES))
 
-    if sys.platform == "linux":
+    if sys.platform == "linux" and os.environ.get("OCR_DEVICE", "cpu") != "cuda":
         address_space = 8 * 1024**3 if os.environ.get("PDF_PARSER") == "docling" else 4 * 1024**3
         resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
 
