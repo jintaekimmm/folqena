@@ -160,23 +160,32 @@ func asRefusal(ctx context.Context, err error) error {
 
 // currentChunks는 후보를 찾고 DB로 확인한 문단만 남긴다.
 func (s *Service) currentChunks(ctx context.Context, area Area, query string, mode Mode, extraTerms []string) ([]Result, error) {
+	chunks, _, err := s.checkedCandidates(ctx, area, query, mode, extraTerms)
+
+	return chunks, err
+}
+
+// checkedCandidates는 후보를 찾아 DB로 확인한 문단과, 확인에서 빠진 문단의 ID를 나눠 돌려준다.
+func (s *Service) checkedCandidates(ctx context.Context, area Area, query string, mode Mode, extraTerms []string) (chunks []Result, dropped []string, err error) {
 	if area.IsEmpty() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	hits, err := s.candidates(ctx, area, query, mode, extraTerms)
 	if err != nil || len(hits) == 0 {
-		return nil, asRefusal(ctx, err)
+		return nil, nil, asRefusal(ctx, err)
 	}
 
 	documents, err := s.store.SearchableDocuments(ctx, area.ProjectID, documentIDs(hits))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// 검색 엔진의 필터와 별개로 DB에서 정한 범위를 다시 확인한다.
 	maps.DeleteFunc(documents, func(id uuid.UUID, _ sqlcgen.FindSearchableDocumentsRow) bool { return !area.contains(id) })
 
-	return verify(hits, documents), nil
+	chunks, dropped = verify(hits, documents)
+
+	return chunks, dropped, nil
 }
 
 // candidates는 검색 후보를 가져온다. 키워드 검색이거나 벡터를 보관하지 않으면 alias를 그대로 검색한다.
@@ -215,36 +224,43 @@ func documentIDs(hits []hit) []uuid.UUID {
 	return ids
 }
 
-// verify는 문서의 현재 분석 결과로 만든 문단만 점수 순으로 남긴다.
+// verify는 문서의 현재 분석 결과로 만든 문단만 점수 순으로 남기고, 뺀 문단의 ID를 함께 돌려준다.
 // documents에는 같은 프로젝트의 검색 가능한 문서만 있어야 한다.
-func verify(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDocumentsRow) []Result {
-	var results []Result
+func verify(hits []hit, documents map[uuid.UUID]sqlcgen.FindSearchableDocumentsRow) (results []Result, dropped []string) {
 	for _, found := range hits {
 		source := found.Source
 		document, known := documents[source.DocumentID]
 		isCurrent := known && document.ResultKey != nil && *document.ResultKey == source.ResultKey
 		if !isCurrent {
+			dropped = append(dropped, chunkID(source.DocumentID, source.ChunkIndex))
 			continue
 		}
 
-		results = append(results, Result{
-			Location: Location{
-				DocumentID: source.DocumentID, Filename: document.Filename, ChunkIndex: source.ChunkIndex, PageNos: source.PageNos,
-			},
-			DocumentStatus: document.Status,
-			ResultKey:      source.ResultKey,
-			HeadingPath:    source.HeadingPath,
-			Kind:           source.Kind,
-			Body:           source.Body,
-			SourceRefs:     source.SourceRefs,
-			ReviewIssueIDs: source.ReviewIssueIDs,
-			Score:          found.Score,
-			Duplicates:     []Location{},
-			contentHash:    source.ContentSHA256,
-		})
+		result := resultOf(found)
+		result.Filename = document.Filename
+		result.DocumentStatus = document.Status
+		results = append(results, result)
 	}
 
-	return results
+	return results, dropped
+}
+
+// resultOf는 검색 엔진의 문단을 결과로 바꾼다. 파일 이름과 문서 상태는 DB에서 읽은 쪽이 채운다.
+func resultOf(found hit) Result {
+	source := found.Source
+
+	return Result{
+		Location:       Location{DocumentID: source.DocumentID, ChunkIndex: source.ChunkIndex, PageNos: source.PageNos},
+		ResultKey:      source.ResultKey,
+		HeadingPath:    source.HeadingPath,
+		Kind:           source.Kind,
+		Body:           source.Body,
+		SourceRefs:     source.SourceRefs,
+		ReviewIssueIDs: source.ReviewIssueIDs,
+		Score:          found.Score,
+		Duplicates:     []Location{},
+		contentHash:    source.ContentSHA256,
+	}
 }
 
 // collapse는 본문이 다른 문단을 점수 순으로 최대 size개 고르고, 본문이 같은 문단의 위치는 Duplicates에 모은다.

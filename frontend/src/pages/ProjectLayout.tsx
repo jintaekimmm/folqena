@@ -1,5 +1,5 @@
 // 프로젝트 화면 틀: 경로 표시, 프로젝트 아이콘·이름·설명·내 역할·문서/구성원 수와 즐겨찾기 버튼.
-// 메뉴(파일·채팅·연관 키워드·설정·구성원·사용량)는 사이드바에 있다. 좁은 화면에서는 아래 가로 탭으로도 보인다.
+// 메뉴(파일·채팅·연관 키워드·검색 확인·설정·구성원·사용량)는 사이드바에 있다. 좁은 화면에서는 아래 가로 탭으로도 보인다.
 // 하위 화면은 useProject()로 프로젝트 정보를 읽는다.
 import {useEffect, useState} from 'react';
 import {Link, NavLink, Outlet, useLocation, useOutletContext, useParams} from 'react-router';
@@ -17,6 +17,7 @@ const SECTION_LABELS: Record<string, string> = {
     files: '파일',
     chat: '채팅',
     keywords: '연관 키워드',
+    search: '검색 확인',
     settings: '설정',
     members: '구성원',
     usage: '사용량',
@@ -34,7 +35,7 @@ function tabClass({isActive}: {isActive: boolean}): string {
 // 좁은 화면(사이드바가 숨는 폭)에서만 보이는 프로젝트 메뉴 탭.
 function MobileTabs({project}: {project: Project}) {
     const isAdmin = project.role === 'admin';
-    const sections = ['', 'files', 'chat', 'keywords', ...(isAdmin ? ['members', 'usage'] : []), 'settings'];
+    const sections = ['', 'files', 'chat', 'keywords', ...(isAdmin ? ['search', 'members', 'usage'] : []), 'settings'];
 
     return (
         <nav aria-label="프로젝트 메뉴(좁은 화면)" className="-mx-1 flex gap-1 overflow-x-auto px-1 lg:hidden">

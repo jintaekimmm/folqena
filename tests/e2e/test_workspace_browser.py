@@ -10,6 +10,8 @@
 - 문서 비교: 고른 두 파일의 바뀐 곳과 강조된 낱말이 보이고, 출처를 누르면 문서 서랍이 열리는지 본다.
 - 태그와 검색 범위: 파일에 붙인 태그로 목록을 거르고, 채팅에서 고른 파일·태그·날짜가 질문과 함께
   전송되고 답에 표시되는지 본다.
+- 검색 확인: 방식별 순위·의미 검색 실패 안내·문서별 문단을 보이고, 문단을 누르면 원문이 열리는지
+  본다(검색 엔진이 없는 환경이라 두 API는 고정 응답이다).
 - 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
@@ -358,6 +360,87 @@ async def test_browser_tags_files_and_limits_the_chat_scope() -> None:
         assert chosen["uploaded_from"] is None
         assert chosen["uploaded_before"] == "2026-12-31T15:00:00.000Z"
         assert [item["scope"] for item in sent] == [chosen, chosen, None]
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_search_check_shows_ranks_and_chunks() -> None:
+    """
+    관리자의 검색 확인 화면에서 방식별 순위와 문서별 문단을 확인한다. 검색 API는 고정 응답이다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        name = "check.docx"
+        files: list[FilePayload] = [
+            {
+                "name": name,
+                "mimeType": "application/octet-stream",
+                "buffer": make_rules_docx(["제1조(기한) 출장비는 5일 안에 신청한다."], [("구분",)]),
+            }
+        ]
+        await page.locator("#document-file").set_input_files(files)
+        await page.get_by_role("button", name="업로드", exact=True).click()
+        await expect(document_row(page, name)).to_contain_text(FINISHED_LABEL, timeout=60000)
+        listed = await page.request.get(f"{WEB}/api/projects/{project_id}/documents")
+        document_id = (await listed.json())["items"][0]["id"]
+
+        chunk = {
+            "document_id": document_id,
+            "filename": name,
+            "page_nos": [],
+            "kind": "text",
+            "heading_path": ["제1조(기한)"],
+            "source_refs": ["#/texts/0"],
+        }
+        first = chunk | {"chunk_index": 0, "body": INJECTED_HTML + " 출장비는 5일 안에 신청한다."}
+        second = chunk | {"chunk_index": 1, "body": "긴 문단 " * 100, "kind": "table"}
+        inspection = {
+            "tokens": ["출장비", "기한"],
+            "synonyms": ["여비"],
+            "excluded": 2,
+            "semantic_error": None,
+            "chunks": [
+                first
+                | {
+                    "hybrid": {"rank": 1, "score": 0.91},
+                    "keyword": {"rank": 2, "score": 8.5},
+                    "vector": {"rank": 1, "score": 0.83},
+                },
+                second | {"hybrid": None, "keyword": {"rank": 1, "score": 9.25}, "vector": None},
+            ],
+        }
+        chunks = {"items": [first, second], "total": 2, "offset": 0, "limit": 20}
+        await page.route("**/search/inspection", lambda route: route.fulfill(json=inspection))
+        await page.route(
+            f"**/documents/{document_id}/chunks**", lambda route: route.fulfill(json=chunks)
+        )
+
+        await page.get_by_role("link", name="검색 확인").first.click()
+        await page.get_by_label("확인할 질문").fill("출장비 기한은?")
+        await page.get_by_role("button", name="확인", exact=True).click()
+        rows = page.locator("#inspection tbody tr")
+        await expect(rows).to_have_count(2)
+        await expect(rows.nth(0)).to_contain_text("8.500")
+        await expect(rows.nth(0)).to_contain_text(INJECTED_HTML)
+        await expect(rows.nth(1).locator("td").first).to_have_text("—")
+        await expect(page.get_by_text("더한 동의어: 여비")).to_be_visible()
+        await expect(page.get_by_text("뺀 문단: 2개")).to_be_visible()
+        await page.screenshot(path="/artifacts/search-check-question.png", full_page=True)
+
+        await page.get_by_role("tab", name="문서별 문단").click()
+        await page.get_by_role("button", name=name, exact=True).click()
+        listing = page.get_by_role("list", name="검색용 문단")
+        await expect(listing.get_by_role("listitem")).to_have_count(2)
+        await page.screenshot(path="/artifacts/search-check-document.png", full_page=True)
+        await listing.get_by_title("원문 위치 열기").first.click()
+        await expect(page.get_by_role("dialog")).to_contain_text(name)
         assert not await page.page_errors()
         await browser.close()
 

@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import AccountPage from './pages/AccountPage';
 import AuditPage from './pages/admin/AuditPage';
 import ModelsPage from './pages/admin/ModelsPage';
+import SearchCheckPage from './pages/SearchCheckPage';
 import SystemSettingsPage from './pages/admin/SystemSettingsPage';
 import SystemStatusPage from './pages/admin/SystemStatusPage';
 import UsersPage from './pages/admin/UsersPage';
@@ -46,6 +47,7 @@ export default function App() {
                     <Route path="chat" element={<ChatPage />} />
                     <Route path="chat/:conversationId" element={<ChatPage />} />
                     <Route path="keywords" element={<KeywordsPage />} />
+                    <Route path="search" element={<SearchCheckPage />} />
                     <Route path="settings" element={<ProjectSettingsPage />} />
                     <Route path="members" element={<MembersPage />} />
                     <Route path="usage" element={<UsagePage />} />

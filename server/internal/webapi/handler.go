@@ -136,6 +136,8 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.DELETE("/api/projects/:project_id/documents/:document_id", h.project(adminWritable, h.deleteDocument))
 	router.POST("/api/projects/:project_id/documents/:document_id/restore", h.project(adminWritable, h.restoreDocument))
 	router.POST("/api/projects/:project_id/documents/:document_id/reprocess", h.project(memberWritable, h.reprocessDocument))
+	router.GET("/api/projects/:project_id/documents/:document_id/chunks", h.project(admin, h.listDocumentChunks))
+	router.POST("/api/projects/:project_id/search/inspection", h.project(admin, h.inspectSearch))
 	router.PUT("/api/projects/:project_id/documents/:document_id/tags", h.projectOrKey(memberWritable, h.saveDocumentTags))
 	router.GET("/api/projects/:project_id/tags", h.projectOrKey(viewer, h.listTags))
 	router.GET("/api/projects/:project_id/documents/:document_id/original", h.projectOrKey(viewer, h.downloadOriginal))
