@@ -11,6 +11,7 @@ import SystemStatusPage from './pages/admin/SystemStatusPage';
 import UsersPage from './pages/admin/UsersPage';
 import AnalysisPage from './pages/AnalysisPage';
 import ChatPage from './pages/ChatPage';
+import ComparePage from './pages/ComparePage';
 import FilesPage from './pages/FilesPage';
 import KeywordsPage from './pages/KeywordsPage';
 import LoginPage from './pages/LoginPage';
@@ -40,6 +41,7 @@ export default function App() {
                 <Route path="projects/:projectId" element={<ProjectLayout />}>
                     <Route index element={<OverviewPage />} />
                     <Route path="files" element={<FilesPage />} />
+                    <Route path="files/compare" element={<ComparePage />} />
                     <Route path="files/:documentId" element={<AnalysisPage />} />
                     <Route path="chat" element={<ChatPage />} />
                     <Route path="chat/:conversationId" element={<ChatPage />} />

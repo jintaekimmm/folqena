@@ -1,6 +1,6 @@
 // 파일 화면: 끌어다 놓기·선택 업로드(구성원 이상, 한 번에 여러 파일), 처리 상태 자동 조회, 원본 받기, 분석 결과 열기,
 // 취소·다시 처리(구성원 이상), 삭제·복원(관리자). 파일 이름·오류 코드는 텍스트로만 표시한다.
-// 관리자는 지금 쪽에서 여러 파일을 골라 한 번에 삭제할 수 있다(화면이 한 파일씩 차례로 삭제 요청을 보낸다).
+// 지금 쪽에서 파일을 골라 두 파일을 비교하거나, 관리자는 여러 파일을 한 번에 삭제할 수 있다(한 파일씩 차례로 요청한다).
 // 목록은 서버에서 20개씩 쪽을 나눠 읽고, 파일 이름 검색·상태 거르기도 서버가 한다.
 // 위쪽 숫자 칸은 검색·거르기와 상관없는 프로젝트 전체 상태별 수(counts)다.
 import {type DragEvent, useCallback, useEffect, useRef, useState} from 'react';
@@ -9,7 +9,7 @@ import {Link} from 'react-router';
 import {explain, explainCode, getJson, request, sendJson} from '../api';
 import {ConfirmDialog} from '../components/overlay';
 import {useToast} from '../components/toast';
-import {CloseIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
+import {CloseIcon, CompareIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
 import {Button, Card, EmptyState, Loading, Notice, Pagination, StatusBadge, Td, Th, compactSelectClass, formatBytes, formatTime, linkButtonClass, useDebounced} from '../components/ui';
 import type {ArchiveAccepted, DocumentPage, DocumentStatus, UploadAccepted} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
@@ -100,6 +100,22 @@ function queuedFileStatus(item: QueuedFile): string {
 
 // 행 오른쪽 아이콘 버튼(원본·다시 처리·삭제). 이름은 aria-label·title로 준다.
 const ROW_ICON_BUTTON = 'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900';
+
+// 고른 파일로 비교 화면 주소를 만든다. 먼저 올린 파일을 이전 문서로 놓고, 읽을 수 있는 파일만 최대 두 개 넣는다.
+function comparePathOf(items: DocumentStatus[]): string {
+    const readable = items
+        .filter((item) => READABLE_STATES.has(item.status))
+        .sort((first, second) => first.created_at.localeCompare(second.created_at))
+        .slice(0, 2);
+    const params = new URLSearchParams();
+    if (readable[0]) {
+        params.set('before', readable[0].id);
+    }
+    if (readable[1]) {
+        params.set('after', readable[1].id);
+    }
+    return `compare?${params}`;
+}
 
 // 업로드 한도를 "5MB"·"7.5MB"처럼 보여 준다(정수 MB면 소수점 없이).
 function formatMegabytes(bytes: number): string {
@@ -440,9 +456,10 @@ export default function FilesPage() {
 
     const counts = page?.counts;
     const filtering = searchText !== '' || stateFilter !== '';
-    // 여러 파일 고르기는 삭제 권한이 있는 관리자의 일반 목록에서만 보인다.
-    const selectable = isAdmin && !showDeleted;
+    // 파일 고르기는 비교와 관리자의 여러 파일 삭제에 쓴다. 삭제한 파일 보기에서는 쓰지 않는다.
+    const selectable = !showDeleted;
     const selectedItems = documents?.filter((item) => selected.has(item.id)) ?? [];
+    const comparePath = comparePathOf(selectedItems);
     const allSelected = documents !== null && documents.length > 0 && selectedItems.length === documents.length;
     const removeDescription = removing.length === 1
         ? `'${removing[0].filename}'이(가) 목록과 검색·채팅에서 빠집니다. 원본과 분석 결과는 보존되어 관리자가 복원할 수 있습니다.`
@@ -558,6 +575,12 @@ export default function FilesPage() {
                         </label>
                         <Button size="sm" icon={<RefreshIcon size={14} />} onClick={refreshList}>새로고침</Button>
                         {selectable && (
+                            <Link to={comparePath} title="두 파일을 고르면 바로 비교합니다. 고르지 않으면 비교 화면에서 찾습니다." className={linkButtonClass('secondary', 'sm')}>
+                                <CompareIcon size={14} />
+                                비교
+                            </Link>
+                        )}
+                        {selectable && isAdmin && (
                             <Button size="sm" kind="danger" icon={<TrashIcon size={14} />} disabled={selectedItems.length === 0} onClick={() => askRemove(selectedItems)}>
                                 {selectedItems.length > 0 ? `선택 삭제 (${selectedItems.length})` : '선택 삭제'}
                             </Button>

@@ -19,6 +19,7 @@ import (
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/answers"
 	"folqena/server/internal/chat"
+	"folqena/server/internal/compare"
 	"folqena/server/internal/config"
 	"folqena/server/internal/database"
 	"folqena/server/internal/documents"
@@ -45,6 +46,7 @@ type Options struct {
 	Projects       *projects.Service
 	SystemSettings *systemsettings.Service
 	Documents      *documents.Service
+	Comparisons    *compare.Service
 	Previews       *preview.Renderer
 	// Search는 검색을 쓰지 않는 설치면 nil이다.
 	Search *search.Service
@@ -137,6 +139,7 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.GET("/api/projects/:project_id/documents/:document_id/original", h.projectOrKey(viewer, h.downloadOriginal))
 	router.GET("/api/projects/:project_id/documents/:document_id/result", h.projectOrKey(viewer, h.downloadResult))
 	router.GET("/api/projects/:project_id/documents/:document_id/pages/:page_no/preview", h.project(viewer, h.previewPage))
+	router.GET("/api/projects/:project_id/comparison", h.projectOrKey(viewer, h.compareDocuments))
 	router.GET("/api/projects/:project_id/jobs/:job_id", h.projectOrKey(viewer, h.showJob))
 	router.POST("/api/projects/:project_id/jobs/:job_id/cancel", h.project(member, h.cancelJob))
 

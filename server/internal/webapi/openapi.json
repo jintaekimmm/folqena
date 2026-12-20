@@ -389,6 +389,65 @@
         }
       }
     },
+    "/api/projects/{project_id}/comparison": {
+      "get": {
+        "summary": "두 문서 비교",
+        "description": "같은 프로젝트의 분석을 마친 두 문서에서 바뀐 곳을 조·문단·표 행 단위로 찾아 문서 순서로 돌려준다. 모델을 쓰지 않으며 결과를 저장하지 않는다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": true,
+            "description": "이전 문서 ID",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": true,
+            "description": "이후 문서 ID",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/jobs/{job_id}": {
       "get": {
         "summary": "작업 상태",
@@ -1644,6 +1703,134 @@
           "error_code"
         ],
         "description": "압축파일에서 등록하지 않은 파일의 이름과 이유의 고정 코드다."
+      },
+      "ComparedDocument": {
+        "type": "object",
+        "required": [
+          "id",
+          "filename"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          }
+        }
+      },
+      "ComparisonSource": {
+        "type": "object",
+        "required": [
+          "page_nos",
+          "source_refs"
+        ],
+        "properties": {
+          "page_nos": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "쪽이 없는 형식이면 빈 배열"
+          },
+          "source_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ComparisonChange": {
+        "type": "object",
+        "required": [
+          "section",
+          "before",
+          "after",
+          "before_source",
+          "after_source"
+        ],
+        "properties": {
+          "section": {
+            "type": "string",
+            "description": "바뀐 곳이 든 조나 제목. 첫 제목 앞이면 빈 글자"
+          },
+          "before": {
+            "type": "string",
+            "description": "추가된 곳이면 빈 글자"
+          },
+          "after": {
+            "type": "string",
+            "description": "삭제된 곳이면 빈 글자"
+          },
+          "before_source": {
+            "$ref": "#/components/schemas/ComparisonSource"
+          },
+          "after_source": {
+            "$ref": "#/components/schemas/ComparisonSource"
+          }
+        }
+      },
+      "UncheckedTable": {
+        "type": "object",
+        "required": [
+          "section",
+          "before_source",
+          "after_source"
+        ],
+        "properties": {
+          "section": {
+            "type": "string"
+          },
+          "before_source": {
+            "$ref": "#/components/schemas/ComparisonSource"
+          },
+          "after_source": {
+            "$ref": "#/components/schemas/ComparisonSource"
+          }
+        }
+      },
+      "ComparisonResponse": {
+        "type": "object",
+        "required": [
+          "before",
+          "after",
+          "changes",
+          "total_changes",
+          "unchecked_tables",
+          "approximate"
+        ],
+        "properties": {
+          "before": {
+            "$ref": "#/components/schemas/ComparedDocument"
+          },
+          "after": {
+            "$ref": "#/components/schemas/ComparedDocument"
+          },
+          "changes": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/ComparisonChange"
+            }
+          },
+          "total_changes": {
+            "type": "integer",
+            "description": "1000개로 자르기 전의 바뀐 곳 수"
+          },
+          "unchecked_tables": {
+            "type": "array",
+            "description": "칸을 제대로 읽지 못해 비교하지 않은 표",
+            "items": {
+              "$ref": "#/components/schemas/UncheckedTable"
+            }
+          },
+          "approximate": {
+            "type": "boolean",
+            "description": "PDF·이미지가 있어 잘못 찾은 곳이 섞일 수 있으면 true"
+          }
+        }
       }
     }
   }
