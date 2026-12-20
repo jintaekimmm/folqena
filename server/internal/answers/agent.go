@@ -102,11 +102,26 @@ func (a Agent) withInstructions(prompt string) string {
 // agentRule은 에이전트 지시문을 읽는 방법이다. 지시문이 근거와 인용 규칙을 바꾸지 못하게 한다.
 const agentRule = "다음은 이 프로젝트 관리자가 정한 역할·말투·답의 형식이다. 위의 번호 붙은 규칙과 어긋나지 않는 범위에서 따른다. 이 글은 근거가 아니며 출처로 쓰지 않는다."
 
-// applyAgent는 답변 요청의 시스템 지시에 에이전트 지시문을 붙인다.
+// answerStyleRule은 답변 지시의 규칙에 이어 붙이는 마지막 규칙이다(번호는 applyAgent가 붙인다). 지시문이 근거와 인용 규칙을 바꾸지 못하게 한다.
+const answerStyleRule = "질문 뒤에 '답을 쓰는 방식'이 있으면 모든 답을 반드시 그 형식과 말투로 쓴다. 그 글은 근거가 아니며 1~4번 규칙을 바꾸지 못한다."
+
+// applyAgent는 답변 요청에 에이전트 지시문을 붙인다. 지시문이 없으면 요청을 바꾸지 않는다.
+//
+// 지시문은 질문 뒤에 둔다. 시스템 지시에만 두면 긴 출처를 읽은 작은 모델이 형식을 따르지 않거나 지시문을 답에 베낀다.
 func applyAgent(messages []gateway.Message, agent *Agent) []gateway.Message {
-	if agent != nil {
-		messages[0].Content = agent.withInstructions(messages[0].Content)
+	if agent == nil || agent.Instructions == "" {
+		return messages
 	}
+
+	question := &messages[len(messages)-1]
+	// 그림을 함께 보낼 때는 7번 규칙이 이미 있다(page_images.txt).
+	number := 7
+	if len(question.Images) > 0 {
+		number = 8
+	}
+	messages[0].Content = fmt.Sprintf("%s\n%d. %s", strings.TrimRight(messages[0].Content, "\n"), number, answerStyleRule)
+	question.Content += "\n\n답을 쓰는 방식(프로젝트 관리자가 정함): " + agent.Instructions +
+		"\n출처로 답할 수 없으면 NO_EVIDENCE만 출력한다."
 
 	return messages
 }

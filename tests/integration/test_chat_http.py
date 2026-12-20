@@ -447,7 +447,13 @@ async def test_agents_answer_with_their_own_rules() -> None:
 
         calls = await calls_of(request_id)
         assert len(calls) == 3
-        assert all("기한을 먼저 적는다" in call["messages"][0]["content"] for call in calls)
+        # 조사할 때는 시스템 지시에, 답을 쓸 때는 질문 뒤에 지시문을 넣는다.
+        *research, answer = [call["messages"] for call in calls]
+        assert all("기한을 먼저 적는다" in messages[0]["content"] for messages in research)
+        assert "기한을 먼저 적는다" not in answer[0]["content"]
+        question_part, found, style = answer[-1]["content"].rpartition("기한을 먼저 적는다")
+        assert found and "출장비 정산 기한은?" in question_part
+        assert "출장비 정산 기한은?" not in style
 
         # 도구가 없으면 처음 검색 결과만으로 답한다.
         changed = await project.api.put(f"{agents}/{agent['id']}", json=agent_body(tools=[]))

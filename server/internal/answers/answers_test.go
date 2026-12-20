@@ -207,8 +207,21 @@ func TestAgentLimitsToolsAndAddsInstructions(t *testing.T) {
 		t.Errorf("research prompt = %q", prompt)
 	}
 	messages := applyAgent(answerMessages("질문?", nil, nil), &agent)
-	if !strings.HasPrefix(messages[0].Content, answerPrompt) || !strings.Contains(messages[0].Content, agent.Instructions) {
+	if !strings.HasPrefix(messages[0].Content, strings.TrimRight(answerPrompt, "\n")) ||
+		!strings.HasSuffix(messages[0].Content, "\n7. "+answerStyleRule) || strings.Contains(messages[0].Content, agent.Instructions) {
 		t.Errorf("answer prompt = %q", messages[0].Content)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "user" || strings.Index(last.Content, agent.Instructions) < strings.Index(last.Content, "질문?") {
+		t.Errorf("question message = %q", last.Content)
+	}
+	withImages := applyAgent(answerMessages("질문?", nil, [][]byte{{1}}), &agent)
+	if !strings.HasSuffix(withImages[0].Content, "\n8. "+answerStyleRule) {
+		t.Errorf("answer prompt with images = %q", withImages[0].Content)
+	}
+	plain := answerMessages("질문?", nil, nil)
+	if unchanged := applyAgent(answerMessages("질문?", nil, nil), &Agent{}); unchanged[0].Content != plain[0].Content || unchanged[1].Content != plain[1].Content {
+		t.Error("empty instructions changed the request")
 	}
 
 	call := gateway.ToolFunction{Name: SearchTool, Arguments: `{"query":"출장비"}`}
