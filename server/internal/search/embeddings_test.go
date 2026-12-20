@@ -154,7 +154,11 @@ func TestCurrentResults(t *testing.T) {
 		newHit(known, resultKey, "셋째"),
 	}
 
-	results := collapse(verify(hits, documents), 2)
+	chunks, dropped := verify(hits, documents)
+	if len(dropped) != 2 {
+		t.Errorf("expected 2 dropped chunks, got %v", dropped)
+	}
+	results := collapse(chunks, 2)
 	if len(results) != 2 || results[0].Body != "첫째" || results[1].Body != "둘째" {
 		t.Fatalf("unexpected results: %v", results)
 	}

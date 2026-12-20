@@ -8,7 +8,7 @@ import {Link, NavLink, Outlet, useLocation, useMatch} from 'react-router';
 import {useAuth} from '../auth';
 import {ProjectsProvider, useProjects} from '../projects';
 import type {Project} from '../types';
-import {ChartIcon, ChatIcon, ChipIcon, CloseIcon, FileIcon, FolderIcon, HomeIcon, type IconProps, LogoutIcon, MenuIcon, PulseIcon, SettingsIcon, ShieldIcon, TagIcon, UserIcon, UsersIcon} from './icons';
+import {ChartIcon, ChatIcon, ChipIcon, CloseIcon, FileIcon, FolderIcon, HomeIcon, type IconProps, LogoutIcon, MenuIcon, PulseIcon, SearchIcon, SettingsIcon, ShieldIcon, TagIcon, UserIcon, UsersIcon} from './icons';
 import Logo from './Logo';
 import {ProjectIcon} from './ProjectIcon';
 import ProjectSwitcher from './ProjectSwitcher';
@@ -90,6 +90,7 @@ function ProjectMenu({project}: {project: Project}) {
             <SideLink to={`${base}/files`} icon={FileIcon} count={project.document_count}>파일</SideLink>
             <SideLink to={`${base}/chat`} icon={ChatIcon}>채팅</SideLink>
             <SideLink to={`${base}/keywords`} icon={TagIcon}>연관 키워드</SideLink>
+            {isAdmin && <SideLink to={`${base}/search`} icon={SearchIcon}>검색 확인</SideLink>}
             {isAdmin && <SideLink to={`${base}/members`} icon={UsersIcon} count={project.member_count}>구성원</SideLink>}
             {isAdmin && <SideLink to={`${base}/usage`} icon={ChartIcon}>사용량</SideLink>}
             <SideLink to={`${base}/settings`} icon={SettingsIcon}>설정</SideLink>

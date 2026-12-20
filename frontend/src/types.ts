@@ -210,6 +210,47 @@ export interface Message {
     scope: MessageScope | null;
 }
 
+// 검색용으로 나눈 문단 하나(검색 확인 화면).
+export interface SearchChunk {
+    document_id: string;
+    filename: string;
+    chunk_index: number;
+    page_nos: number[];
+    kind: string;
+    heading_path: string[];
+    body: string;
+    source_refs: string[];
+}
+
+export interface ChunkPage {
+    items: SearchChunk[];
+    total: number;
+    offset: number;
+    limit: number;
+}
+
+// 한 검색 방식의 후보 안 순위(1부터)와 점수.
+export interface ChunkPlacement {
+    rank: number;
+    score: number;
+}
+
+// 후보에 없던 방식은 null이다.
+export interface InspectedChunk extends SearchChunk {
+    hybrid: ChunkPlacement | null;
+    keyword: ChunkPlacement | null;
+    vector: ChunkPlacement | null;
+}
+
+export interface SearchInspection {
+    tokens: string[];
+    synonyms: string[];
+    // 검색 엔진에는 있었지만 이전 분석 결과 등이라 뺀 문단 수.
+    excluded: number;
+    semantic_error: string | null;
+    chunks: InspectedChunk[];
+}
+
 export interface ConversationDetail {
     conversation: Conversation;
     messages: Message[];

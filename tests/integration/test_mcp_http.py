@@ -831,6 +831,52 @@ async def test_search_is_limited_to_the_chosen_documents() -> None:
 
 
 @pytest.mark.asyncio
+async def test_administrators_can_inspect_chunks_and_ranks() -> None:
+    """
+    문서의 검색용 문단을 순서대로 나눠 읽고, 질문의 방식별 순위를 보는 두 API를 확인한다.
+
+    이 환경에는 임베딩 모델이 없으므로 의미 검색 실패가 코드로 나오고 키워드 순위는 남아야 한다.
+    이전 분석 결과로 만든 문단은 세기만 하고, API 키로는 쓸 수 없다.
+
+    :return: 없음.
+    """
+
+    bodies = ["출장비 신청 기한은 출장비 사용 뒤 5일이다.", "숙박비 한도", "교통비와 출장비 정산"]
+    async with mcp_project() as project:
+        document = await upload(project, "여비 규정.docx", make_docx(1))
+        result_key = await current_result_key(document)
+        for number, body in enumerate(bodies):
+            index_chunk(project.project_id, document, result_key, number, body)
+        index_chunk(project.project_id, document, "results/old.json", 7, "이전 출장비 기준")
+
+        path = f"{project.path}/documents/{document}/chunks"
+        first = (await project.admin.get(path, params={"limit": 2})).json()
+        assert (first["total"], first["offset"], first["limit"]) == (3, 0, 2)
+        assert [item["body"] for item in first["items"]] == bodies[:2]
+        rest = (await project.admin.get(path, params={"offset": 2})).json()
+        assert rest["total"] == 3
+        assert [item["body"] for item in rest["items"]] == bodies[2:]
+        assert (await project.admin.get(path, params={"limit": 51})).status_code == 422
+
+        response = await project.admin.post(
+            f"{project.path}/search/inspection", json={"query": "출장비 기한"}
+        )
+        assert response.status_code == 200, response.text
+        inspection = response.json()
+        assert "출장" in "".join(inspection["tokens"])
+        assert inspection["semantic_error"] == "SEARCH_FAILED"
+        assert inspection["excluded"] == 1
+        assert [item["chunk_index"] for item in inspection["chunks"]] == [0, 2]
+        assert [item["keyword"]["rank"] for item in inspection["chunks"]] == [1, 2]
+        assert all(item["hybrid"] is None for item in inspection["chunks"])
+        assert inspection["chunks"][0]["filename"] == "여비 규정.docx"
+
+        async with api_client() as client:
+            refused = await client.get(path, headers={"Authorization": f"Bearer {project.key}"})
+            assert refused.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_search_usage_and_unavailable_model_are_recorded() -> None:
     """
     성공한 검색과 질의 모델이 없어 실패한 검색이 요청 ID로 사용량에 한 건씩 남고,
