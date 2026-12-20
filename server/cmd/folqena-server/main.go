@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"folqena/server/internal/accounts"
+	"folqena/server/internal/agents"
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/answers"
 	"folqena/server/internal/chat"
@@ -166,6 +167,7 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		gatewayClient = gateway.NewClient(settings.Answers)
 	}
 	modelService := answermodels.NewService(store, settings.Answers, gatewayClient, root.Component("folqena.api.models"))
+	agentService := agents.NewService(store)
 	previews := preview.New(ctx, previewFontRoot, root.Component("folqena.api.previews"))
 	answerService := answers.NewService(searchService, documentService, previews, root.Component("folqena.api.answers"))
 	mcp.NewHandler(mcp.Options{
@@ -188,8 +190,9 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		Search:           searchService,
 		Keywords:         keywords.NewService(store, searchService, modelService, gatewayClient, root.Component("folqena.api.keywords")),
 		Answers:          answerService,
-		Chat:             chat.NewService(store, searchService, answerService, modelService, gatewayClient, root.Component("folqena.api.conversations")),
+		Chat:             chat.NewService(store, searchService, answerService, modelService, agentService, gatewayClient, root.Component("folqena.api.conversations")),
 		Models:           modelService,
+		Agents:           agentService,
 		Gateway:          gatewayClient,
 		AnswerSettings:   settings.Answers,
 		HeartbeatMaxAge:  settings.HeartbeatMaxAge,

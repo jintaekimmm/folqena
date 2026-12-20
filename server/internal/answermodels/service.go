@@ -143,6 +143,29 @@ func (s *Service) ProjectChoice(ctx context.Context, projectID uuid.UUID) (Choic
 	return choice, err
 }
 
+// AgentChoice는 에이전트가 쓸 모델과 설정을 정한다. modelID가 nil이면 프로젝트의 선택을 그대로 쓴다.
+// 페이지 이미지는 프로젝트 모델로만 시험했으므로 다른 모델을 고르면 끈다. 모델이 없으면 404 MODEL_NOT_FOUND다.
+func (s *Service) AgentChoice(ctx context.Context, projectID uuid.UUID, modelID *uuid.UUID) (Choice, error) {
+	choice, err := s.ProjectChoice(ctx, projectID)
+	if err != nil || modelID == nil {
+		return choice, err
+	}
+
+	var entry sqlcgen.ModelCatalog
+	err = s.store.Read(ctx, func(ctx context.Context, queries *sqlcgen.Queries) (err error) {
+		entry, err = findCatalogModel(ctx, queries, *modelID)
+		return err
+	})
+	if err != nil {
+		return Choice{}, err
+	}
+	if entry.GatewayName != choice.Model {
+		choice.Model, choice.PageImages = entry.GatewayName, false
+	}
+
+	return choice, nil
+}
+
 // ProjectSettings는 프로젝트 설정 화면에 필요한 값이다. 이름은 Gateway 공개 이름 대신 사람이 읽는 이름이다.
 type ProjectSettings struct {
 	Choice     Choice

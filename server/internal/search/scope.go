@@ -81,15 +81,31 @@ func (a Area) filters() []any {
 	return append(filters, map[string]any{"terms": map[string]any{"document_id": ids}})
 }
 
-// Resolve는 조건에 맞는 문서를 DB에서 찾아 검색 범위를 정한다.
+// Resolve는 모든 조건에 맞는 문서를 DB에서 찾아 검색 범위를 정한다. 조건이 하나도 없으면 프로젝트 전체다.
 //
 // 다른 프로젝트의 문서와 삭제했거나 분석이 끝나지 않은 문서는 ID로 골라도 들어가지 않는다.
 // 맞는 문서가 너무 많으면 422 SEARCH_SCOPE_TOO_LARGE 거부 오류다.
-func (s *Service) Resolve(ctx context.Context, projectID uuid.UUID, scope Scope) (Area, error) {
-	if scope.IsEmpty() {
-		return WholeProject(projectID), nil
+func (s *Service) Resolve(ctx context.Context, projectID uuid.UUID, scopes ...Scope) (Area, error) {
+	area := WholeProject(projectID)
+	for _, scope := range scopes {
+		if scope.IsEmpty() {
+			continue
+		}
+		found, err := s.resolveOne(ctx, projectID, scope)
+		if err != nil {
+			return Area{}, err
+		}
+		found.documents = slices.DeleteFunc(found.documents, func(document sqlcgen.FindDocumentsInScopeRow) bool {
+			return !area.contains(document.ID)
+		})
+		area = found
 	}
 
+	return area, nil
+}
+
+// resolveOne은 비어 있지 않은 조건 하나에 맞는 문서를 찾는다.
+func (s *Service) resolveOne(ctx context.Context, projectID uuid.UUID, scope Scope) (Area, error) {
 	conditions := sqlcgen.FindDocumentsInScopeParams{
 		ProjectID: projectID, UploadedFrom: scope.UploadedFrom, UploadedBefore: scope.UploadedBefore, RowLimit: maxScopeDocuments + 1,
 	}

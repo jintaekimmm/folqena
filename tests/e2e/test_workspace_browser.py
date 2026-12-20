@@ -515,6 +515,71 @@ async def test_browser_answers_are_rated_and_reviewed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_browser_agents_are_managed_and_chosen_in_chat() -> None:
+    """
+    에이전트를 실제 API로 만들고 고치고 지우고, 채팅에서 고른 에이전트가 질문과 답에 붙는지 본다.
+    대화 API는 고정 응답이다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        settings = f"{WEB}/projects/{project_id}/settings"
+        await page.goto(settings)
+        await page.get_by_role("button", name="에이전트 추가").click()
+        dialog = page.get_by_role("dialog")
+        await dialog.get_by_label("이름", exact=True).fill("여비 도우미")
+        await dialog.get_by_label("지시문").fill(f"기한을 먼저 적는다 {INJECTED_HTML}")
+        await dialog.get_by_label("앞뒤 문단 읽기").uncheck()
+        await dialog.get_by_label("조사할 때 모델 호출 한도").select_option("3")
+        await page.screenshot(path="/artifacts/agent-dialog.png")
+        await dialog.get_by_role("button", name="저장").click()
+        await expect(page.get_by_text(f"기한을 먼저 적는다 {INJECTED_HTML}")).to_be_visible()
+
+        await page.get_by_role("button", name="여비 도우미 수정").click()
+        await expect(dialog.get_by_label("앞뒤 문단 읽기")).not_to_be_checked()
+        await expect(dialog.get_by_label("조사할 때 모델 호출 한도")).to_have_value("3")
+        await dialog.get_by_label("설명(선택)").fill("여비 규정을 찾습니다")
+        await dialog.get_by_role("button", name="저장").click()
+        await expect(page.get_by_text("여비 규정을 찾습니다")).to_be_visible()
+        await page.screenshot(path="/artifacts/agents-card.png", full_page=True)
+
+        sent: list[dict[str, Any]] = []
+        page.on(
+            "request",
+            lambda request: (
+                sent.append(json.loads(request.post_data or "{}"))
+                if request.url.endswith("/messages/stream")
+                else None
+            ),
+        )
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+        await page.get_by_label("에이전트").select_option("여비 도우미")
+        await ask(page, ANSWERED_QUESTION)
+        answered = page.locator("div.space-y-6").filter(has_text=ANSWERED_QUESTION)
+        await expect(answered).to_contain_text("여비 도우미")
+        await page.screenshot(path="/artifacts/chat-agent.png")
+        await page.get_by_label("에이전트").select_option("")
+        await ask(page, GREETING_QUESTION)
+        await expect(page.get_by_text("대화 응답 · 인용 없음")).to_be_visible()
+        assert sent[0]["agent_id"] is not None and sent[1]["agent_id"] is None
+
+        await page.goto(settings)
+        await page.get_by_role("button", name="여비 도우미 삭제").click()
+        await dialog.get_by_role("button", name="삭제").click()
+        await expect(page.get_by_text("아직 에이전트가 없습니다.")).to_be_visible()
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
 async def test_browser_file_list_shows_page_progress() -> None:
     """
     실제 업로드한 문서의 목록 응답을 분석 중·진행 쪽수로 바꿔, 파일 목록에 "3/12쪽"이 보이고
@@ -794,6 +859,8 @@ def conversation_stub(
                 if scope := asked["scope"]:
                     chosen = [{"id": item, "filename": item} for item in scope.pop("document_ids")]
                     message["scope"] = scope | {"documents": chosen}
+                if agent_id := asked["agent_id"]:
+                    message["agent"] = {"id": agent_id, "name": "여비 도우미"}
                 messages[conversation_id].append(message)
                 answer = str(message["answer"])
                 deltas = [("delta", {"text": answer[:5]}), ("delta", {"text": answer[5:]})]

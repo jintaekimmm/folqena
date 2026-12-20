@@ -1,11 +1,12 @@
 // 프로젝트 설정 화면: 일반(이름·설명·아이콘·색), 채팅·연관어 제안에 쓸 답변 모델(시스템 관리자가 등록한
-// 목록에서)과 답변 방식·검색어 확장, 동의어 사전. 관리자만 바꿀 수 있고, 모델·방식을 고르지 않으면 시스템 기본을 쓴다.
+// 목록에서)과 답변 방식·검색어 확장, 에이전트, 동의어 사전. 관리자만 바꿀 수 있고, 모델·방식을 고르지 않으면 시스템 기본을 쓴다.
 import {type FormEvent, type ReactNode, useEffect, useState} from 'react';
 import {useNavigate} from 'react-router';
 
 import {explain, getJson, sendJson} from '../api';
 import {useAuth} from '../auth';
 import ProjectDetailsFields, {type ProjectDetails, detailsEqual, detailsValid} from '../components/ProjectDetailsFields';
+import AgentsCard from '../components/AgentsCard';
 import ApiKeysCard from '../components/ApiKeysCard';
 import SynonymEditor from '../components/SynonymEditor';
 import {useToast} from '../components/toast';
@@ -314,6 +315,7 @@ export default function ProjectSettingsPage() {
                     />
                 </SettingRow>
             </Card>
+            <AgentsCard base={projectApi(project)} models={settings.options} canEdit={!locked} />
             <SynonymEditor projectId={project.id} canEdit={!locked} />
             <ApiKeysCard project={project} />
             <LifecycleCard project={project} />

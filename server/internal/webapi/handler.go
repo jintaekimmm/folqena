@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"folqena/server/internal/accounts"
+	"folqena/server/internal/agents"
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/answers"
 	"folqena/server/internal/chat"
@@ -55,6 +56,7 @@ type Options struct {
 	Answers  *answers.Service
 	Chat     *chat.Service
 	Models   *answermodels.Service
+	Agents   *agents.Service
 	// Gateway는 답변을 쓰지 않는 설치면 nil이다.
 	Gateway          *gateway.Client
 	AnswerSettings   config.Answers
@@ -166,6 +168,10 @@ func (h *Handler) Register(router gin.IRoutes) {
 
 	router.GET("/api/projects/:project_id/settings", h.project(viewer, h.showProjectSettings))
 	router.PUT("/api/projects/:project_id/settings", h.project(adminWritable, h.saveProjectSettings))
+	router.GET("/api/projects/:project_id/agents", h.project(viewer, h.listAgents))
+	router.POST("/api/projects/:project_id/agents", h.project(adminWritable, h.createAgent))
+	router.PUT("/api/projects/:project_id/agents/:agent_id", h.project(adminWritable, h.updateAgent))
+	router.DELETE("/api/projects/:project_id/agents/:agent_id", h.project(adminWritable, h.deleteAgent))
 	router.GET("/api/projects/:project_id/synonyms", h.project(viewer, h.showSynonyms))
 	router.PUT("/api/projects/:project_id/synonyms", h.project(adminWritable, h.saveSynonyms))
 	router.GET("/api/projects/:project_id/usage", h.project(admin, h.showUsage))

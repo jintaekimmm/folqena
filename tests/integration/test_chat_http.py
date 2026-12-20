@@ -394,6 +394,135 @@ async def test_ratings_are_saved_and_shown_to_administrators() -> None:
 
 
 @pytest.mark.asyncio
+def agent_body(**changes: Any) -> dict[str, Any]:
+    """
+    올바른 에이전트 설정을 만든다.
+
+    :param changes: 바꿀 항목.
+    :return: 에이전트 API의 요청 본문.
+    """
+
+    return {
+        "name": "여비 도우미",
+        "description": "여비 규정을 찾습니다",
+        "instructions": "기한을 먼저 적는다",
+        "model_id": None,
+        "tools": ["search_documents", "read_neighbors"],
+        "max_model_calls": 3,
+        "document_ids": [],
+        "tags": [],
+        **changes,
+    }
+
+
+async def test_agents_answer_with_their_own_rules() -> None:
+    """
+    에이전트의 지시문·도구·문서 범위가 답변에 적용되고, 지운 뒤에도 이름이 남는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with chat_project() as project:
+        agents = f"{project.path}/agents"
+        created = await project.api.post(
+            agents, json=agent_body(document_ids=[project.document_id])
+        )
+        assert created.status_code == 200, created.text
+        agent = created.json()["items"][0]
+        assert agent["documents"] == [{"id": project.document_id, "filename": "여비 규정.docx"}]
+
+        conversation = await project.conversation()
+        request = {"question": "출장비 정산 기한은?", "agent_id": agent["id"]}
+        events = []
+        async with project.api.stream(
+            "POST", f"{conversation}/messages/stream", json=request
+        ) as response:
+            request_id = response.headers["X-Request-ID"]
+            events = [event async for event in read_events(response)]
+        steps = [data for name, data in events if name == "step"]
+        assert steps == [{"kind": "search", "query": "정산 기한"}, {"kind": "answer"}]
+        assert events[-1][0] == "done"
+        assert events[-1][1]["agent"] == {"id": agent["id"], "name": "여비 도우미"}
+        assert events[-1][1]["mode"] == "agentic"
+
+        calls = await calls_of(request_id)
+        assert len(calls) == 3
+        # 조사할 때는 시스템 지시에, 답을 쓸 때는 질문 뒤에 지시문을 넣는다.
+        *research, answer = [call["messages"] for call in calls]
+        assert all("기한을 먼저 적는다" in messages[0]["content"] for messages in research)
+        assert "기한을 먼저 적는다" not in answer[0]["content"]
+        question_part, found, style = answer[-1]["content"].rpartition("기한을 먼저 적는다")
+        assert found and "출장비 정산 기한은?" in question_part
+        assert "출장비 정산 기한은?" not in style
+
+        # 도구가 없으면 처음 검색 결과만으로 답한다.
+        changed = await project.api.put(f"{agents}/{agent['id']}", json=agent_body(tools=[]))
+        assert changed.status_code == 200 and changed.json()["items"][0]["documents"] == []
+        second = await project.conversation()
+        plain = await project.api.post(f"{second}/messages", json=request)
+        assert plain.status_code == 200 and plain.json()["mode"] == "rag"
+        assert len(await calls_of(plain.headers["X-Request-ID"])) == 1
+
+        # 에이전트가 볼 수 없는 문서는 질문 범위로 골라도 찾지 않는다.
+        await project.api.put(
+            f"{agents}/{agent['id']}", json=agent_body(document_ids=[str(uuid4())])
+        )
+        outside = await project.api.post(
+            f"{second}/messages", json={**request, "scope": {"document_ids": [project.document_id]}}
+        )
+        assert outside.status_code == 409
+        assert outside.json()["detail"]["code"] == "SEARCH_SCOPE_EMPTY"
+
+        assert (await project.api.delete(f"{agents}/{agent['id']}")).status_code == 204
+        saved = (await project.api.get(conversation)).json()["messages"][0]
+        assert saved["agent"] == {"id": None, "name": "여비 도우미"}
+        missing = await project.api.post(f"{second}/messages", json=request)
+        assert missing.status_code == 404
+        assert missing.json()["detail"]["code"] == "AGENT_NOT_FOUND"
+
+
+async def test_agent_settings_are_checked() -> None:
+    """
+    잘못된 설정·같은 이름·없는 모델을 거부하고, 다른 프로젝트의 에이전트를 쓸 수 없는지 확인한다.
+
+    :return: 없음.
+    """
+
+    async with chat_project() as project:
+        agents = f"{project.path}/agents"
+        invalid: list[dict[str, Any]] = [
+            {"name": " "},
+            {"name": "가" * 51},
+            {"instructions": ""},
+            {"instructions": "가" * 2001},
+            {"tools": ["run_shell"]},
+            {"max_model_calls": 1},
+            {"max_model_calls": 7},
+            {"max_model_calls": True},
+            {"document_ids": ["x"]},
+            {"project_id": str(uuid4())},
+        ]
+        for changes in invalid:
+            response = await project.api.post(agents, json=agent_body(**changes))
+            assert response.status_code == 422, changes
+
+        unknown_model = await project.api.post(agents, json=agent_body(model_id=str(uuid4())))
+        assert unknown_model.status_code == 404
+        assert (await project.api.post(agents, json=agent_body(name="Trip"))).status_code == 200
+        taken = await project.api.post(agents, json=agent_body(name="trip"))
+        assert taken.status_code == 409
+        assert taken.json()["detail"]["code"] == "AGENT_NAME_TAKEN"
+        agent_id = (await project.api.get(agents)).json()["items"][0]["id"]
+
+        other_id = await create_project(project.api, "other-agents")
+        other = f"/api/projects/{other_id}"
+        created = await project.api.post(f"{other}/conversations")
+        messages = f"{other}/conversations/{created.json()['id']}/messages"
+        body = {"question": "기한은?", "agent_id": agent_id}
+        assert (await project.api.post(messages, json=body)).status_code == 404
+        assert (await project.api.delete(f"{other}/agents/{agent_id}")).status_code == 404
+
+
 async def test_stream_sends_previews_and_the_saved_message() -> None:
     """
     스트림이 조각을 차례로 보내고 저장한 메시지로 끝나는지, 대화 표식을 숨기는지 확인한다.
@@ -416,8 +545,9 @@ async def test_stream_sends_previews_and_the_saved_message() -> None:
                 async for event in read_events(response):
                     events.append(event)
 
-            assert [name for name, _ in events[:-1]] == ["delta"] * (len(events) - 1)
-            assert "".join(data["text"] for _, data in events[:-1]) == shown
+            assert events[0] == ("step", {"kind": "answer"})
+            assert [name for name, _ in events[1:-1]] == ["delta"] * (len(events) - 2)
+            assert "".join(data["text"] for _, data in events[1:-1]) == shown
             assert events[-1][0] == "done"
             saved = events[-1][1]
             assert (saved["status"], saved["source_count"]) == (status, source_count)
@@ -445,6 +575,7 @@ async def test_stopped_and_abandoned_streams_free_the_model() -> None:
             headers={"X-Request-ID": stopped_id},
         ) as response:
             events = read_events(response)
+            assert (await anext(events))[0] == "step"
             assert (await anext(events))[0] == "delta"
             stop = await project.api.post(f"{conversation}/messages/stop")
             assert stop.json() == {"running": False}
@@ -457,7 +588,8 @@ async def test_stopped_and_abandoned_streams_free_the_model() -> None:
             json={"question": "멈춤"},
             headers={"X-Request-ID": abandoned_id},
         ) as response:
-            assert (await anext(read_events(response)))[0] == "delta"
+            abandoned = read_events(response)
+            assert [(await anext(abandoned))[0] for _ in range(2)] == ["step", "delta"]
 
         for request_id in (stopped_id, abandoned_id):
             run, attempts = await usage_of(request_id)
@@ -524,7 +656,10 @@ async def test_failed_questions_are_not_saved() -> None:
             "POST", f"{conversation}/messages/stream", json={"question": "호출제한"}
         ) as response:
             events = [event async for event in read_events(response)]
-        assert events == [("error", {"code": "ANSWER_RATE_LIMITED", "status": 429})]
+        assert events == [
+            ("step", {"kind": "answer"}),
+            ("error", {"code": "ANSWER_RATE_LIMITED", "status": 429}),
+        ]
         assert (await project.api.get(conversation)).json()["messages"] == []
 
         for payload in (

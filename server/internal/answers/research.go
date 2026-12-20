@@ -24,7 +24,6 @@ import (
 const (
 	firstResults       = 5
 	toolResults        = 4
-	maxModelCalls      = 6
 	maxSearches        = 4
 	maxSelected        = 5
 	maxResearchTime    = 150 * time.Second
@@ -55,9 +54,13 @@ func sourceID(number int) string {
 	return fmt.Sprintf("S%d", number+1)
 }
 
-// research는 첫 근거를 rag와 같게 모은 뒤, 모델이 도구로 더 찾고 고른 출처를 돌려준다.
+// research는 첫 근거를 rag와 같게 모은 뒤, 모델이 agent에 허용한 도구로 더 찾고 고른 출처를 돌려준다.
 // 고른 것이 없거나 한도에 닿으면 첫 검색 결과를 쓴다. 프로젝트와 문서는 서버가 정하고 모델은 검색어와 번호만 정한다.
-func (s *Service) research(ctx context.Context, caller *gateway.Caller, question Question, extraTerms []string) ([]Source, []string, error) {
+func (s *Service) research(ctx context.Context, caller *gateway.Caller, question Question, agent Agent, extraTerms []string) ([]Source, []string, error) {
+	tools, err := agent.toolDefinitions()
+	if err != nil {
+		return nil, nil, err
+	}
 	notes := &researchNotes{}
 	found, err := s.lookUp(ctx, notes, question.Area, question.Text, extraTerms, firstResults)
 	if err != nil || len(notes.passages) == 0 {
@@ -72,12 +75,12 @@ func (s *Service) research(ctx context.Context, caller *gateway.Caller, question
 	}
 
 	messages := []gateway.Message{
-		{Role: "system", Content: researchPrompt},
+		{Role: "system", Content: agent.researchPrompt()},
 		{Role: "user", Content: "질문: " + question.Text + "\n\n처음 검색 결과:\n" + found},
 	}
 	started := time.Now()
-	for calls := 0; calls < maxModelCalls && time.Since(started) <= maxResearchTime; calls++ {
-		reply, err := caller.Ask(ctx, messages, researchMaxTokens, researchTools)
+	for calls := 0; calls < agent.MaxModelCalls && time.Since(started) <= maxResearchTime; calls++ {
+		reply, err := caller.Ask(ctx, messages, researchMaxTokens, tools)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -87,7 +90,7 @@ func (s *Service) research(ctx context.Context, caller *gateway.Caller, question
 
 		messages = append(messages, gateway.Message{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls})
 		for _, call := range reply.ToolCalls {
-			output, err := s.runTool(ctx, notes, question.Area, call.Function)
+			output, err := s.runTool(ctx, notes, question, agent, call.Function)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -98,13 +101,14 @@ func (s *Service) research(ctx context.Context, caller *gateway.Caller, question
 	return notes.sources(nil), notes.searches, nil
 }
 
-// runTool은 도구 호출의 이름과 인자를 확인해 실행한다. 잘못된 호출은 모델에 안내 문구로 알린다.
-func (s *Service) runTool(ctx context.Context, notes *researchNotes, area search.Area, call gateway.ToolFunction) (string, error) {
+// runTool은 도구 호출의 이름·허용 여부·인자를 확인해 실행하고 진행 단계를 알린다. 잘못된 호출은 모델에 안내 문구로 알린다.
+func (s *Service) runTool(ctx context.Context, notes *researchNotes, question Question, agent Agent, call gateway.ToolFunction) (string, error) {
 	query, label, err := parseTool(call)
 	switch {
-	case err != nil:
+	case err != nil || !agent.allows(call.Name):
 		return "도구 이름이나 인자가 잘못됐다.", nil
 	case label != "":
+		question.report(Step{Kind: stepRead})
 		return s.lookAround(ctx, notes, label)
 	case len(notes.searches) >= maxSearches:
 		return "검색 한도에 닿았다. 더 검색하지 말고 DONE 형식으로 끝내라.", nil
@@ -112,7 +116,8 @@ func (s *Service) runTool(ctx context.Context, notes *researchNotes, area search
 		return "이미 같은 검색어로 찾았다. 다른 표현으로 검색하거나 DONE 형식으로 끝내라.", nil
 	}
 
-	return s.lookUp(ctx, notes, area, query, nil, toolResults)
+	question.report(Step{Kind: stepSearch, Query: query})
+	return s.lookUp(ctx, notes, question.Area, query, nil, toolResults)
 }
 
 // parseTool은 도구 인자를 읽는다. search_documents면 query, read_neighbors면 label만 채운다.
@@ -132,12 +137,12 @@ func parseTool(call gateway.ToolFunction) (query, label string, err error) {
 	}
 
 	switch {
-	case call.Name == "search_documents" && arguments.Query != nil && arguments.SourceID == nil:
+	case call.Name == SearchTool && arguments.Query != nil && arguments.SourceID == nil:
 		query = strings.TrimSpace(*arguments.Query)
 		if query != "" && utf8.RuneCountInString(query) <= maxToolQueryLength {
 			return query, "", nil
 		}
-	case call.Name == "read_neighbors" && arguments.SourceID != nil && arguments.Query == nil:
+	case call.Name == NeighborsTool && arguments.SourceID != nil && arguments.Query == nil:
 		label = strings.TrimSpace(*arguments.SourceID)
 		if labelPattern.MatchString(label) {
 			return "", label, nil

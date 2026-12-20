@@ -51,6 +51,14 @@ type messageView struct {
 	Scope *chat.ScopeView `json:"scope"`
 	// Rating이 null이면 평가하지 않은 답변이다.
 	Rating *ratingView `json:"rating"`
+	// Agent가 null이면 에이전트 없이 답한 질문이다.
+	Agent *messageAgentView `json:"agent"`
+}
+
+// messageAgentView는 답한 에이전트다. 에이전트를 지웠으면 ID가 null이다.
+type messageAgentView struct {
+	ID   *uuid.UUID `json:"id"`
+	Name string     `json:"name"`
 }
 
 // viewConversation은 대화를 응답 모양으로 바꾼다.
@@ -85,6 +93,9 @@ func viewMessage(row sqlcgen.ConversationMessage) (messageView, error) {
 	}
 	if row.Rating != nil && row.RatedAt != nil {
 		view.Rating = &ratingView{Value: *row.Rating, Reason: row.RatingReason, Comment: row.RatingComment, RatedAt: httpapi.Timestamp(*row.RatedAt)}
+	}
+	if row.AgentName != nil {
+		view.Agent = &messageAgentView{ID: row.AgentID, Name: *row.AgentName}
 	}
 	answers.FillEmpty(view.Citations)
 	view.Citations, view.Searches, view.ExpandedTerms = orEmpty(view.Citations), orEmpty(view.Searches), orEmpty(view.ExpandedTerms)
@@ -175,10 +186,11 @@ func (h *Handler) readChatQuestion(c *gin.Context, access projects.Access) (chat
 	if !valid {
 		return chat.Question{}, false
 	}
-	body := httpapi.ReadBody(c, "question", "scope")
+	body := httpapi.ReadBody(c, "question", "scope", "agent_id")
 	question := chat.Question{
 		RequestID: httpapi.RequestID(c), Owner: ownerOf(access), ConversationID: conversationID,
 		Text: body.TrimmedText("question", maxQuestionLength), Scope: readScope(body),
+		AgentID: httpapi.Nullable(body, "agent_id", func() uuid.UUID { return body.UUID("agent_id") }),
 	}
 	if !body.Accepted(c) {
 		return chat.Question{}, false
@@ -198,7 +210,7 @@ func (h *Handler) sendMessage(c *gin.Context, access projects.Access) {
 		return
 	}
 
-	message, err := h.options.Chat.Send(c.Request.Context(), question, nil)
+	message, err := h.options.Chat.Send(c.Request.Context(), question, chat.Progress{})
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -211,7 +223,7 @@ func (h *Handler) sendMessage(c *gin.Context, access projects.Access) {
 	c.PureJSON(http.StatusOK, view)
 }
 
-// streamMessage는 답하는 과정을 SSE로 보낸다. delta는 인용을 확인하기 전의 미리 보기 글자, done은 저장한 메시지,
+// streamMessage는 답하는 과정을 SSE로 보낸다. step은 진행 단계, delta는 인용을 확인하기 전의 미리 보기 글자, done은 저장한 메시지,
 // error는 실패 코드다. 브라우저가 연결을 끊거나 이벤트를 받지 않으면 답변을 취소한다.
 func (h *Handler) streamMessage(c *gin.Context, access projects.Access) {
 	question, valid := h.readChatQuestion(c, access)
@@ -234,7 +246,10 @@ func (h *Handler) streamMessage(c *gin.Context, access projects.Access) {
 	c.Status(http.StatusOK)
 	c.Writer.Flush()
 
-	message, err := h.options.Chat.Stream(ctx, question, func(text string) { send("delta", gin.H{"text": text}) })
+	message, err := h.options.Chat.Stream(ctx, question, chat.Progress{
+		OnText: func(text string) { send("delta", gin.H{"text": text}) },
+		OnStep: func(step answers.Step) { send("step", step) },
+	})
 	var view messageView
 	if err == nil {
 		view, err = viewMessage(message)

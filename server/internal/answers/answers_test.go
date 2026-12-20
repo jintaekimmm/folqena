@@ -190,3 +190,43 @@ func TestViewSourcesNeverWritesNull(t *testing.T) {
 		t.Errorf("excerpt = %v", excerpt)
 	}
 }
+
+// TestAgentLimitsToolsAndAddsInstructions는 허용한 도구만 모델에 넘기고, 지시문을 규칙 뒤에 붙이는지 확인한다.
+func TestAgentLimitsToolsAndAddsInstructions(t *testing.T) {
+	if defaultAgent.researchPrompt() != researchPrompt {
+		t.Error("default agent changed the research prompt")
+	}
+
+	agent := Agent{Instructions: "표로 정리한다", Tools: []string{NeighborsTool}, MaxModelCalls: 2}
+	tools, err := agent.toolDefinitions()
+	if err != nil || !strings.Contains(string(tools), NeighborsTool) || strings.Contains(string(tools), SearchTool) {
+		t.Errorf("tools = %s, %v", tools, err)
+	}
+	prompt := agent.researchPrompt()
+	if !strings.HasPrefix(prompt, researchPrompt) || !strings.Contains(prompt, agent.Instructions) {
+		t.Errorf("research prompt = %q", prompt)
+	}
+	messages := applyAgent(answerMessages("질문?", nil, nil), &agent)
+	if !strings.HasPrefix(messages[0].Content, strings.TrimRight(answerPrompt, "\n")) ||
+		!strings.HasSuffix(messages[0].Content, "\n7. "+answerStyleRule) || strings.Contains(messages[0].Content, agent.Instructions) {
+		t.Errorf("answer prompt = %q", messages[0].Content)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "user" || strings.Index(last.Content, agent.Instructions) < strings.Index(last.Content, "질문?") {
+		t.Errorf("question message = %q", last.Content)
+	}
+	withImages := applyAgent(answerMessages("질문?", nil, [][]byte{{1}}), &agent)
+	if !strings.HasSuffix(withImages[0].Content, "\n8. "+answerStyleRule) {
+		t.Errorf("answer prompt with images = %q", withImages[0].Content)
+	}
+	plain := answerMessages("질문?", nil, nil)
+	if unchanged := applyAgent(answerMessages("질문?", nil, nil), &Agent{}); unchanged[0].Content != plain[0].Content || unchanged[1].Content != plain[1].Content {
+		t.Error("empty instructions changed the request")
+	}
+
+	call := gateway.ToolFunction{Name: SearchTool, Arguments: `{"query":"출장비"}`}
+	output, err := (&Service{}).runTool(t.Context(), &researchNotes{}, Question{}, agent, call)
+	if err != nil || output != "도구 이름이나 인자가 잘못됐다." {
+		t.Errorf("disallowed tool returned %q, %v", output, err)
+	}
+}
