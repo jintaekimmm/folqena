@@ -70,6 +70,10 @@ type ConversationMessage struct {
 	CreatedAt      time.Time
 	ExpandedTerms  []byte
 	Scope          []byte
+	Rating         *string
+	RatingReason   *string
+	RatingComment  *string
+	RatedAt        *time.Time
 }
 
 type Document struct {

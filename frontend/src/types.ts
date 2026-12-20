@@ -208,6 +208,22 @@ export interface Message {
     created_at: string;
     // null이면 프로젝트 전체에서 찾은 질문이다.
     scope: MessageScope | null;
+    // null이면 평가하지 않은 답변이다.
+    rating: AnswerRating | null;
+}
+
+export type RatingReason = 'wrong' | 'source' | 'missing' | 'other';
+
+// 질문한 사용자가 남긴 평가. 이유와 의견은 나쁨일 때만 있다.
+export interface AnswerRating {
+    value: 'good' | 'bad';
+    reason: RatingReason | null;
+    comment: string | null;
+    rated_at: string;
+}
+
+export interface RatedAnswerPage extends Page<Message> {
+    counts: {good: number; bad: number};
 }
 
 // 검색용으로 나눈 문단 하나(검색 확인 화면).

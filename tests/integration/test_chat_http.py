@@ -332,6 +332,68 @@ async def test_question_keeps_the_chosen_scope() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ratings_are_saved_and_shown_to_administrators() -> None:
+    """
+    답변 평가의 저장·덮어쓰기·지우기와 입력 확인, 관리자 목록의 거르기와 개수를 확인한다.
+
+    다른 대화의 메시지는 평가할 수 없고, 대화를 지우면 평가도 목록에서 사라져야 한다.
+
+    :return: 없음.
+    """
+
+    async with chat_project() as project:
+        conversation = await project.conversation()
+        other = await project.conversation()
+        sent = []
+        for question in ("기한은?", "한도는?"):
+            response = await project.api.post(
+                f"{conversation}/messages", json={"question": question}
+            )
+            assert response.status_code == 200, response.text
+            sent.append(response.json())
+        assert [message["rating"] for message in sent] == [None, None]
+        first, second = (f"{conversation}/messages/{message['id']}/rating" for message in sent)
+
+        assert (await project.api.put(first, json={"value": "good"})).status_code == 200
+        bad = {"value": "bad", "reason": "source", "comment": " 다른 규정을 봤다 "}
+        saved = await project.api.put(second, json=bad)
+        assert saved.status_code == 200, saved.text
+        rating = saved.json()["rating"]
+        assert rating.pop("rated_at")
+        assert rating == bad | {"comment": "다른 규정을 봤다"}
+        invalid: list[dict[str, Any]] = [
+            {},
+            {"value": "great"},
+            {"value": "bad", "reason": "기타"},
+            {"value": "good", "comment": "좋다"},
+            {"value": "bad", "comment": "가" * 501},
+        ]
+        for payload in invalid:
+            assert (await project.api.put(first, json=payload)).status_code == 422, payload
+        missing = await project.api.put(
+            f"{other}/messages/{sent[0]['id']}/rating", json={"value": "good"}
+        )
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": {"code": "MESSAGE_NOT_FOUND"}}
+
+        rated = f"{project.path}/rated-answers"
+        listed = (await project.api.get(rated)).json()
+        assert (listed["total"], listed["counts"]) == (2, {"good": 1, "bad": 1})
+        assert [item["id"] for item in listed["items"]] == [sent[1]["id"], sent[0]["id"]]
+        filtered = (await project.api.get(rated, params={"value": "bad"})).json()
+        assert filtered["total"] == 1
+        assert filtered["items"][0]["question"] == "한도는?"
+        assert (await project.api.get(rated, params={"value": "great"})).status_code == 422
+
+        removed = await project.api.delete(second)
+        assert removed.json()["rating"] is None
+        detail = (await project.api.get(conversation)).json()
+        assert [bool(item["rating"]) for item in detail["messages"]] == [True, False]
+        assert (await project.api.delete(conversation)).status_code == 204
+        assert (await project.api.get(rated)).json()["total"] == 0
+
+
+@pytest.mark.asyncio
 async def test_stream_sends_previews_and_the_saved_message() -> None:
     """
     스트림이 조각을 차례로 보내고 저장한 메시지로 끝나는지, 대화 표식을 숨기는지 확인한다.

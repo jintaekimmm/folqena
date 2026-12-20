@@ -2,7 +2,7 @@
 // 참고해 검색용 질문을 만든다. 답변·문서 이름은 텍스트로만 표시한다(HTML로 해석하지 않음).
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
 // 답변은 간단한 Markdown으로 그리고 본문의 [S1]을 누르면 그 출처를 연다. 답변마다 복사, 마지막 답변에는
-// 다시 묻기가 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
+// 다시 묻기가 있다. 답변마다 좋음·나쁨으로 평가할 수 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
 // 입력창 위에서 답을 찾을 파일 범위를 고르면 그 범위로 묻고, 답에도 범위를 적는다.
 // 멈춘 뒤에는 서버가 모델 호출을 정리했다고 알려 줄 때까지 보내기·다시 묻기를 막는다.
 import {type FormEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
@@ -13,6 +13,7 @@ import {useAuth} from '../auth';
 import {ApiError, explain, getJson, postEventStream, sendJson} from '../api';
 import {pageNumbersLabel} from '../sourceLabels';
 import {useToast} from '../components/toast';
+import AnswerRating from '../components/AnswerRating';
 import AnswerText from '../components/AnswerText';
 import DocumentDrawer, {type DocumentTarget} from '../components/DocumentDrawer';
 import {ChatIcon, ChevronRightIcon, CloseIcon, CopyIcon, FileIcon, MenuIcon, PlusIcon, RefreshIcon, SendIcon, StopIcon} from '../components/icons';
@@ -193,8 +194,11 @@ const TURN_ACTION = 'inline-flex cursor-pointer items-center gap-1 rounded-md px
 
 // 질문과 답변 한 쌍을 보여 준다. 모델 없이 근거 문단만 있으면 출처를 한 줄에 하나씩 발췌와 함께 보여 준다.
 // onAskAgain이 있으면(마지막 답변, 질문할 수 있는 상태) 같은 질문을 다시 보내는 버튼을 보인다.
-function Turn({message, onOpen, onCopy, onAskAgain}: {
+function Turn({message, ratingPath, onRated, onOpen, onCopy, onAskAgain}: {
     message: Message;
+    // 평가 API 경로. 보관한 프로젝트처럼 평가할 수 없으면 없다.
+    ratingPath?: string;
+    onRated: (message: Message) => void;
     onOpen: (target: DocumentTarget) => void;
     onCopy: (text: string) => void;
     onAskAgain?: (question: string, scope: ChosenScope) => void;
@@ -238,6 +242,7 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
                         {message.searches.length > 0 && <span>· 추가 검색: {message.searches.join(' / ')}</span>}
                         {message.expanded_terms?.length > 0 && <span title="동의어 사전·검색어 확장으로 함께 찾은 말">· 함께 찾은 말: {message.expanded_terms.join(', ')}</span>}
                         <span className="ml-auto flex items-center gap-0.5">
+                            {ratingPath && <AnswerRating message={message} path={ratingPath} onChange={onRated} />}
                             <button type="button" className={TURN_ACTION} onClick={() => onCopy(message.answer)} aria-label="답변 복사">
                                 <CopyIcon size={13} />
                                 복사
@@ -538,6 +543,11 @@ export default function ChatPage() {
         }
     }
 
+    // 평가를 바꾼 메시지를 목록에서 바꿔 끼운다.
+    function replaceMessage(changed: Message) {
+        setMessages((previous) => previous.map((item) => (item.id === changed.id ? changed : item)));
+    }
+
     // 폼 제출을 질문 보내기로 처리한다.
     function submit(event: FormEvent) {
         event.preventDefault();
@@ -708,6 +718,8 @@ export default function ChatPage() {
                             <Turn
                                 key={message.id}
                                 message={message}
+                                ratingPath={project.archived_at === null ? `${base}/${conversationId}/messages/${message.id}/rating` : undefined}
+                                onRated={replaceMessage}
                                 onOpen={setOpened}
                                 onCopy={copyAnswer}
                                 onAskAgain={index === messages.length - 1 && pending === null && !stopping && project.archived_at === null ? ask : undefined}

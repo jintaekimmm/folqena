@@ -159,6 +159,9 @@ func (h *Handler) Register(router gin.IRoutes) {
 	router.DELETE("/api/projects/:project_id/conversations/:conversation_id", h.project(viewer, h.deleteConversation))
 	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages", h.project(viewerWritable, h.sendMessage))
 	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages/stream", h.project(viewerWritable, h.streamMessage))
+	router.PUT("/api/projects/:project_id/conversations/:conversation_id/messages/:message_id/rating", h.project(viewerWritable, h.rateMessage))
+	router.DELETE("/api/projects/:project_id/conversations/:conversation_id/messages/:message_id/rating", h.project(viewerWritable, h.removeRating))
+	router.GET("/api/projects/:project_id/rated-answers", h.project(admin, h.listRatedAnswers))
 	router.POST("/api/projects/:project_id/conversations/:conversation_id/messages/stop", h.project(viewer, h.stopMessage))
 
 	router.GET("/api/projects/:project_id/settings", h.project(viewer, h.showProjectSettings))
