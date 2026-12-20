@@ -3,6 +3,7 @@ package answers
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,7 +12,10 @@ import (
 	"github.com/google/uuid"
 
 	"folqena/server/internal/answermodels"
+	"folqena/server/internal/documents"
 	"folqena/server/internal/gateway"
+	"folqena/server/internal/logging"
+	"folqena/server/internal/preview"
 	"folqena/server/internal/refusal"
 	"folqena/server/internal/search"
 )
@@ -31,12 +35,19 @@ var (
 	//go:embed prompts/expansion.txt
 	expansionPrompt string
 
+	//go:embed prompts/page_images.txt
+	pageImagesRule string
+
+	// errDocumentChanged는 출처를 찾은 뒤 문서를 다시 분석해 쪽이 달라졌을 수 있다는 뜻이다.
+	errDocumentChanged = errors.New("document changed after search")
+
 	// ErrModelNotConfigured는 프로젝트와 시스템 어디에도 답변 모델이 없다는 뜻이다.
 	ErrModelNotConfigured = refusal.New(http.StatusConflict, "ANSWER_MODEL_NOT_CONFIGURED")
 )
 
 // Outcome은 답변 결과다. Cited는 확인된 인용, Sources는 모델에 넘긴 출처 전체다.
 // Searches는 agentic 방식이 쓴 검색어, ExtraTerms는 키워드 검색에 덧붙인 말이다.
+// PageImages는 모델에 함께 보낸 쪽 그림 수다.
 type Outcome struct {
 	Status           Status
 	Answer           string
@@ -46,6 +57,7 @@ type Outcome struct {
 	Mode             string
 	Searches         []string
 	ExtraTerms       []string
+	PageImages       int
 }
 
 // Question은 답할 질문과 방식이다. SourceCount는 rag 방식의 출처 수다.
@@ -60,12 +72,15 @@ type Question struct {
 
 // Service는 검색과 모델로 질문에 답한다.
 type Service struct {
-	search *search.Service
+	search    *search.Service
+	documents *documents.Service
+	pages     *preview.Renderer
+	logger    logging.Logger
 }
 
-// NewService는 답변 서비스를 만든다.
-func NewService(searchService *search.Service) *Service {
-	return &Service{search: searchService}
+// NewService는 답변 서비스를 만든다. documents와 pages는 쪽 그림을 켠 프로젝트에서만 쓴다.
+func NewService(searchService *search.Service, documentService *documents.Service, pages *preview.Renderer, logger logging.Logger) *Service {
+	return &Service{search: searchService, documents: documentService, pages: pages, logger: logger}
 }
 
 // Answer는 출처를 골라 caller의 모델로 답한다. 출처가 없으면 답변 모델을 부르지 않고 근거 부족을 돌려준다.
@@ -99,7 +114,15 @@ func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Q
 		return outcome, nil
 	}
 
-	reply, err := askForAnswer(ctx, caller, answerMessages(question.Text, outcome.Sources), question.OnText)
+	var images [][]byte
+	if question.Choice.PageImages {
+		if images, err = s.drawPages(ctx, question.ProjectID, outcome.Sources); err != nil {
+			return Outcome{}, err
+		}
+	}
+	outcome.PageImages = len(images)
+
+	reply, err := askForAnswer(ctx, caller, answerMessages(question.Text, outcome.Sources, images), question.OnText)
 	if err != nil {
 		return Outcome{}, err
 	}

@@ -155,6 +155,7 @@ type ProjectSetting struct {
 	UpdatedAt      time.Time
 	Synonyms       []byte
 	QueryExpansion bool
+	PageImages     bool
 }
 
 type SearchIndexJob struct {

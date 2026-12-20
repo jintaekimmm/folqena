@@ -26,6 +26,7 @@ from domain.models.document import Document
 from domain.models.usage import UsageModelCall, UsageRun
 from tests.fixtures.accounts import admin_client, api_client, check_target, create_project
 from tests.fixtures.documents import make_docx
+from tests.fixtures.pdf import make_pdf
 
 pytestmark = [
     pytest.mark.integration,
@@ -145,10 +146,14 @@ async def add_chunk(project_id: str, document_id: str, result_key: str, number: 
 
 
 @asynccontextmanager
-async def chat_project() -> AsyncIterator[ChatProject]:
+async def chat_project(
+    filename: str = "여비 규정.docx", content: bytes | None = None
+) -> AsyncIterator[ChatProject]:
     """
     문서 하나를 실제로 올려 처리하고, 그 문서의 문단을 검색되게 준비한다.
 
+    :param filename: 올릴 파일 이름.
+    :param content: 올릴 파일 내용. None이면 합성 DOCX.
     :return: 블록이 끝나면 연결을 닫는 프로젝트를 yield한다.
     """
 
@@ -157,9 +162,9 @@ async def chat_project() -> AsyncIterator[ChatProject]:
         project_id = await create_project(api, "chat")
         uploaded = await api.post(
             f"/api/projects/{project_id}/documents",
-            params={"filename": "여비 규정.docx"},
+            params={"filename": filename},
             headers={"Idempotency-Key": str(uuid4())},
-            content=make_docx(),
+            content=content or make_docx(),
         )
         assert uploaded.status_code == 202
         document_id = uploaded.json()["id"]
@@ -553,6 +558,73 @@ async def test_models_are_registered_tested_and_removed() -> None:
         assert gateway_name not in (await model_state())["allowed"]
         settings = (await api.get(f"{project.path}/settings")).json()
         assert (settings["model_id"], settings["effective_model"]) == (None, "local-chat")
+
+
+@pytest.mark.asyncio
+async def test_page_images_are_sent_only_to_models_that_read_them() -> None:
+    """
+    그림을 읽는 모델에서만 쪽 그림을 켤 수 있고, 켜면 마지막 답변 호출에만 원본 쪽이 들어가는지
+    확인한다. 켠 뒤 그림을 거절하면 글자만으로 다시 부르지 않고 실패하는지도 확인한다.
+
+    :return: 없음.
+    """
+
+    async with chat_project("여비 규정.pdf", make_pdf()) as project:
+        api, path = project.api, f"{project.path}/settings"
+        models = {}
+        for name in ("vision", "blind", "text"):
+            added = await api.post(
+                "/api/admin/models",
+                json={"display_name": name, "config": {**OLLAMA, "model": name}},
+            )
+            assert added.status_code == 201, added.text
+            models[name] = added.json()["id"]
+
+        def choice(name: str) -> dict[str, Any]:
+            """
+            쪽 그림을 켜고 모델을 고른 설정을 만든다.
+
+            :param name: 등록한 모델 이름.
+            :return: 설정 저장 요청 본문.
+            """
+
+            return {"model_id": models[name], "answer_mode": None, "page_images": True}
+
+        for name in ("blind", "text"):
+            refused = await api.put(path, json=choice(name))
+            assert refused.status_code == 422
+            assert refused.json() == {"detail": {"code": "ANSWER_MODEL_CANNOT_READ_IMAGES"}}
+            assert (await api.get(path)).json()["page_images"] is False
+
+        saved = await api.put(path, json=choice("vision"))
+        assert saved.status_code == 200 and saved.json()["page_images"] is True
+
+        request_id = str(uuid4())
+        answer = await api.post(
+            f"{project.path}/answers",
+            json={"question": "기한은?"},
+            headers={"X-Request-ID": request_id},
+        )
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["page_image_count"] == 1
+        (call,) = await calls_of(request_id)
+        text, picture = call["messages"][-1]["content"]
+        assert text["type"] == "text" and "기한은?" in text["text"]
+        assert picture["image_url"]["url"].startswith("data:image/png;base64,iVBOR")
+
+        # 설정을 저장한 뒤 모델이 그림을 받지 않게 된 상황을 만든다.
+        async with httpx.AsyncClient(base_url=MODEL_SERVER, trust_env=False) as client:
+            name = "catalog-" + models["vision"].replace("-", "")[:12]
+            registered = next(
+                item for item in (await model_state())["models"] if item["model_name"] == name
+            )
+            await client.post("/model/delete", json={"id": registered["model_info"]["id"]})
+        rejected = await api.post(f"{project.path}/answers", json={"question": "기한은?"})
+        assert rejected.status_code == 409
+        assert rejected.json() == {"detail": {"code": "ANSWER_IMAGES_REJECTED"}}
+
+        for model_id in models.values():
+            assert (await api.delete(f"/api/admin/models/{model_id}")).status_code == 204
 
 
 @pytest.mark.asyncio

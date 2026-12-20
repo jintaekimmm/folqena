@@ -13,6 +13,8 @@
 - `긴대기`: 35초 뒤에 답한다.
 - `호출제한`: 429로 답한다.
 - `인사`: 출처가 필요 없는 대화 답변을 보낸다.
+- 그림이 있으면 등록한 모델 이름이 `vision`으로 끝날 때만 읽는다. `blind`로 끝나면 그림을 무시하고,
+  그 밖에는 400으로 거절한다. 시험 그림에는 숫자로 답한다.
 - 그 밖에는 출처 S1과 없는 출처 S9를 인용한 답을 보낸다.
 """
 
@@ -31,6 +33,7 @@ INDEX = "folqena-chunks-g0001"
 PIPELINE = "folqena-chunks-search"
 ANSWER_PIECES = ("출장비는 ", "5일 안에 ", "정산한다 [S1][S9].")
 LONG_WAIT_SECONDS = 35
+DIGITS_IN_TEST_IMAGE = "4827"
 
 
 class State:
@@ -197,9 +200,17 @@ class GatewayHandler(JsonHandler):
         """
 
         system, last = body["messages"][0]["content"], body["messages"][-1]["content"]
+        has_images = isinstance(last, list)
+        if has_images:
+            last = last[0]["text"]
         question = last.rsplit("질문: ", 1)[-1]
         registered = next((m for m in STATE.models if m["model_name"] == body["model"]), None)
-        if registered and registered["litellm_params"]["model"].endswith("missing"):
+        model = registered["litellm_params"]["model"] if registered else ""
+        if has_images and not model.endswith(("vision", "blind")):
+            self.reply({}, 400)
+        elif has_images and "Read the number in the image" in question:
+            self.complete(DIGITS_IN_TEST_IMAGE if model.endswith("vision") else "I see no image.")
+        elif registered and registered["litellm_params"]["model"].endswith("missing"):
             self.reply({}, 404)
         elif "호출제한" in question:
             self.reply({}, 429)

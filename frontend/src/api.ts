@@ -221,6 +221,8 @@ const MESSAGES: Record<string, string> = {
     ANSWER_MODEL_NOT_FOUND: '제공자에 그 이름의 모델이 없습니다. 모델 이름을 확인하세요(계정에서 쓸 수 있는 모델인지도 확인하세요).',
     ANSWER_MODEL_AUTH_FAILED: 'API 키가 맞지 않거나 권한이 없습니다. API 키를 확인하세요.',
     ANSWER_MODEL_REQUEST_REJECTED: '제공자가 요청을 거부했습니다. 모델 종류와 주소가 맞는지 확인하세요.',
+    ANSWER_MODEL_CANNOT_READ_IMAGES: '고른 모델이 그림을 읽지 못해 저장하지 않았습니다. 그림을 읽는 모델을 고르거나 쪽 그림을 끄세요.',
+    ANSWER_IMAGES_REJECTED: '답변 모델이 쪽 그림을 받지 않습니다. 프로젝트 관리자가 설정에서 쪽 그림을 끄거나 그림을 읽는 모델을 골라야 합니다.',
     ANSWER_MODEL_UNREACHABLE: '모델 서버에 연결하지 못했습니다. 주소·포트와 네트워크를 확인하세요.',
     MODEL_NOT_FOUND: '모델을 찾을 수 없습니다.',
     DATABASE_UNAVAILABLE: '데이터베이스에 연결하지 못했습니다.',

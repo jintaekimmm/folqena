@@ -11,6 +11,8 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"folqena/server/internal/logging"
@@ -25,6 +27,9 @@ const (
 	slotWait      = 100 * time.Millisecond
 	renderTimeout = 5 * time.Second
 )
+
+// supportedExtensions는 쪽을 그릴 수 있는 형식이다.
+var supportedExtensions = []string{".pdf", ".png", ".jpg", ".jpeg"}
 
 var (
 	errBusy    = refusal.New(http.StatusTooManyRequests, "PREVIEW_BUSY")
@@ -52,15 +57,40 @@ func New(ctx context.Context, fontRoot string, logger logging.Logger) *Renderer 
 func (r *Renderer) Page(ctx context.Context, content []byte, pageNumber int) ([]byte, error) {
 	select {
 	case r.slot <- struct{}{}:
-		defer func() { <-r.slot }()
 	case <-time.After(slotWait):
 		return nil, errBusy
 	}
 
+	return r.drawInSlot(ctx, content, pageNumber, false)
+}
+
+// ModelPage는 답변 모델에 보낼 쪽을 그린다. PDF는 작은 글자도 읽히도록 긴 변을 1600픽셀로 맞춘다.
+// 다른 쪽을 그리는 중이면 ctx가 끝날 때까지 기다린다.
+func (r *Renderer) ModelPage(ctx context.Context, content []byte, pageNumber int) ([]byte, error) {
+	select {
+	case r.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	return r.drawInSlot(ctx, content, pageNumber, true)
+}
+
+// Supports는 파일 이름이 쪽을 그릴 수 있는 형식인지 확인한다.
+func Supports(filename string) bool {
+	return slices.ContainsFunc(supportedExtensions, func(extension string) bool {
+		return strings.HasSuffix(strings.ToLower(filename), extension)
+	})
+}
+
+// drawInSlot은 잡아 둔 자리에서 한 쪽을 그리고 자리를 놓는다. fullSize면 PDF의 긴 변을 1600픽셀로 맞춘다.
+func (r *Renderer) drawInSlot(ctx context.Context, content []byte, pageNumber int, fullSize bool) ([]byte, error) {
+	defer func() { <-r.slot }()
+
 	ctx, cancel := context.WithTimeout(ctx, renderTimeout)
 	defer cancel()
 
-	rendered, err := r.draw(ctx, content, pageNumber)
+	rendered, err := r.draw(ctx, content, pageNumber, fullSize)
 	if ctx.Err() != nil {
 		return nil, errTimeout
 	}
@@ -79,9 +109,9 @@ func (r *Renderer) Page(ctx context.Context, content []byte, pageNumber int) ([]
 }
 
 // draw는 원본 형식에 맞는 방법으로 그린다.
-func (r *Renderer) draw(ctx context.Context, content []byte, pageNumber int) ([]byte, error) {
+func (r *Renderer) draw(ctx context.Context, content []byte, pageNumber int, fullSize bool) ([]byte, error) {
 	if bytes.HasPrefix(content, []byte("%PDF-")) {
-		return r.pdf.render(ctx, content, pageNumber)
+		return r.pdf.render(ctx, content, pageNumber, fullSize)
 	}
 	if pageNumber != 1 {
 		return nil, errUnavailable

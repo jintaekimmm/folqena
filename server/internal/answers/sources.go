@@ -111,8 +111,8 @@ func neutralize(text string) string {
 	return boundaryPattern.ReplaceAllString(text, "(${1}source")
 }
 
-// answerMessages는 지시, 번호를 붙인 출처, 질문으로 모델 입력을 만든다.
-func answerMessages(question string, sources []Source) []gateway.Message {
+// answerMessages는 지시, 번호를 붙인 출처, 질문으로 모델 입력을 만든다. images는 출처의 원본 쪽 그림이다.
+func answerMessages(question string, sources []Source, images [][]byte) []gateway.Message {
 	blocks := make([]string, 0, len(sources))
 	for _, source := range sources {
 		pages := make([]string, 0, len(source.Passage.PageNos))
@@ -124,8 +124,13 @@ func answerMessages(question string, sources []Source) []gateway.Message {
 			neutralize(strings.Join(source.Passage.HeadingPath, " > ")), neutralize(source.Body)))
 	}
 
+	rules := answerPrompt
+	if len(images) > 0 {
+		rules += pageImagesRule
+	}
+
 	return []gateway.Message{
-		{Role: "system", Content: answerPrompt},
-		{Role: "user", Content: "<sources>\n" + strings.Join(blocks, "\n") + "\n</sources>\n\n질문: " + question},
+		{Role: "system", Content: rules},
+		{Role: "user", Content: "<sources>\n" + strings.Join(blocks, "\n") + "\n</sources>\n\n질문: " + question, Images: images},
 	}
 }

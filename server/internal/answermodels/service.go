@@ -57,6 +57,7 @@ type Choice struct {
 	CatalogModelID *uuid.UUID
 	ChosenMode     *string
 	QueryExpansion bool
+	PageImages     bool
 }
 
 // System은 시스템 기본 선택이다. Setting은 관리자가 바꾼 적이 없으면 nil이다.
@@ -115,7 +116,8 @@ func choose(ctx context.Context, queries *sqlcgen.Queries, system System, projec
 		return choice, nil
 	}
 
-	choice.CatalogModelID, choice.ChosenMode, choice.QueryExpansion = saved.CatalogModelID, saved.AnswerMode, saved.QueryExpansion
+	choice.CatalogModelID, choice.ChosenMode = saved.CatalogModelID, saved.AnswerMode
+	choice.QueryExpansion, choice.PageImages = saved.QueryExpansion, saved.PageImages
 	if saved.GatewayName != nil {
 		choice.Model = *saved.GatewayName
 	}
@@ -188,20 +190,32 @@ func nameOf(names map[string]string, alias string) string {
 	return alias
 }
 
-// SaveProjectChoice는 프로젝트의 선택을 감사 기록과 함께 저장한다. nil은 시스템 기본이다.
-func (s *Service) SaveProjectChoice(ctx context.Context, actorID, projectID uuid.UUID, modelID *uuid.UUID, mode *string, queryExpansion bool) error {
+// NewChoice는 프로젝트 관리자가 저장하려는 선택이다. ModelID와 Mode가 nil이면 시스템 기본이다.
+type NewChoice struct {
+	ModelID        *uuid.UUID
+	Mode           *string
+	QueryExpansion bool
+	PageImages     bool
+}
+
+// SaveProjectChoice는 프로젝트의 선택을 감사 기록과 함께 저장한다.
+// 쪽 그림을 새로 켜거나 켠 채로 모델을 바꾸면 그 모델이 그림을 읽는지 먼저 시험하고, 읽지 못하면 저장하지 않는다.
+func (s *Service) SaveProjectChoice(ctx context.Context, requestID, actorID, projectID uuid.UUID, chosen NewChoice) error {
+	if chosen.PageImages {
+		if err := s.testNewImages(ctx, requestID, projectID, chosen.ModelID); err != nil {
+			return err
+		}
+	}
+
 	return s.store.Write(ctx, func(ctx context.Context, queries *sqlcgen.Queries) error {
-		if modelID != nil {
-			_, err := queries.FindCatalogModel(ctx, *modelID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errModelNotFound
-			}
-			if err != nil {
+		if chosen.ModelID != nil {
+			if _, err := findCatalogModel(ctx, queries, *chosen.ModelID); err != nil {
 				return err
 			}
 		}
 		err := queries.SaveProjectChoice(ctx, sqlcgen.SaveProjectChoiceParams{
-			ProjectID: projectID, CatalogModelID: modelID, AnswerMode: mode, QueryExpansion: queryExpansion, UpdatedAt: time.Now().UTC(),
+			ProjectID: projectID, CatalogModelID: chosen.ModelID, AnswerMode: chosen.Mode,
+			QueryExpansion: chosen.QueryExpansion, PageImages: chosen.PageImages, UpdatedAt: time.Now().UTC(),
 		})
 		if err != nil {
 			return err
@@ -209,9 +223,22 @@ func (s *Service) SaveProjectChoice(ctx context.Context, actorID, projectID uuid
 
 		return audit.Record(ctx, queries, audit.Event{
 			Action: "project.settings_changed", ActorUserID: &actorID, ProjectID: &projectID,
-			Detail: audit.Detail{"model_id": modelID, "answer_mode": mode, "query_expansion": queryExpansion},
+			Detail: audit.Detail{
+				"model_id": chosen.ModelID, "answer_mode": chosen.Mode,
+				"query_expansion": chosen.QueryExpansion, "page_images": chosen.PageImages,
+			},
 		})
 	})
+}
+
+// findCatalogModel은 카탈로그의 모델을 읽는다. 없으면 404 MODEL_NOT_FOUND 거부 오류다.
+func findCatalogModel(ctx context.Context, queries *sqlcgen.Queries, id uuid.UUID) (sqlcgen.ModelCatalog, error) {
+	entry, err := queries.FindCatalogModel(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return entry, errModelNotFound
+	}
+
+	return entry, err
 }
 
 // Synonyms는 프로젝트 동의어 사전을 읽는다.

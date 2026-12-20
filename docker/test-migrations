@@ -2,7 +2,7 @@
 # v0.4.0이 만든 DB를 넘겨받는 migrate와 더 새 DB를 거부하는 migrate를 검사한다.
 #
 # 통합 검사용 PostgreSQL에 folqena_migration_test DB를 새로 만들고 끝나면 지운다. v0.4.0 DB는 최신 구조에서
-# 0004의 변경과 goose 기록을 빼고 Alembic 기록을 넣어 만든다. docker/test-integration이 이미지를 빌드한 뒤 부른다.
+# 0004 뒤의 변경과 goose 기록을 빼고 Alembic 기록을 넣어 만든다. docker/test-integration이 이미지를 빌드한 뒤 부른다.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -41,7 +41,16 @@ migrate
 
 latest=$(query "$database" 'SELECT max(version_id) FROM goose_db_version')
 
+# v0.6의 DB(버전 4)에 프로젝트 설정이 있는 상태에서 올리면 설정이 남고 쪽 그림은 꺼져 있어야 한다.
+query "$database" 'ALTER TABLE project_settings DROP COLUMN page_images'
+query "$database" 'DELETE FROM goose_db_version WHERE version_id = 5'
+query "$database" "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('00000000-0000-4000-8000-000000000001', 'p', now(), now())"
+query "$database" "INSERT INTO project_settings (project_id, query_expansion, updated_at) VALUES ('00000000-0000-4000-8000-000000000001', true, now())"
+migrate
+expect 'upgraded settings' 't|f' "$(query "$database" 'SELECT query_expansion, page_images FROM project_settings')"
+
 # v0.4.0의 DB와 같은 상태로 되돌린다.
+query "$database" 'ALTER TABLE project_settings DROP COLUMN page_images'
 query "$database" 'ALTER TABLE documents DROP COLUMN result_view_version'
 query "$database" 'DROP TABLE goose_db_version'
 query "$database" 'CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)'

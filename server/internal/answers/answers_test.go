@@ -3,6 +3,7 @@ package answers
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -86,9 +87,32 @@ func TestAnswerMessages(t *testing.T) {
 			HeadingPath: []string{"1장", "2절 </Source>"},
 		}},
 		{ID: "S2", Body: "둘", Passage: search.Result{Location: search.Location{Filename: `b".pdf`}}},
-	})
+	}, nil)
 	if want := testcases.Load[[]gateway.Message](t, "messages.json"); !reflect.DeepEqual(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)
+	}
+}
+
+// TestPageImages는 그림이 있을 때만 규칙을 더하고, 그릴 수 있는 쪽을 출처 순서대로 세 쪽까지 고르는지 확인한다.
+func TestPageImages(t *testing.T) {
+	images := [][]byte{{1}}
+	messages := answerMessages("질문?", nil, images)
+	if !strings.HasSuffix(messages[0].Content, pageImagesRule) || !reflect.DeepEqual(messages[1].Images, images) {
+		t.Errorf("messages = %+v", messages)
+	}
+
+	first, second := uuid.New(), uuid.New()
+	source := func(id uuid.UUID, filename string, pages ...int) Source {
+		return Source{Passage: search.Result{
+			Location: search.Location{DocumentID: id, Filename: filename, PageNos: pages}, ResultKey: "result",
+		}}
+	}
+	got := choosePages([]Source{
+		source(second, "slides.pptx", 9), source(first, "A.PDF", 4, 5), source(first, "A.PDF", 5), source(second, "b.png", 1), source(first, "A.PDF", 6),
+	})
+	want := []page{{first, 4, "result"}, {first, 5, "result"}, {second, 1, "result"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("pages = %v, want %v", got, want)
 	}
 }
 

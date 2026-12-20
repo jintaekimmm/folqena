@@ -165,7 +165,8 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		gatewayClient = gateway.NewClient(settings.Answers)
 	}
 	modelService := answermodels.NewService(store, settings.Answers, gatewayClient, root.Component("folqena.api.models"))
-	answerService := answers.NewService(searchService)
+	previews := preview.New(ctx, previewFontRoot, root.Component("folqena.api.previews"))
+	answerService := answers.NewService(searchService, documentService, previews, root.Component("folqena.api.answers"))
 	mcp.NewHandler(mcp.Options{
 		Projects:         projectService,
 		Documents:        documentService,
@@ -181,7 +182,7 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		Projects:         projectService,
 		SystemSettings:   systemsettings.NewService(store),
 		Documents:        documentService,
-		Previews:         preview.New(ctx, previewFontRoot, root.Component("folqena.api.previews")),
+		Previews:         previews,
 		Search:           searchService,
 		Keywords:         keywords.NewService(store, searchService, modelService, gatewayClient, root.Component("folqena.api.keywords")),
 		Answers:          answerService,

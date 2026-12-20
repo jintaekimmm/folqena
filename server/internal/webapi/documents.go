@@ -21,9 +21,6 @@ const (
 	maxFilenameLength   = 255
 )
 
-// previewExtensions는 쪽 미리보기를 제공하는 형식이다.
-var previewExtensions = []string{".pdf", ".png", ".jpg", ".jpeg"}
-
 // documentView는 문서와 분석 작업의 상태다. 쪽 진행 수는 분석 중일 때만 있다.
 type documentView struct {
 	ID                uuid.UUID          `json:"id"`
@@ -391,7 +388,7 @@ func (h *Handler) previewPage(c *gin.Context, access projects.Access) {
 		h.fail(c, documents.ErrResultNotReady)
 		return
 	}
-	if !hasPreview(document.Filename) {
+	if !preview.Supports(document.Filename) {
 		httpapi.Refuse(c, http.StatusUnsupportedMediaType, "PREVIEW_UNSUPPORTED_FORMAT")
 		return
 	}
@@ -407,15 +404,4 @@ func (h *Handler) previewPage(c *gin.Context, access projects.Access) {
 	if err != nil {
 		h.fail(c, err)
 	}
-}
-
-// hasPreview는 파일 이름이 미리보기를 제공하는 형식인지 확인한다.
-func hasPreview(filename string) bool {
-	for _, extension := range previewExtensions {
-		if strings.HasSuffix(strings.ToLower(filename), extension) {
-			return true
-		}
-	}
-
-	return false
 }

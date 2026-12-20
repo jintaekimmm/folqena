@@ -153,7 +153,7 @@ func (s *Service) Send(ctx context.Context, question Question, onText func(text 
 	started := time.Now()
 	var message sqlcgen.ConversationMessage
 	var promptTokens, completionTokens *int64
-	citations := 0
+	citations, pageImages := 0, 0
 
 	run := usage.Execution{ID: question.RequestID, ProjectID: question.Owner.ProjectID, UserID: question.Owner.UserID, Kind: "chat"}
 	err := usage.Track(ctx, s.store, s.logger, run, func(run *usage.Tracker) error {
@@ -167,14 +167,14 @@ func (s *Service) Send(ctx context.Context, question Question, onText func(text 
 		}
 		message, err = s.save(ctx, question, position, outcome, searchQuestion)
 		promptTokens, completionTokens = run.Tokens()
-		citations = len(outcome.Cited)
+		citations, pageImages = len(outcome.Cited), outcome.PageImages
 		return err
 	})
 	if err != nil {
 		return sqlcgen.ConversationMessage{}, err
 	}
 	s.logger.Event("CHAT_ANSWERED",
-		"request_id", question.RequestID, "status", message.Status, "total", citations,
+		"request_id", question.RequestID, "status", message.Status, "total", citations, "page_images", pageImages,
 		"prompt_tokens", promptTokens, "completion_tokens", completionTokens, "elapsed_ms", time.Since(started).Milliseconds())
 
 	return message, nil

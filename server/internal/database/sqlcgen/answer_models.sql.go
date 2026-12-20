@@ -78,7 +78,7 @@ func (q *Queries) FindCatalogModel(ctx context.Context, id uuid.UUID) (ModelCata
 }
 
 const findProjectChoice = `-- name: FindProjectChoice :one
-SELECT s.catalog_model_id, s.answer_mode, s.query_expansion, m.gateway_name
+SELECT s.catalog_model_id, s.answer_mode, s.query_expansion, s.page_images, m.gateway_name
 FROM project_settings AS s
 LEFT JOIN model_catalog AS m ON m.id = s.catalog_model_id
 WHERE s.project_id = $1
@@ -88,6 +88,7 @@ type FindProjectChoiceRow struct {
 	CatalogModelID *uuid.UUID
 	AnswerMode     *string
 	QueryExpansion bool
+	PageImages     bool
 	GatewayName    *string
 }
 
@@ -99,6 +100,7 @@ func (q *Queries) FindProjectChoice(ctx context.Context, projectID uuid.UUID) (F
 		&i.CatalogModelID,
 		&i.AnswerMode,
 		&i.QueryExpansion,
+		&i.PageImages,
 		&i.GatewayName,
 	)
 	return i, err
@@ -295,11 +297,11 @@ func (q *Queries) SaveAnswerModel(ctx context.Context, arg SaveAnswerModelParams
 }
 
 const saveProjectChoice = `-- name: SaveProjectChoice :exec
-INSERT INTO project_settings (project_id, catalog_model_id, answer_mode, query_expansion, updated_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO project_settings (project_id, catalog_model_id, answer_mode, query_expansion, page_images, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (project_id) DO UPDATE
 SET catalog_model_id = excluded.catalog_model_id, answer_mode = excluded.answer_mode,
-    query_expansion = excluded.query_expansion, updated_at = excluded.updated_at
+    query_expansion = excluded.query_expansion, page_images = excluded.page_images, updated_at = excluded.updated_at
 `
 
 type SaveProjectChoiceParams struct {
@@ -307,6 +309,7 @@ type SaveProjectChoiceParams struct {
 	CatalogModelID *uuid.UUID
 	AnswerMode     *string
 	QueryExpansion bool
+	PageImages     bool
 	UpdatedAt      time.Time
 }
 
@@ -316,6 +319,7 @@ func (q *Queries) SaveProjectChoice(ctx context.Context, arg SaveProjectChoicePa
 		arg.CatalogModelID,
 		arg.AnswerMode,
 		arg.QueryExpansion,
+		arg.PageImages,
 		arg.UpdatedAt,
 	)
 	return err
