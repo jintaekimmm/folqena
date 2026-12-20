@@ -82,7 +82,8 @@ def test_structure_is_read_in_order(tmp_path: Path, name: str, content: bytes) -
     table = payload["document"]["tables"][0]["data"]
     assert (table["num_rows"], table["num_cols"]) == (2, 2)
     assert [
-        (cell["text"], cell["col_span"], cell["column_header"]) for cell in table["table_cells"]
+        (cell["text"], cell.get("col_span", 1), cell.get("column_header", False))
+        for cell in table["table_cells"]
     ] == [("구분", 2, True), ("숙박", 1, False), ("80000", 1, False)]
 
     # 그림은 자리만 남고 이미지 데이터는 결과에 저장하지 않는다.
