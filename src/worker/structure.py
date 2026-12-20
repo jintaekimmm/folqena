@@ -144,6 +144,7 @@ def prepare_structure(models: Path, evidence: Path) -> PreparedStructure:
     :raises InvalidDocument: 모델 버전·파일·체크섬 검사에 실패한 경우.
     """
 
+    from worker.layout_regions import ParagraphPdfPipeline
     from worker.ruled_table_model import RuledTableOptions
     from worker.tableformer_cache import install_projection_cache
 
@@ -165,7 +166,11 @@ def prepare_structure(models: Path, evidence: Path) -> PreparedStructure:
     )
     converter = DocumentConverter(
         allowed_formats=[InputFormat.PDF],
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
+        format_options={
+            InputFormat.PDF: PdfFormatOption(
+                pipeline_cls=ParagraphPdfPipeline, pipeline_options=options
+            )
+        },
     )
     converter.initialize_pipeline(InputFormat.PDF)
     # 표 구조 모델(TableFormer)의 반복 projection을 재사용한다. 결과는 같고 표 단계 시간만 줄어든다.

@@ -28,7 +28,13 @@ from worker.cell_recognition import CellLine, CellRecognition, CropCandidate
 from worker.cell_spacing import select_cell_spacing
 from worker.ocr import PDFOCR
 from worker.progress import ParserProgress, report_progress
-from worker.ruled_grid import RuledGrid, detect_ruled_grids
+from worker.ruled_grid import (
+    RuledGrid,
+    detect_ruled_grids,
+    original_box,
+    straighten,
+    table_skew,
+)
 from worker.table_rows import repair_overlapping_rows
 from worker.table_selection import CellEvidence, match_partial_table
 
@@ -307,15 +313,16 @@ class RuledTableModel(BaseTableStructureModel):
         )
 
     def make_table(
-        self, page: Page, image: Image, grid: RuledGrid, cluster: Cluster
+        self, page: Page, image: Image, grid: RuledGrid, cluster: Cluster, skew: float
     ) -> tuple[Table, list[dict[str, object]]]:
         """
         실제 표선의 셀을 인식하고 Docling 행열/병합 범위와 연결한다.
 
         :param page: 원본 페이지 정보.
-        :param image:300dpi 페이지 이미지.
-        :param grid: 네 변이 검증된 물리적 셀 격자.
+        :param image: 격자를 찾은 300dpi 페이지 이미지(기운 쪽이면 바로 세운 것).
+        :param grid: 네 변이 검증된 물리적 셀 격자. 좌표는 image 기준이다.
         :param cluster: 구조 복원에 사용할 표 영역.
+        :param skew: image를 바로 세운 각도. 칸 위치를 원래 쪽 좌표로 되돌리는 데 쓴다.
         :return: 정식 Docling 표 예측과 셀별 인식 근거 목록.
         """
 
@@ -329,7 +336,7 @@ class RuledTableModel(BaseTableStructureModel):
         )
 
         for index, cell in enumerate(grid.cells):
-            left, top, right, bottom = cell.box
+            left, top, right, bottom = original_box(cell.box, image.size, skew)
             box = BoundingBox(
                 l=left / SCALE,
                 t=top / SCALE,
@@ -550,11 +557,13 @@ class RuledTableModel(BaseTableStructureModel):
                 raise ValueError("STRUCTURE_PAGE_REQUIRED")
 
             report_progress(ParserProgress(event="TABLE_STARTED", page_no=page.page_no))
-            grids = detect_ruled_grids(image)
+            skew = table_skew(image)
+            grid_image = straighten(image, skew) if skew else image
+            grids = detect_ruled_grids(grid_image)
             original = list(layout.clusters)
             custom = []
             for index, grid in enumerate(grids):
-                left, top, right, bottom = grid.box
+                left, top, right, bottom = original_box(grid.box, image.size, skew)
                 box = BoundingBox(
                     l=left / SCALE,
                     t=top / SCALE,
@@ -624,7 +633,7 @@ class RuledTableModel(BaseTableStructureModel):
             complete_tables = list(prediction.table_map.values())
             selections = []
             for grid, cluster in custom:
-                table, evidence = self.make_table(page, image, grid, cluster)
+                table, evidence = self.make_table(page, grid_image, grid, cluster, skew)
                 selection = self.duplicate_selection(page, table, evidence, complete_tables)
                 if selection is not None:
                     selections.append(selection)
@@ -645,6 +654,7 @@ class RuledTableModel(BaseTableStructureModel):
                                 "columns": grid.columns,
                                 "nested_candidates_removed": grid.nested_candidates_removed,
                                 "assignment": grid.assignment,
+                                "skew_degrees": skew,
                             },
                             "cells": evidence,
                             "runtime": self.ocr.metadata(),
@@ -658,6 +668,9 @@ class RuledTableModel(BaseTableStructureModel):
             if selections:
                 path = self.options.evidence_directory / f"selections-{page.page_no}.json"
                 path.write_text(json.dumps(selections, ensure_ascii=False))
+
+            if skew:
+                grid_image.close()
 
             layout.clusters = kept
             report_progress(

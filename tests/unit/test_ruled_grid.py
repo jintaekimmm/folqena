@@ -289,7 +289,8 @@ def test_connected_closed_symbol_does_not_split_a_real_cell() -> None:
             draw.line((value, 40, value, 440), fill="black", width=2)
             draw.line((40, value, 440, value), fill="black", width=2)
 
-        draw.rectangle((110, 100, 170, 140), outline="black", width=2)
+        # 글자 획보다 큰 기호로, 세로획 제거가 아닌 겹친 칸 제거를 검사한다.
+        draw.rectangle((110, 60, 170, 200), outline="black", width=2)
         draw.line((40, 120, 110, 120), fill="black", width=2)
         grids = detect_ruled_grids(image)
 
@@ -364,3 +365,98 @@ def test_candidate_limit_is_applied_before_pairwise_filter(monkeypatch: pytest.M
             draw.line((40, position, 1840, position), fill="black", width=2)
 
         assert detect_ruled_grids(image) == []
+
+
+def draw_low_rows(image: Image.Image, strokes: list[tuple[int, int, int]]) -> None:
+    """
+    행 높이가 52픽셀인 3행 2열 표와 그 안의 글자 세로획을 그린다.
+
+    :param image: 1200×400 흰 이미지. 그 자리에서 바꾼다.
+    :param strokes: 세로획의 (x, 위쪽 y, 아래쪽 y).
+    :return: 없음.
+    """
+
+    draw = ImageDraw.Draw(image)
+    for y in (100, 152, 204, 256):
+        draw.line((100, y, 1100, y), fill="black", width=3)
+
+    for x in (100, 600, 1100):
+        draw.line((x, 100, x, 256), fill="black", width=3)
+
+    for x, top, bottom in strokes:
+        draw.line((x, top, x, bottom), fill="black", width=4)
+
+
+def test_letter_strokes_do_not_split_low_rows() -> None:
+    """
+    가로선에 닿지 않는 획과, 닿더라도 옆에 다른 획이 붙은 글자는 칸을 나누지 않는다.
+
+    :return: 없음.
+    """
+
+    with Image.new("RGB", (1200, 400), "white") as image:
+        draw_low_rows(image, [(150, 106, 148), (650, 158, 200), (700, 204, 256)])
+        ImageDraw.Draw(image).line((700, 230, 712, 230), fill="black", width=4)
+        grids = detect_ruled_grids(image)
+
+    assert [(grid.rows, grid.columns, len(grid.cells)) for grid in grids] == [(3, 2, 6)]
+
+
+def test_short_divider_in_one_row_is_kept() -> None:
+    """
+    한 행만 나누는 짧은 세로선은 위아래 가로선에 이어지므로 칸 경계로 남는다.
+
+    :return: 없음.
+    """
+
+    with Image.new("RGB", (1200, 400), "white") as image:
+        draw_low_rows(image, [(350, 152, 204)])
+        grids = detect_ruled_grids(image)
+
+    assert [(grid.rows, grid.columns, len(grid.cells)) for grid in grids] == [(3, 3, 7)]
+
+
+@pytest.mark.parametrize(("left", "right"), [(100, 1100), (20, 1100), (100, 1180)])
+def test_table_with_open_outer_column_is_left_to_the_model(left: int, right: int) -> None:
+    """
+    가로선이 바깥 세로선 밖으로 열 하나만큼 이어진 표는 빠진 열이 있으므로 격자로 만들지 않는다.
+
+    :param left: 가로선의 왼쪽 끝.
+    :param right: 가로선의 오른쪽 끝.
+    :return: 없음.
+    """
+
+    with Image.new("RGB", (1200, 400), "white") as image:
+        draw_low_rows(image, [])
+        draw = ImageDraw.Draw(image)
+        for y in (100, 152, 204, 256):
+            draw.line((left, y, right, y), fill="black", width=3)
+        # 한 줄만 길게 나온 것은 표 밖의 다른 선으로 본다.
+        draw.line((20, 256, 1180, 256), fill="black", width=3)
+        grids = detect_ruled_grids(image)
+
+    assert len(grids) == (1 if (left, right) == (100, 1100) else 0)
+
+
+def test_skewed_table_is_straightened_and_mapped_back() -> None:
+    """
+    0.6도 기운 표는 바로 세우면 행이 갈라지지 않고, 칸 좌표는 원래 이미지의 표 위치로 돌아온다.
+
+    :return: 없음.
+    """
+
+    from worker.ruled_grid import original_box, straighten, table_skew
+
+    with Image.new("RGB", (1200, 400), "white") as flat:
+        draw_low_rows(flat, [])
+        assert table_skew(flat) == 0
+        with flat.rotate(-0.6, resample=Image.Resampling.BICUBIC, fillcolor="white") as tilted:
+            angle = table_skew(tilted)
+            with straighten(tilted, angle) as image:
+                grids = detect_ruled_grids(image)
+
+    assert angle == pytest.approx(0.6, abs=0.1)
+    assert [(grid.rows, grid.columns, len(grid.cells)) for grid in grids] == [(3, 2, 6)]
+    # 중심(600, 200)을 기준으로 시계 방향으로 돌았으므로 왼쪽은 올라가고 오른쪽은 내려간다.
+    left, top, right, bottom = original_box(grids[0].box, (1200, 400), angle)
+    assert (left, top, right, bottom) == pytest.approx((100, 95, 1100, 261), abs=5)

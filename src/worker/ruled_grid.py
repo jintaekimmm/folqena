@@ -4,6 +4,7 @@
 네 변이 확인되는 표만 반환하며 표선 없는 표는 모델 기반 구조 인식에 남긴다.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -11,11 +12,30 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 from PIL import ImageOps
-from PIL.Image import Image
+from PIL.Image import Image, Resampling
 
 BORDER_SEARCH_RADIUS = 32
 MAX_GRID_CELL_CANDIDATES = 2000
 MIN_GRID_CELL_COUNT = 4
+# 300dpi에서 이보다 짧은 세로 성분은 글자 획일 수 있어 가로선에 닿는지 확인한다(약 29pt 글자까지).
+MAX_LETTER_STROKE_HEIGHT = 120
+# 세로 성분이 이어진 잉크의 끝에서 가로선을 찾는 범위(표선 두께).
+LINE_CONTACT_PIXELS = 8
+# 세로 성분 바로 옆에 잉크가 붙은 행이 이만큼 있으면 ㅏ·ㅓ 같은 글자의 획으로 본다.
+MIN_ATTACHED_ROWS = 2
+# 표선의 양 끝 높이가 이만큼 넘게 다르면 한 줄의 칸들이 다른 행이 된다(aligned_cuts 허용 범위).
+MAX_LINE_DRIFT = 6
+# 바로 세우는 최대 기울기. 이보다 크면 긴 선을 찾는 단계부터 맞지 않아 기존 경로에 남긴다.
+MAX_SKEW_DEGREES = 3.0
+# 기울기를 잴 가로선의 최소 개수와, 같은 기울기로 보는 차이.
+MIN_SKEW_LINES = 3
+# 가로선이 격자 옆으로 이만큼(300dpi에서 약 5mm) 더 이어지면 바깥 세로선이 없는 열이 있다고 본다.
+OPEN_COLUMN_WIDTH = 60
+# 격자 바깥 세로선의 두께와 이중선을 건너뛰는 폭.
+OUTER_LINE_GAP = 12
+# 바깥 열이 있다고 볼 최소 가로선 수. 한 줄은 제목 밑줄 같은 다른 선일 수 있다.
+MIN_OPEN_LINES = 2
+SKEW_TOLERANCE_DEGREES = 0.15
 
 
 @dataclass(frozen=True)
@@ -185,14 +205,90 @@ def assign_grid_cells(
     return len(ys) - 1, len(xs) - 1, tuple(cells)
 
 
-def detect_ruled_grids(image: Image) -> list[RuledGrid]:
+def remove_letter_strokes(
+    gray: npt.NDArray[np.uint8],
+    horizontal: npt.NDArray[np.uint8],
+    vertical: npt.NDArray[np.uint8],
+) -> npt.NDArray[np.uint8]:
     """
-    긴 표선의 연결 성분에서 네 변이 닫힌 셀을 검출하고 불완전한 격자는 제외한다.
+    위아래 가로선까지 이어지지 않거나 옆에 다른 획이 붙은 짧은 세로 성분을 세로선 마스크에서 지운다.
 
-    셀 면적 합이 표 영역의 65% 미만이거나 2행/2열이 되지 않으면 구조를 만들지 않는다.
+    행이 낮은 표에서는 "서"·"역" 같은 글자의 세로획이 행 높이와 비슷하다. 그대로 두면 뒤의
+    선 보강에서 가로선과 이어져 한 칸이 여러 칸으로 나뉜다. 스캔의 번진 자국을 이어진 것으로 보지
+    않도록, 가로선의 실제 밝기와 흰색의 중간보다 어두운 픽셀만 잉크로 본다.
+
+    :param gray: 쪽의 회색조 밝기.
+    :param horizontal: 긴 가로 성분만 남긴 같은 크기의 마스크.
+    :param vertical: 긴 세로 성분만 남긴 같은 크기의 마스크. 바꾸지 않는다.
+    :return: 글자 획을 지운 새 세로선 마스크.
+    """
+
+    lines = horizontal > 0
+    if not lines.any():
+        return vertical
+
+    # 가로선 마스크는 선보다 1픽셀 두꺼우므로 어두운 쪽 4분의 1 지점을 선의 밝기로 본다.
+    line_level = float(np.percentile(gray[lines], 25))
+    # 글자 획과 선 사이는 2픽셀만 벌어질 때도 있어, 한 픽셀 끊긴 선만 이어진 것으로 본다.
+    ink = cv2.morphologyEx(
+        (gray < (line_level + 255) / 2).astype(np.uint8),
+        cv2.MORPH_CLOSE,
+        np.ones((2, 1), dtype=np.uint8),
+    )
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(vertical)
+    keep = np.ones(count, dtype=bool)
+    keep[0] = False
+
+    for index in range(1, count):
+        left, top, width, height = (int(value) for value in stats[index][:4])
+        if height > MAX_LETTER_STROKE_HEIGHT:
+            continue
+
+        inside = slice(top + LINE_CONTACT_PIXELS, top + height - LINE_CONTACT_PIXELS)
+        sides = ink[inside, max(0, left - 2) : left].any(axis=1) | ink[
+            inside, left + width : left + width + 2
+        ].any(axis=1)
+        keep[index] = int(sides.sum()) < MIN_ATTACHED_ROWS and any(
+            joins_both_lines(ink[:, column] > 0, lines[:, column], top + height // 2)
+            for column in range(left, left + width)
+        )
+
+    result: npt.NDArray[np.uint8] = np.where(keep[labels], 255, 0).astype(np.uint8)
+    return result
+
+
+def joins_both_lines(ink: npt.NDArray[np.bool_], lines: npt.NDArray[np.bool_], middle: int) -> bool:
+    """
+    한 픽셀 열에서 가운데를 지나는 끊기지 않은 잉크가 위아래 가로선까지 닿는지 본다.
+
+    :param ink: 열의 잉크 여부.
+    :param lines: 열의 가로선 여부.
+    :param middle: 세로 성분의 가운데 행.
+    :return: 이어진 잉크의 양 끝이 모두 가로선 위이면 True.
+    """
+
+    if not ink[middle]:
+        return False
+
+    first = last = middle
+    while first > 0 and ink[first - 1]:
+        first -= 1
+
+    while last + 1 < len(ink) and ink[last + 1]:
+        last += 1
+
+    return bool(
+        lines[first : first + LINE_CONTACT_PIXELS].any()
+        and lines[max(0, last + 1 - LINE_CONTACT_PIXELS) : last + 1].any()
+    )
+
+
+def line_masks(image: Image) -> tuple[npt.NDArray[np.uint8], npt.NDArray[np.uint8]]:
+    """
+    쪽 이미지에서 긴 가로 성분과 긴 세로 성분만 남긴다.
 
     :param image: 픽셀 상한을 검증한 RGB 페이지 이미지.
-    :return: 행열/병합 셀 범위를 포함하는 닫힌 표 목록.
+    :return: (가로선 마스크, 세로선 마스크). 글자의 긴 세로획이 섞여 있을 수 있다.
     """
 
     with ImageOps.grayscale(image) as gray:
@@ -211,6 +307,142 @@ def detect_ruled_grids(image: Image) -> list[RuledGrid]:
         cv2.MORPH_OPEN,
         cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(30, image.height // 100))),
     )
+
+    return horizontal.astype(np.uint8), vertical.astype(np.uint8)
+
+
+def table_skew(image: Image) -> float:
+    """
+    긴 가로선들이 같은 방향으로 기울었으면 그 각도를 잰다.
+
+    :param image: 픽셀 상한을 검증한 RGB 페이지 이미지.
+    :return: 바로 세우는 데 필요한 반시계 방향 각도. 행을 가르지 않을 만큼 작거나, 선이 적거나,
+        선마다 기울기가 다르거나, 상한을 넘으면 0.
+    """
+
+    horizontal, _ = line_masks(image)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(horizontal)
+    angles = []
+    widest = 0
+
+    for index in range(1, count):
+        left, top, width, height = (int(value) for value in stats[index][:4])
+        if width < image.width // 10:
+            continue
+
+        ys, xs = np.nonzero(labels[top : top + height, left : left + width] == index)
+        slope = float(np.polyfit(xs, ys, 1)[0])
+        angles.append(math.degrees(math.atan(slope)))
+        widest = max(widest, width)
+
+    if len(angles) < MIN_SKEW_LINES:
+        return 0.0
+
+    angle = float(np.median(angles))
+    agreeing = sum(abs(value - angle) <= SKEW_TOLERANCE_DEGREES for value in angles)
+    drift = abs(math.tan(math.radians(angle))) * widest
+    if agreeing < len(angles) * 0.7 or drift <= MAX_LINE_DRIFT or abs(angle) > MAX_SKEW_DEGREES:
+        return 0.0
+
+    return angle
+
+
+def straighten(image: Image, angle: float) -> Image:
+    """
+    쪽 크기를 유지하고 이미지를 바로 세운다.
+
+    :param image: 기울어진 쪽 이미지. 닫지 않는다.
+    :param angle: table_skew가 잰 각도.
+    :return: 빈 모서리를 흰색으로 채운 새 이미지. 호출자가 닫는다.
+    """
+
+    return image.rotate(angle, resample=Resampling.BICUBIC, fillcolor="white")
+
+
+def original_box(
+    box: tuple[int, int, int, int], size: tuple[int, int], angle: float
+) -> tuple[float, float, float, float]:
+    """
+    바로 세운 이미지의 사각형이 원래 이미지에서 차지하는 범위를 구한다.
+
+    :param box: 바로 세운 이미지의 왼쪽·위·오른쪽·아래 픽셀.
+    :param size: 이미지 너비와 높이.
+    :param angle: 바로 세울 때 쓴 각도. 0이면 좌표가 그대로다.
+    :return: 원래 이미지에서 네 꼭짓점을 감싸는 사각형. 이미지 밖으로 나가지 않는다.
+    """
+
+    if angle == 0:
+        return box
+
+    center_x, center_y = size[0] / 2, size[1] / 2
+    cosine, sine = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    left, top, right, bottom = box
+    corners = [
+        (
+            center_x + (x - center_x) * cosine - (y - center_y) * sine,
+            center_y + (x - center_x) * sine + (y - center_y) * cosine,
+        )
+        for x, y in ((left, top), (right, top), (right, bottom), (left, bottom))
+    ]
+
+    return (
+        max(0.0, min(x for x, _ in corners)),
+        max(0.0, min(y for _, y in corners)),
+        min(float(size[0]), max(x for x, _ in corners)),
+        min(float(size[1]), max(y for _, y in corners)),
+    )
+
+
+def has_open_column(
+    horizontal: npt.NDArray[np.uint8], box: tuple[int, int, int, int], ys: list[int]
+) -> bool:
+    """
+    바깥 세로선이 없어 격자에 들어가지 못한 왼쪽·오른쪽 열이 있는지 본다.
+
+    통계표처럼 좌우가 열린 표는 닫힌 칸만 모으면 첫 열과 끝 열이 통째로 빠진다.
+
+    :param horizontal: 긴 가로 성분만 남긴 마스크.
+    :param box: 닫힌 칸들이 차지하는 범위.
+    :param ys: 격자의 행 경계.
+    :return: 같은 쪽으로 가로선 둘 이상이 열 하나만큼 더 이어지면 True.
+    """
+
+    left, _, right, _ = box
+    sides = [
+        (left - OUTER_LINE_GAP - OPEN_COLUMN_WIDTH, left - OUTER_LINE_GAP),
+        (right + OUTER_LINE_GAP, right + OUTER_LINE_GAP + OPEN_COLUMN_WIDTH),
+    ]
+
+    for start, end in sides:
+        if start < 0 or end > horizontal.shape[1]:
+            continue
+
+        extended = 0
+        for y in ys:
+            strip = horizontal[max(0, y - LINE_CONTACT_PIXELS) : y + LINE_CONTACT_PIXELS, start:end]
+            extended += bool((strip.max(axis=0) > 0).mean() >= 0.9)
+
+        if extended >= MIN_OPEN_LINES:
+            return True
+
+    return False
+
+
+def detect_ruled_grids(image: Image) -> list[RuledGrid]:
+    """
+    긴 표선의 연결 성분에서 네 변이 닫힌 셀을 검출하고 불완전한 격자는 제외한다.
+
+    셀 면적 합이 표 영역의 65% 미만이거나, 2행/2열이 되지 않거나, 좌우에 바깥 세로선이 없는 열이
+    있으면 구조를 만들지 않는다.
+
+    :param image: 픽셀 상한을 검증한 RGB 페이지 이미지.
+    :return: 행열/병합 셀 범위를 포함하는 닫힌 표 목록.
+    """
+
+    horizontal, vertical = line_masks(image)
+    with ImageOps.grayscale(image) as gray:
+        vertical = remove_letter_strokes(np.asarray(gray), horizontal, vertical)
+
     mask = cv2.dilate(horizontal | vertical, np.ones((3, 3), dtype=np.uint8))
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -262,6 +494,9 @@ def detect_ruled_grids(image: Image) -> list[RuledGrid]:
         box = (min(xs), min(ys), max(xs), max(ys))
         area = (box[2] - box[0]) * (box[3] - box[1])
         if sum((right - left) * (bottom - top) for left, top, right, bottom in boxes) < area * 0.65:
+            continue
+
+        if has_open_column(horizontal, box, ys):
             continue
 
         boundaries = [
