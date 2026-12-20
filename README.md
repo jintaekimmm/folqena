@@ -17,6 +17,7 @@ Document analysis and search run on the server you operate, with no external ser
 - **Document analysis**: PDF (text, scanned, or mixed), PNG/JPEG, Word, PowerPoint, Excel, Hangul (HWP/HWPX), TXT, Markdown, CSV, HTML, and ZIP archives of these. OCR and layout analysis extract text and table structure, and passages keep their page, slide, or sheet location where the format has one.
 - **Hybrid search**: keyword and semantic search combined, for Korean and English.
 - **Answers with citations**: answers cite only passages that were actually retrieved, and say the evidence is insufficient when no supporting passage is found. Without an answer model, chat shows the most relevant passages.
+- **Document comparison**: shows which articles, sentences, and table rows changed between two versions of a document, with links to the source passages.
 - **Your choice of model**: Ollama, an OpenAI-compatible server such as vLLM, the OpenAI API, or the Claude API.
 - **Projects and roles**, project **API keys**, a read-only **MCP server**, and a **usage** view.
 

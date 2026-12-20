@@ -4,6 +4,7 @@
 import {
     ArrowClockwise,
     ArrowDownRight,
+    ArrowsLeftRight,
     ArrowUpRight,
     CaretLeft,
     CaretRight,
@@ -227,4 +228,9 @@ export function CopyIcon(props: IconProps) {
 // 채운 사각형(답변 받기 멈춤).
 export function StopIcon(props: IconProps) {
     return draw(Stop, props);
+}
+
+// 좌우 화살표(두 문서 비교·앞뒤 바꾸기).
+export function CompareIcon(props: IconProps) {
+    return draw(ArrowsLeftRight, props);
 }

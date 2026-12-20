@@ -24,6 +24,7 @@ import (
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/answers"
 	"folqena/server/internal/chat"
+	"folqena/server/internal/compare"
 	"folqena/server/internal/config"
 	"folqena/server/internal/database"
 	"folqena/server/internal/documents"
@@ -182,6 +183,7 @@ func newHandler(ctx context.Context, settings config.Settings, root logging.Logg
 		Projects:         projectService,
 		SystemSettings:   systemsettings.NewService(store),
 		Documents:        documentService,
+		Comparisons:      compare.NewService(documentService, root.Component("folqena.api.comparison")),
 		Previews:         previews,
 		Search:           searchService,
 		Keywords:         keywords.NewService(store, searchService, modelService, gatewayClient, root.Component("folqena.api.keywords")),

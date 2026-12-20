@@ -7,6 +7,28 @@ from io import BytesIO
 from docx import Document
 
 
+def make_rules_docx(paragraphs: list[str], rows: list[tuple[str, ...]]) -> bytes:
+    """
+    규정 모양의 합성 DOCX를 메모리에서 만든다.
+
+    :param paragraphs: 본문 문단.
+    :param rows: 마지막에 넣을 표의 행. 모든 행의 칸 수가 같아야 한다.
+    :return: DOCX 바이트.
+    """
+
+    document = Document()
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    table = document.add_table(rows=0, cols=len(rows[0]))
+    for row in rows:
+        for cell, text in zip(table.add_row().cells, row, strict=True):
+            cell.text = text
+
+    output = BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
 def make_docx(paragraphs: int = 1) -> bytes:
     """
     원본 파일을 커밋하지 않고 재배포 가능한 합성 DOCX를 만든다.

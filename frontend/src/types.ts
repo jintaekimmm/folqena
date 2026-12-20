@@ -88,6 +88,38 @@ export interface DocumentStatus {
     parse_pages_total: number | null;
 }
 
+// 비교한 글의 출처. 쪽이 없는 형식(DOCX 등)이면 page_nos가 비어 있다.
+export interface ComparisonSource {
+    page_nos: number[];
+    source_refs: string[];
+}
+
+// 두 문서에서 바뀐 곳 하나. 추가된 곳은 before가, 삭제된 곳은 after가 빈 글자다.
+export interface ComparisonChange {
+    section: string;
+    before: string;
+    after: string;
+    before_source: ComparisonSource;
+    after_source: ComparisonSource;
+}
+
+// 칸을 제대로 읽지 못해 비교하지 않은 표의 위치.
+export interface UncheckedTable {
+    section: string;
+    before_source: ComparisonSource;
+    after_source: ComparisonSource;
+}
+
+// 문서 비교 응답. changes는 최대 1,000개이고 전체 수는 total_changes다.
+export interface Comparison {
+    before: {id: string; filename: string};
+    after: {id: string; filename: string};
+    changes: ComparisonChange[];
+    total_changes: number;
+    unchecked_tables: UncheckedTable[];
+    approximate: boolean;
+}
+
 export interface Page<Item> {
     items: Item[];
     total: number;

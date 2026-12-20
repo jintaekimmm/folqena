@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from tests.fixtures.accounts import api_client, project_client
-from tests.fixtures.documents import make_docx
+from tests.fixtures.documents import make_docx, make_rules_docx
 from tests.fixtures.hangul import make_hwp, make_hwpx
 from tests.fixtures.legacy_office import make_legacy_office
 from tests.fixtures.office import make_pptx, make_xlsx
@@ -629,3 +629,91 @@ async def test_proxy_holds_many_large_uploads_at_once() -> None:
 
     statuses = await asyncio.gather(*(upload() for _ in range(uploads)))
     assert statuses == [401] * uploads
+
+
+@pytest.mark.asyncio
+async def test_comparison_finds_changes_and_rejects_invalid_targets() -> None:
+    """
+    실제로 분석한 두 DOCX에서 바뀐 문장·표 행·추가된 조를 찾고 번호만 밀린 조는 빼는지 확인한다.
+
+    같은 문서, 없는 문서, 다른 프로젝트 문서, 잘못된 ID는 각각 고정 코드로 거부한다.
+
+    :return: 없음.
+    """
+
+    before = make_rules_docx(
+        [
+            "제1조(목적) 이 규정은 출장비의 지급 기준을 정한다.",
+            "제2조(신청) 출장 3일 전까지 신청한다.",
+            "제3조(보관) 서류는 5년 동안 보관한다.",
+            "제4조(한도) 한도는 표와 같다.",
+        ],
+        [("구분", "한도"), ("사원", "90,000원"), ("임원", "150,000원")],
+    )
+    after = make_rules_docx(
+        [
+            "제1조(목적) 이 규정은 출장비의 지급 기준을 정한다.",
+            "제2조(신청) 출장 5일 전까지 신청한다.",
+            "제3조(정산) 다녀온 뒤 7일 안에 영수증을 낸다.",
+            "제4조(보관) 서류는 5년 동안 보관한다.",
+            "제5조(한도) 한도는 표와 같다.",
+        ],
+        [("구분", "한도"), ("사원", "100,000원"), ("임원", "150,000원")],
+    )
+
+    async with client() as api, client() as other_project:
+        ids = []
+        for filename, content in (("여비-2025.docx", before), ("여비-2026.docx", after)):
+            response = await api.post(
+                "/documents",
+                params={"filename": filename},
+                headers={"Idempotency-Key": str(uuid4())},
+                content=content,
+            )
+            assert response.status_code == 202, response.text
+            ids.append(response.json()["id"])
+        for document_id in ids:
+            assert (await wait_finished(api, document_id))["status"] == "succeeded"
+
+        target = {"before": ids[0], "after": ids[1]}
+        response = await api.get("/comparison", params=target)
+        assert response.status_code == 200, response.text
+        compared = response.json()
+        assert compared["before"] == {"id": ids[0], "filename": "여비-2025.docx"}
+        assert [
+            (change["section"], change["before"], change["after"]) for change in compared["changes"]
+        ] == [
+            ("신청", "출장 3일 전까지 신청한다.", "출장 5일 전까지 신청한다."),
+            ("정산", "", "다녀온 뒤 7일 안에 영수증을 낸다."),
+            ("한도", "사원 | 90,000원", "사원 | 100,000원"),
+        ]
+        assert compared["total_changes"] == 3
+        assert compared["unchecked_tables"] == []
+        assert compared["approximate"] is False
+        assert compared["changes"][0]["after_source"]["source_refs"]
+
+        for params, status, code in (
+            ({"before": ids[0], "after": ids[0]}, 400, "COMPARISON_SAME_DOCUMENT"),
+            ({"before": ids[0], "after": str(uuid4())}, 404, "DOCUMENT_NOT_FOUND"),
+            ({"before": ids[0]}, 422, None),
+            ({"before": ids[0], "after": "잘못된 ID"}, 422, None),
+        ):
+            refused = await api.get("/comparison", params=params)
+            assert refused.status_code == status, refused.text
+            assert code is None or code in refused.text
+
+        sheets = []
+        for number in range(2):
+            uploaded = await api.post(
+                "/documents",
+                params={"filename": f"예산-{number}.xlsx"},
+                headers={"Idempotency-Key": str(uuid4())},
+                content=make_xlsx(),
+            )
+            sheets.append((await wait_finished(api, uploaded.json()["id"]))["id"])
+        same = await api.get("/comparison", params={"before": sheets[0], "after": sheets[1]})
+        assert same.status_code == 200, same.text
+        assert same.json()["changes"] == []
+
+        hidden = await other_project.get("/comparison", params=target)
+        assert hidden.status_code == 404

@@ -7,6 +7,7 @@
 - 여러 파일 업로드: 한 번에 고른 파일을 차례로 올리고, 크기를 넘는 파일은 이유와 함께 목록에 남긴다.
 - ZIP: 안의 파일이 하나씩 목록에 들어가고 건너뛴 파일의 이유가 보이며, 한글 문서의 본문과 표가
   분석 화면에 보이는지 본다.
+- 문서 비교: 고른 두 파일의 바뀐 곳과 강조된 낱말이 보이고, 출처를 누르면 문서 서랍이 열리는지 본다.
 - 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
@@ -57,6 +58,7 @@ from tests.e2e.test_documents_browser import (
     upload_in_browser,
 )
 from tests.fixtures.accounts import ADMIN_LOGIN, admin_client, ensure_admin
+from tests.fixtures.documents import make_rules_docx
 from tests.fixtures.hangul import make_hwpx
 from tests.fixtures.office import make_pptx, make_xlsx
 
@@ -216,6 +218,53 @@ async def test_browser_uploads_archive_and_shows_hangul_document() -> None:
         await expect(page.locator("#extracted-items")).to_contain_text("제1장 여비")
         await expect(page.locator("#extracted-items")).to_contain_text("80000")
         await page.screenshot(path="/artifacts/hangul-document.png", full_page=True)
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_browser_compares_two_selected_files() -> None:
+    """
+    파일 화면에서 두 파일을 골라 비교한다. 먼저 올린 파일이 이전 문서가 되고,
+    바뀐 낱말이 강조되며, 앞뒤를 바꾸고, 출처를 누르면 그 문서의 서랍이 열리는지 확인한다.
+
+    :return: 없음.
+    """
+
+    rows = [("구분", "한도"), ("사원", "90,000원")]
+    before = make_rules_docx(["제1조(신청) 출장 3일 전까지 신청한다."], rows)
+    after = make_rules_docx(["제1조(신청) 출장 5일 전까지 신청한다."], rows)
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        await open_project(page)
+
+        for name, content in (("rules-old.docx", before), ("rules-new.docx", after)):
+            files: list[FilePayload] = [
+                {"name": name, "mimeType": "application/octet-stream", "buffer": content}
+            ]
+            await page.locator("#document-file").set_input_files(files)
+            await page.get_by_role("button", name="업로드", exact=True).click()
+            await expect(document_row(page, name)).to_contain_text(FINISHED_LABEL, timeout=60000)
+
+        for name in ("rules-new.docx", "rules-old.docx"):
+            await document_row(page, name).get_by_role("checkbox").check()
+        await page.get_by_role("link", name="비교", exact=True).click()
+
+        await expect(page.get_by_role("heading", name="바뀐 곳 1개")).to_be_visible()
+        await expect(page.get_by_role("region", name="이전 문서")).to_contain_text("rules-old.docx")
+        table = page.locator("#comparison")
+        await expect(table.locator("tbody tr")).to_have_count(1)
+        await expect(table.locator("mark")).to_have_text(["3일", "5일"])
+        await page.screenshot(path="/artifacts/document-comparison.png", full_page=True)
+
+        await page.get_by_role("button", name="앞뒤 바꾸기").click()
+        await expect(table.locator("mark")).to_have_text(["5일", "3일"])
+
+        await table.get_by_role("button", name="원문 보기").first.click()
+        await expect(page.get_by_role("dialog")).to_contain_text("rules-new.docx")
         assert not await page.page_errors()
         await browser.close()
 
