@@ -23,8 +23,9 @@ if TYPE_CHECKING:
 RAPID_VERSION = "3.10.0"
 ORT_VERSION = "1.32.0"
 MODEL_RELEASE = "v3.10.0"
+# 감지는 PP-OCRv6 small, 인식은 한국어 PP-OCRv5 mobile이다(v6에는 한국어 전용 인식 모델이 없다).
 MODEL_SHA256 = {
-    "detection": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+    "detection": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
     "recognition": "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
 }
 # Mac LOCAL은 CPU만 허용하고 CUDA는 Linux NVIDIA 배포 시험에서만 선택한다.
@@ -227,9 +228,9 @@ class RapidEngine:
                 params = dict(self.params)
                 params.update(
                     {
-                        "Det.ocr_version": OCRVersion.PPOCRV5,
+                        "Det.ocr_version": OCRVersion.PPOCRV6,
                         "Rec.ocr_version": OCRVersion.PPOCRV5,
-                        "Det.model_type": ModelType.MOBILE,
+                        "Det.model_type": ModelType.SMALL,
                         "Rec.model_type": ModelType.MOBILE,
                     }
                 )

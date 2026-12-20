@@ -65,7 +65,7 @@ class PDFOCR:
         """
         네트워크 없이 사용할 모델 경로와 작업별 처리량 카운터를 준비한다.
 
-        감지는 PP-OCRv5 mobile 모델과 겹친 타일 한 가지 방식만 사용한다.
+        감지는 PP-OCRv6 small 모델과 겹친 타일 한 가지 방식만 사용한다.
 
         :param models: 읽기 전용으로 마운트한 명시적 모델 디렉터리.
         :return: 없음.
@@ -425,7 +425,7 @@ class PDFOCR:
             "requested_device": self.settings.device,
             "runtime": self.runtime_metadata,
             "model_revisions": self.model_revisions,
-            "detection_model": "mobile",
+            "detection_model": "ppocrv6_small",
             "processed_pixels": self.processed_pixels,
             "merged_fragments": self.merged_fragments,
             "box_policy": "overlap_consensus_v1",

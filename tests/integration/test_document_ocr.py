@@ -49,7 +49,7 @@ async def test_actual_pdf_ocr_and_native_text(kind: str) -> None:
         assert all(item["prov"][0]["page_no"] == 1 for item in texts)
         assert parsed["ocr"]["used"] and parsed["ocr"]["regions"] == 1
         assert parsed["ocr"]["engine"] == "rapidocr"
-        assert parsed["ocr"]["detection_model"] == "mobile"
+        assert parsed["ocr"]["detection_model"] == "ppocrv6_small"
         assert parsed["ocr"]["processed_pixels"] > 0
         assert parsed["ocr"]["version"] == "3.10.0"
 

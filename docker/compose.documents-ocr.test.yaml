@@ -9,7 +9,7 @@ services:
       XDG_CACHE_HOME: /tmp/cache
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
-    volumes: [./.runtime/rapidocr-models:/models:ro]
+    volumes: [./.runtime/ocr-models-v6:/models:ro]
     mem_limit: 3g
     cpus: 2.0
     pids_limit: 256

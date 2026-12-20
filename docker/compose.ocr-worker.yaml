@@ -13,7 +13,7 @@ services:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     volumes:
-      - ./.runtime/rapidocr-models:/models:ro
+      - ./.runtime/ocr-models-v6:/models:ro
     mem_limit: ${WORKER_MEM_LIMIT:-6g}
     cpus: ${WORKER_CPUS:-2.0}
     pids_limit: 256
