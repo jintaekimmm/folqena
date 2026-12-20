@@ -69,6 +69,7 @@ type ConversationMessage struct {
 	UsageRunID     uuid.UUID
 	CreatedAt      time.Time
 	ExpandedTerms  []byte
+	Scope          []byte
 }
 
 type Document struct {
@@ -94,6 +95,7 @@ type Document struct {
 	ParsePagesDone    *int32
 	ParsePagesTotal   *int32
 	ResultViewVersion *int32
+	Tags              []string
 }
 
 type ModelCatalog struct {

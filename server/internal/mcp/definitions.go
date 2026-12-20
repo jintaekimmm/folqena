@@ -39,6 +39,20 @@ var toolDefinitions = []toolDefinition{
 					"type": "string", "enum": []string{"hybrid", "keyword", "vector"}, "default": "hybrid",
 					"description": "hybrid(기본)·keyword·vector",
 				},
+				"document_ids": object{
+					"anyOf": []object{
+						{"type": "array", "items": object{"type": "string", "format": "uuid"}, "minItems": 1, "maxItems": 50},
+						{"type": "null"},
+					},
+					"default": nil, "description": "이 문서들 안에서만 찾는다(list_documents의 document_id)",
+				},
+				"tags": object{
+					"anyOf": []object{
+						{"type": "array", "items": object{"type": "string", "minLength": 1, "maxLength": 30}, "minItems": 1, "maxItems": 10},
+						{"type": "null"},
+					},
+					"default": nil, "description": "이 태그가 하나라도 붙은 문서에서만 찾는다",
+				},
 			},
 			"required":             []string{"query"},
 			"additionalProperties": false,

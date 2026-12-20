@@ -3,6 +3,7 @@
 // 답변 모델이 없어 근거 문단만 보여 주는 상태면 위쪽에 안내를 띄운다(닫기·다시 보지 않기).
 // 답변은 간단한 Markdown으로 그리고 본문의 [S1]을 누르면 그 출처를 연다. 답변마다 복사, 마지막 답변에는
 // 다시 묻기가 있다. 답을 받는 동안 보내기 버튼이 멈춤 버튼으로 바뀐다(멈추면 그 질문은 저장되지 않는다).
+// 입력창 위에서 답을 찾을 파일 범위를 고르면 그 범위로 묻고, 답에도 범위를 적는다.
 // 멈춘 뒤에는 서버가 모델 호출을 정리했다고 알려 줄 때까지 보내기·다시 묻기를 막는다.
 import {type FormEvent, type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link, useLocation, useNavigate, useParams} from 'react-router';
@@ -17,6 +18,7 @@ import DocumentDrawer, {type DocumentTarget} from '../components/DocumentDrawer'
 import {ChatIcon, ChevronRightIcon, CloseIcon, CopyIcon, FileIcon, MenuIcon, PlusIcon, RefreshIcon, SendIcon, StopIcon} from '../components/icons';
 import {useOpenAppMenu} from '../components/Layout';
 import {ConfirmDialog} from '../components/overlay';
+import ScopePicker, {type ChosenScope, WHOLE_PROJECT, scopeLabel, scopeOfMessage, scopeRequest} from '../components/ScopePicker';
 import {MODE_LABELS, Notice, Tag, formatTime, linkButtonClass} from '../components/ui';
 import type {AnswerStatusView, Conversation, ConversationDetail, Message, Page, SourceView} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
@@ -195,7 +197,7 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
     message: Message;
     onOpen: (target: DocumentTarget) => void;
     onCopy: (text: string) => void;
-    onAskAgain?: (question: string) => void;
+    onAskAgain?: (question: string, scope: ChosenScope) => void;
 }) {
     const sourcesOnly = message.status === 'sources_only';
     // 답변 방식(RAG·Agentic) 표시는 문서를 근거로 답한 경우에만 붙인다.
@@ -231,6 +233,7 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
                     <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 text-xs text-slate-500">
                         {showMode && <Tag tone={message.mode === 'agentic' ? 'violet' : 'slate'}>{MODE_LABELS[message.mode]}</Tag>}
                         <span>{turnSummary(message)}</span>
+                        {message.scope && <span title="질문할 때 고른 검색 범위">· 범위: {scopeLabel(scopeOfMessage(message.scope))}</span>}
                         {message.search_question && <span title="이전 대화를 참고해 다시 쓴 검색어">· 검색어: {message.search_question}</span>}
                         {message.searches.length > 0 && <span>· 추가 검색: {message.searches.join(' / ')}</span>}
                         {message.expanded_terms?.length > 0 && <span title="동의어 사전·검색어 확장으로 함께 찾은 말">· 함께 찾은 말: {message.expanded_terms.join(', ')}</span>}
@@ -240,7 +243,7 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
                                 복사
                             </button>
                             {onAskAgain && (
-                                <button type="button" className={TURN_ACTION} onClick={() => onAskAgain(message.question)} aria-label="같은 질문 다시 묻기">
+                                <button type="button" className={TURN_ACTION} onClick={() => onAskAgain(message.question, scopeOfMessage(message.scope))} aria-label="같은 질문 다시 묻기">
                                     <RefreshIcon size={13} />
                                     다시 묻기
                                 </button>
@@ -255,10 +258,10 @@ function Turn({message, onOpen, onCopy, onAskAgain}: {
 
 // 질문을 스트림 API로 보내고 미리 보기 글자를 onPreview로 넘긴 뒤, 저장된 최종 메시지를 돌려준다.
 // 미리 보기는 인용 확인 전 글자라서 화면은 최종 메시지로 바꿔 보여 준다.
-async function streamAnswer(path: string, question: string, onPreview: (text: string) => void, signal: AbortSignal): Promise<Message> {
+async function streamAnswer(path: string, question: string, scope: ChosenScope, onPreview: (text: string) => void, signal: AbortSignal): Promise<Message> {
     let finalMessage: Message | null = null;
     let failure: ApiError | null = null;
-    await postEventStream(path, {question}, (event) => {
+    await postEventStream(path, {question, scope: scopeRequest(scope)}, (event) => {
         if (event.name === 'delta') {
             onPreview((event.data as {text: string}).text);
         } else if (event.name === 'done') {
@@ -317,6 +320,8 @@ export default function ChatPage() {
     const [loadingMore, setLoadingMore] = useState(false);
     const [messages, setMessages] = useState<Message[]>([]);
     const [question, setQuestion] = useState('');
+    // 다음 질문에 쓸 검색 범위. 보낸 뒤에도 유지하고, 프로젝트를 옮기면 전체로 되돌린다.
+    const [scope, setScope] = useState<ChosenScope>(WHOLE_PROJECT);
     const [pending, setPending] = useState<string | null>(null);
     // 답을 받는 중인 질문을 보낸 대화(새 대화 화면에서 보냈으면 null). 그 대화를 보고 있을 때만 받는 중 표시를 그린다.
     const [pendingOrigin, setPendingOrigin] = useState<string | null>(null);
@@ -436,7 +441,7 @@ export default function ChatPage() {
 
     // 질문을 보낸다. 대화가 없으면 먼저 만들고, 답이 끝났을 때 아직 새 대화 화면이면 그 대화로 이동한다.
     // 답을 받는 사이 다른 대화로 옮겼으면 그 화면에 답을 붙이지 않는다(답은 서버의 원래 대화에 저장된다).
-    async function ask(text: string) {
+    async function ask(text: string, chosen: ChosenScope = scope) {
         const trimmed = text.trim();
         if (!trimmed || pending || stopping) {
             return;
@@ -456,7 +461,7 @@ export default function ChatPage() {
                 targetId = created.id;
             }
             answerTarget.current = targetId;
-            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, (text) => setPreview((previous) => previous + text), abort.signal);
+            const message = await streamAnswer(`${base}/${targetId}/messages/stream`, trimmed, chosen, (text) => setPreview((previous) => previous + text), abort.signal);
             const stillViewingOrigin = viewedConversation.current === origin;
             if (stillViewingOrigin && origin !== null) {
                 // 목록 새로 읽기를 기다리지 않는다. 기다리면 그동안 저장된 메시지와 받는 중 표시가
@@ -565,6 +570,10 @@ export default function ChatPage() {
             setError(explain(failure));
         }
     }
+
+    useEffect(() => {
+        setScope(WHOLE_PROJECT);
+    }, [project.id]);
 
     const currentTitle = conversations.find((item) => item.id === conversationId)?.title ?? '새 대화';
     // 받는 중인 답이 지금 보는 대화의 것인지. 다른 대화의 것이면 받는 중 표시 대신 안내 한 줄만 보인다.
@@ -721,6 +730,7 @@ export default function ChatPage() {
                     {pending !== null && !pendingHere && (
                         <p role="status" className="text-center text-[12.5px] text-slate-500">다른 대화에서 답변을 받는 중입니다. 끝나면 질문할 수 있습니다.</p>
                     )}
+                    <ScopePicker base={projectApi(project)} scope={scope} onChange={setScope} disabled={project.archived_at !== null} />
                     <div className="flex items-end gap-2 rounded-3xl border border-slate-200 bg-white p-2 pl-3 shadow-[0_2px_8px_-2px_rgb(9_9_11/.08)] focus-within:border-slate-400 focus-within:shadow-[0_0_0_3px_rgb(9_9_11/.06)]">
                         <textarea
                             ref={questionRef}

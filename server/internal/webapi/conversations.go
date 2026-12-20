@@ -47,6 +47,8 @@ type messageView struct {
 	Searches       []string             `json:"searches"`
 	ExpandedTerms  []string             `json:"expanded_terms"`
 	CreatedAt      httpapi.Timestamp    `json:"created_at"`
+	// Scope가 null이면 프로젝트 전체에서 찾은 질문이다.
+	Scope *chat.ScopeView `json:"scope"`
 }
 
 // viewConversation은 대화를 응답 모양으로 바꾼다.
@@ -71,6 +73,11 @@ func viewMessage(row sqlcgen.ConversationMessage) (messageView, error) {
 	// 예전에 저장한 메시지에는 덧붙인 검색어가 없다.
 	if row.ExpandedTerms != nil {
 		if err := json.Unmarshal(row.ExpandedTerms, &view.ExpandedTerms); err != nil {
+			return view, err
+		}
+	}
+	if row.Scope != nil {
+		if err := json.Unmarshal(row.Scope, &view.Scope); err != nil {
 			return view, err
 		}
 	}
@@ -163,10 +170,10 @@ func (h *Handler) readChatQuestion(c *gin.Context, access projects.Access) (chat
 	if !valid {
 		return chat.Question{}, false
 	}
-	body := httpapi.ReadBody(c, "question")
+	body := httpapi.ReadBody(c, "question", "scope")
 	question := chat.Question{
 		RequestID: httpapi.RequestID(c), Owner: ownerOf(access), ConversationID: conversationID,
-		Text: body.TrimmedText("question", maxQuestionLength),
+		Text: body.TrimmedText("question", maxQuestionLength), Scope: readScope(body),
 	}
 	if !body.Accepted(c) {
 		return chat.Question{}, false

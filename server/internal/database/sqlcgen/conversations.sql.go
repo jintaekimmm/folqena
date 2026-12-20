@@ -110,10 +110,10 @@ func (q *Queries) InsertConversation(ctx context.Context, arg InsertConversation
 
 const insertConversationMessage = `-- name: InsertConversationMessage :one
 INSERT INTO conversation_messages (id, conversation_id, position, question, search_question, answer, status, mode,
-                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at)
+                                   citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12, $13, $14)
-RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms
+        $9, $10, $11, $12, $13, $14, $15)
+RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope
 `
 
 type InsertConversationMessageParams struct {
@@ -131,6 +131,7 @@ type InsertConversationMessageParams struct {
 	ExpandedTerms  []byte
 	UsageRunID     uuid.UUID
 	CreatedAt      time.Time
+	Scope          []byte
 }
 
 func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConversationMessageParams) (ConversationMessage, error) {
@@ -149,6 +150,7 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		arg.ExpandedTerms,
 		arg.UsageRunID,
 		arg.CreatedAt,
+		arg.Scope,
 	)
 	var i ConversationMessage
 	err := row.Scan(
@@ -166,12 +168,13 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		&i.UsageRunID,
 		&i.CreatedAt,
 		&i.ExpandedTerms,
+		&i.Scope,
 	)
 	return i, err
 }
 
 const listConversationMessages = `-- name: ListConversationMessages :many
-SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
+SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
 `
 
 func (q *Queries) ListConversationMessages(ctx context.Context, conversationID uuid.UUID) ([]ConversationMessage, error) {
@@ -198,6 +201,7 @@ func (q *Queries) ListConversationMessages(ctx context.Context, conversationID u
 			&i.UsageRunID,
 			&i.CreatedAt,
 			&i.ExpandedTerms,
+			&i.Scope,
 		); err != nil {
 			return nil, err
 		}

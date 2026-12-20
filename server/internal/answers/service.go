@@ -9,8 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-
 	"folqena/server/internal/answermodels"
 	"folqena/server/internal/documents"
 	"folqena/server/internal/gateway"
@@ -60,10 +58,10 @@ type Outcome struct {
 	PageImages       int
 }
 
-// Question은 답할 질문과 방식이다. SourceCount는 rag 방식의 출처 수다.
+// Question은 답할 질문과 방식이다. Area는 근거를 찾을 문서 범위다. SourceCount는 rag 방식의 출처 수다.
 // OnText가 있으면 답변을 스트리밍으로 받아 미리 보기 글자를 넘긴다.
 type Question struct {
-	ProjectID   uuid.UUID
+	Area        search.Area
 	Text        string
 	SourceCount int
 	Choice      answermodels.Choice
@@ -85,7 +83,7 @@ func NewService(searchService *search.Service, documentService *documents.Servic
 
 // Answer는 출처를 골라 caller의 모델로 답한다. 출처가 없으면 답변 모델을 부르지 않고 근거 부족을 돌려준다.
 func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Question) (Outcome, error) {
-	extraTerms, err := s.search.Synonyms(ctx, question.ProjectID, question.Text)
+	extraTerms, err := s.search.Synonyms(ctx, question.Area.ProjectID, question.Text)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -104,7 +102,7 @@ func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Q
 	if outcome.Mode == answermodels.ModeAgentic {
 		outcome.Sources, outcome.Searches, err = s.research(ctx, caller, question, outcome.ExtraTerms)
 	} else {
-		outcome.Sources, err = s.collect(ctx, question.ProjectID, question.Text, outcome.ExtraTerms, question.SourceCount)
+		outcome.Sources, err = s.collect(ctx, question.Area, question.Text, outcome.ExtraTerms, question.SourceCount)
 	}
 	if err != nil {
 		return Outcome{}, err
@@ -116,7 +114,7 @@ func (s *Service) Answer(ctx context.Context, caller *gateway.Caller, question Q
 
 	var images [][]byte
 	if question.Choice.PageImages {
-		if images, err = s.drawPages(ctx, question.ProjectID, outcome.Sources); err != nil {
+		if images, err = s.drawPages(ctx, question.Area.ProjectID, outcome.Sources); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -154,12 +152,12 @@ func (o *Outcome) apply(reply parsedReply) {
 }
 
 // FindSources는 모델 없이 질문과 관련된 문단만 찾는다. 찾은 문단은 모두 인용으로 돌려준다.
-func (s *Service) FindSources(ctx context.Context, projectID uuid.UUID, question string, count int) (Outcome, error) {
-	extraTerms, err := s.search.Synonyms(ctx, projectID, question)
+func (s *Service) FindSources(ctx context.Context, area search.Area, question string, count int) (Outcome, error) {
+	extraTerms, err := s.search.Synonyms(ctx, area.ProjectID, question)
 	if err != nil {
 		return Outcome{}, err
 	}
-	sources, err := s.collect(ctx, projectID, question, extraTerms, count)
+	sources, err := s.collect(ctx, area, question, extraTerms, count)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -176,8 +174,8 @@ func (s *Service) FindSources(ctx context.Context, projectID uuid.UUID, question
 }
 
 // collect는 검색으로 출처를 고르고 상위 출처에는 앞뒤 문단을 붙인다.
-func (s *Service) collect(ctx context.Context, projectID uuid.UUID, question string, extraTerms []string, count int) ([]Source, error) {
-	passages, err := s.search.Passages(ctx, projectID, question, extraTerms, count)
+func (s *Service) collect(ctx context.Context, area search.Area, question string, extraTerms []string, count int) ([]Source, error) {
+	passages, err := s.search.Passages(ctx, area, question, extraTerms, count)
 	if err != nil {
 		return nil, err
 	}

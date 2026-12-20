@@ -21,6 +21,7 @@ type searchArguments struct {
 	Query string
 	Size  int
 	Mode  search.Mode
+	Scope search.Scope
 }
 
 type listArguments struct {
@@ -72,6 +73,31 @@ func (r *argumentReader) text(name string, maximum int) string {
 	return trimmed
 }
 
+// texts는 앞뒤 공백을 뺀 1자 이상 maximum자 이하 문자열을 1개 이상 maxItems개까지 읽는다.
+func (r *argumentReader) texts(name string, maxItems, maximum int) []string {
+	var values []*string
+	if err := json.Unmarshal(r.values[name], &values); err != nil || len(values) == 0 || len(values) > maxItems {
+		r.invalid = true
+		return nil
+	}
+
+	texts := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == nil {
+			r.invalid = true
+			return nil
+		}
+		text := strings.TrimSpace(*value)
+		if text == "" || utf8.RuneCountInString(text) > maximum || strings.ContainsRune(text, 0) {
+			r.invalid = true
+			return nil
+		}
+		texts = append(texts, text)
+	}
+
+	return texts
+}
+
 // number는 minimum 이상 maximum 이하 정수를 읽는다. 없으면 fallback이다. 5.0처럼 값이 정수인 소수도 받는다.
 func (r *argumentReader) number(name string, fallback, minimum, maximum int) int {
 	raw, given := r.values[name]
@@ -107,7 +133,7 @@ func (r *argumentReader) finish() error {
 
 // parseSearchArguments는 search_documents 입력을 검증한다.
 func parseSearchArguments(values map[string]json.RawMessage) (searchArguments, error) {
-	reader := newArgumentReader(values, "query", "size", "mode")
+	reader := newArgumentReader(values, "query", "size", "mode", "document_ids", "tags")
 	arguments := searchArguments{
 		Query: reader.text("query", 500),
 		Size:  reader.number("size", 8, 1, 20),
@@ -118,6 +144,18 @@ func parseSearchArguments(values map[string]json.RawMessage) (searchArguments, e
 		arguments.Mode = search.Mode(reader.text("mode", 16))
 		known := []search.Mode{search.Hybrid, search.Keyword, search.Vector}
 		reader.invalid = reader.invalid || !slices.Contains(known, arguments.Mode)
+	}
+	if reader.given("tags") {
+		arguments.Scope.Tags = reader.texts("tags", 10, 30)
+	}
+	if reader.given("document_ids") {
+		for _, text := range reader.texts("document_ids", 50, 64) {
+			id, err := uuid.Parse(text)
+			if err != nil {
+				return searchArguments{}, errInvalidArguments
+			}
+			arguments.Scope.DocumentIDs = append(arguments.Scope.DocumentIDs, id)
+		}
 	}
 
 	return arguments, reader.finish()

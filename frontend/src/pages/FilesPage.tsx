@@ -1,15 +1,17 @@
 // 파일 화면: 끌어다 놓기·선택 업로드(구성원 이상, 한 번에 여러 파일), 처리 상태 자동 조회, 원본 받기, 분석 결과 열기,
 // 취소·다시 처리(구성원 이상), 삭제·복원(관리자). 파일 이름·오류 코드는 텍스트로만 표시한다.
 // 지금 쪽에서 파일을 골라 두 파일을 비교하거나, 관리자는 여러 파일을 한 번에 삭제할 수 있다(한 파일씩 차례로 요청한다).
-// 목록은 서버에서 20개씩 쪽을 나눠 읽고, 파일 이름 검색·상태 거르기도 서버가 한다.
+// 구성원 이상은 고른 파일에 태그를 붙일 수 있고, 태그를 누르면 그 태그가 붙은 파일만 본다.
+// 목록은 서버에서 20개씩 쪽을 나눠 읽고, 파일 이름 검색·상태·태그 거르기도 서버가 한다.
 // 위쪽 숫자 칸은 검색·거르기와 상관없는 프로젝트 전체 상태별 수(counts)다.
 import {type DragEvent, useCallback, useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router';
 
 import {explain, explainCode, getJson, request, sendJson} from '../api';
 import {ConfirmDialog} from '../components/overlay';
+import TagDialog from '../components/TagDialog';
 import {useToast} from '../components/toast';
-import {CloseIcon, CompareIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon} from '../components/icons';
+import {CloseIcon, CompareIcon, DownloadIcon, FileIcon, RefreshIcon, SearchIcon, TagIcon, TrashIcon, UploadIcon} from '../components/icons';
 import {Button, Card, EmptyState, Loading, Notice, Pagination, StatusBadge, Td, Th, compactSelectClass, formatBytes, formatTime, linkButtonClass, useDebounced} from '../components/ui';
 import type {ArchiveAccepted, DocumentPage, DocumentStatus, UploadAccepted} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
@@ -169,6 +171,9 @@ export default function FilesPage() {
     const [offset, setOffset] = useState(0);
     const [query, setQuery] = useState('');
     const [stateFilter, setStateFilter] = useState<'' | 'done' | 'processing' | 'problem'>('');
+    const [tagFilter, setTagFilter] = useState('');
+    // 태그 대화상자에 올린 파일들(비어 있으면 닫힘).
+    const [tagging, setTagging] = useState<DocumentStatus[]>([]);
     const searchText = useDebounced(query.trim());
     const [notice, setNotice] = useState<{kind: 'info' | 'error' | 'warning' | 'success'; text: string} | null>(null);
     const [queue, setQueue] = useState<QueuedFile[]>([]);
@@ -196,6 +201,9 @@ export default function FilesPage() {
         if (stateFilter) {
             params.set('state', stateFilter);
         }
+        if (tagFilter) {
+            params.set('tag', tagFilter);
+        }
         try {
             const loaded = await getJson<DocumentPage>(`${base}/documents?${params}`);
             if (loaded.items.length === 0 && offset > 0) {
@@ -206,7 +214,7 @@ export default function FilesPage() {
         } catch (failure) {
             setNotice({kind: 'error', text: explain(failure)});
         }
-    }, [base, showDeleted, offset, searchText, stateFilter]);
+    }, [base, showDeleted, offset, searchText, stateFilter, tagFilter]);
 
     useEffect(() => {
         polls.current = 0;
@@ -216,12 +224,12 @@ export default function FilesPage() {
     // 삭제 보기·검색어·상태 거르기가 바뀌면 첫 쪽부터 본다.
     useEffect(() => {
         setOffset(0);
-    }, [showDeleted, searchText, stateFilter]);
+    }, [showDeleted, searchText, stateFilter, tagFilter]);
 
     // 다른 쪽·보기로 옮기면 고른 파일을 비운다(보이지 않는 파일이 함께 삭제되지 않게).
     useEffect(() => {
         setSelected(new Set());
-    }, [showDeleted, searchText, stateFilter, offset]);
+    }, [showDeleted, searchText, stateFilter, tagFilter, offset]);
 
     const hasActive = documents?.some((item) => ACTIVE_STATES.has(item.status)) ?? false;
     useEffect(() => {
@@ -428,6 +436,14 @@ export default function FilesPage() {
         setNotice({kind: 'error', text: `${summary} ${failures.join(' / ')}`});
     }
 
+    // 태그를 저장했으면 대화상자를 닫고 목록을 다시 읽는다.
+    function finishTagging(saved: number) {
+        setTagging([]);
+        setSelected(new Set());
+        toast('success', saved === 1 ? '태그를 저장했습니다.' : `파일 ${saved}개에 태그를 붙였습니다.`);
+        load();
+    }
+
     // 삭제 확인 대화상자를 연다. 검색 데이터 삭제는 기본으로 끈다.
     function askRemove(items: DocumentStatus[]) {
         setRemoveSearchData(false);
@@ -455,7 +471,7 @@ export default function FilesPage() {
     }
 
     const counts = page?.counts;
-    const filtering = searchText !== '' || stateFilter !== '';
+    const filtering = searchText !== '' || stateFilter !== '' || tagFilter !== '';
     // 파일 고르기는 비교와 관리자의 여러 파일 삭제에 쓴다. 삭제한 파일 보기에서는 쓰지 않는다.
     const selectable = !showDeleted;
     const selectedItems = documents?.filter((item) => selected.has(item.id)) ?? [];
@@ -490,6 +506,7 @@ export default function FilesPage() {
                     </span>
                 </label>
             </ConfirmDialog>
+            {tagging.length > 0 && <TagDialog base={base} documents={tagging} onClose={() => setTagging([])} onSaved={finishTagging} />}
             {!showDeleted && counts && counts.total > 0 && (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <Stat label="전체 파일" value={counts.total} />
@@ -569,6 +586,12 @@ export default function FilesPage() {
                             <option value="processing">처리 중</option>
                             <option value="problem">실패·취소</option>
                         </select>
+                        {tagFilter && (
+                            <button type="button" aria-label={`태그 ${tagFilter} 거르기 끄기`} onClick={() => setTagFilter('')} className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[12.5px] text-white">
+                                #{tagFilter}
+                                <CloseIcon size={11} />
+                            </button>
+                        )}
                         <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
                             <input type="checkbox" className="h-4 w-4 cursor-pointer rounded accent-slate-900" checked={showDeleted} onChange={(event) => setShowDeleted(event.target.checked)} />
                             삭제한 파일 보기
@@ -579,6 +602,11 @@ export default function FilesPage() {
                                 <CompareIcon size={14} />
                                 비교
                             </Link>
+                        )}
+                        {selectable && canUpload && (
+                            <Button size="sm" icon={<TagIcon size={14} />} disabled={selectedItems.length === 0} onClick={() => setTagging(selectedItems)}>
+                                태그
+                            </Button>
                         )}
                         {selectable && isAdmin && (
                             <Button size="sm" kind="danger" icon={<TrashIcon size={14} />} disabled={selectedItems.length === 0} onClick={() => askRemove(selectedItems)}>
@@ -591,7 +619,7 @@ export default function FilesPage() {
                 {documents === null && <div className="px-5"><Loading>목록을 불러오는 중입니다.</Loading></div>}
                 {documents?.length === 0 && filtering && (
                     <EmptyState icon={<SearchIcon size={22} weight="duotone" />} title="조건에 맞는 파일이 없습니다">
-                        파일 이름이나 상태 필터를 바꿔 보세요.
+                        파일 이름·상태·태그 조건을 바꿔 보세요.
                     </EmptyState>
                 )}
                 {documents?.length === 0 && !filtering && (
@@ -627,7 +655,18 @@ export default function FilesPage() {
                                         <Td>
                                             <div className="flex min-w-0 items-center gap-3">
                                                 <FileBadge filename={item.filename} />
-                                                <span className="max-w-xs font-medium break-all text-slate-900">{item.filename}</span>
+                                                <div className="max-w-xs min-w-0">
+                                                    <span className="font-medium break-all text-slate-900">{item.filename}</span>
+                                                    {item.tags.length > 0 && (
+                                                        <div className="mt-1 flex flex-wrap gap-1">
+                                                            {item.tags.map((tag) => (
+                                                                <button key={tag} type="button" title={`${tag} 태그가 붙은 파일만 보기`} onClick={() => setTagFilter(tag)} className="cursor-pointer rounded bg-slate-100 px-1.5 py-0.5 text-[11.5px] text-slate-600 hover:bg-slate-200">
+                                                                    #{tag}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
                                             </div>
                                         </Td>
                                         <Td>

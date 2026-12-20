@@ -35,10 +35,10 @@ var sourceFields = []string{
 // buildBody는 OpenSearch 검색 요청 본문을 만든다. 평가로 정한 검색식이며,
 // 두 구현은 tests/fixtures/search_bodies.json으로 함께 검사한다.
 //
-// 프로젝트·삭제 필터는 키워드와 벡터 후보 단계에 모두 넣는다. extraTerms는 키워드 검색에만 더한다.
+// 프로젝트·삭제·문서 범위 필터는 키워드와 벡터 후보 단계에 모두 넣는다. extraTerms는 키워드 검색에만 더한다.
 // vector가 nil이면 OpenSearch가 질문 문장으로 임베딩을 만든다(neural).
-func buildBody(query string, mode Mode, projectID uuid.UUID, extraTerms []string, vector []float32) map[string]any {
-	filters := projectFilters(projectID)
+func buildBody(query string, mode Mode, area Area, extraTerms []string, vector []float32) map[string]any {
+	filters := area.filters()
 
 	var searchQuery any
 	switch mode {

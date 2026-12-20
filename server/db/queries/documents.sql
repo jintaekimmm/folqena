@@ -1,13 +1,14 @@
 -- name: CountDocuments :one
 -- 조건에 맞는 문서 수를 센다. deleted가 참이면 삭제한 문서만, 거짓이면 삭제하지 않은 문서만 본다.
--- filename_pattern·statuses가 NULL이면 그 조건으로 거르지 않는다.
+-- filename_pattern·statuses·tag가 NULL이면 그 조건으로 거르지 않는다.
 SELECT count(*)
 FROM documents
 WHERE project_id = @project_id
   AND (deleted_at IS NOT NULL) = @deleted::boolean
   AND (sqlc.narg('filename_pattern')::text IS NULL
        OR filename ILIKE sqlc.narg('filename_pattern')::text ESCAPE '\')
-  AND (sqlc.narg('statuses')::text[] IS NULL OR status = ANY(sqlc.narg('statuses')::text[]));
+  AND (sqlc.narg('statuses')::text[] IS NULL OR status = ANY(sqlc.narg('statuses')::text[]))
+  AND (sqlc.narg('tag')::text IS NULL OR sqlc.narg('tag')::text = ANY(tags));
 
 -- name: ListDocuments :many
 -- CountDocuments와 같은 조건의 문서를 최근 올린 순으로 읽는다.
@@ -18,6 +19,7 @@ WHERE project_id = @project_id
   AND (sqlc.narg('filename_pattern')::text IS NULL
        OR filename ILIKE sqlc.narg('filename_pattern')::text ESCAPE '\')
   AND (sqlc.narg('statuses')::text[] IS NULL OR status = ANY(sqlc.narg('statuses')::text[]))
+  AND (sqlc.narg('tag')::text IS NULL OR sqlc.narg('tag')::text = ANY(tags))
 ORDER BY created_at DESC, id
 LIMIT @row_limit OFFSET @row_offset;
 
@@ -106,3 +108,31 @@ WHERE id = ANY(@ids::uuid[])
   AND project_id = @project_id
   AND status IN ('succeeded', 'needs_review')
   AND deleted_at IS NULL;
+
+-- name: SetDocumentTags :one
+UPDATE documents SET tags = @tags::text[], updated_at = clock_timestamp()
+WHERE id = @id
+RETURNING *;
+
+-- name: ListDocumentTags :many
+-- 삭제하지 않은 문서에 붙은 태그와 문서 수를 글자 코드 순(한글은 가나다순)으로 센다.
+SELECT tag::text AS tag, count(*) AS total
+FROM documents, unnest(tags) AS tag
+WHERE project_id = @project_id AND deleted_at IS NULL
+GROUP BY tag
+ORDER BY tag COLLATE "C"
+LIMIT @row_limit;
+
+-- name: FindDocumentsInScope :many
+-- 검색 범위에 드는 문서를 읽는다. NULL인 조건으로는 거르지 않고, 태그는 하나라도 있으면 맞는 것으로 본다.
+SELECT id, filename
+FROM documents
+WHERE project_id = @project_id
+  AND status IN ('succeeded', 'needs_review')
+  AND deleted_at IS NULL
+  AND (sqlc.narg('ids')::uuid[] IS NULL OR id = ANY(sqlc.narg('ids')::uuid[]))
+  AND (sqlc.narg('tags')::text[] IS NULL OR tags && sqlc.narg('tags')::text[])
+  AND (sqlc.narg('uploaded_from')::timestamptz IS NULL OR created_at >= sqlc.narg('uploaded_from')::timestamptz)
+  AND (sqlc.narg('uploaded_before')::timestamptz IS NULL OR created_at < sqlc.narg('uploaded_before')::timestamptz)
+ORDER BY created_at DESC, id
+LIMIT @row_limit;

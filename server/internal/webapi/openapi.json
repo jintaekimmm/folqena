@@ -14,7 +14,7 @@
     "/api/projects/{project_id}/documents": {
       "get": {
         "summary": "문서 목록",
-        "description": "최근 올린 순으로 한 쪽씩 돌려준다. q는 파일 이름에 들어 있는 글자(대소문자 무시), state는 상태 묶음(완료·처리 중·실패/취소)이다. counts는 q·state와 상관없는 전체 상태별 수다.",
+        "description": "최근 올린 순으로 한 쪽씩 돌려준다. q는 파일 이름에 들어 있는 글자(대소문자 무시), state는 상태 묶음(완료·처리 중·실패/취소), tag는 태그다. counts는 q·state와 상관없는 전체 상태별 수다.",
         "parameters": [
           {
             "name": "project_id",
@@ -91,6 +91,16 @@
                   "type": "null"
                 }
               ]
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
             }
           }
         ],
@@ -275,6 +285,118 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DocumentStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/documents/{document_id}/tags": {
+      "put": {
+        "summary": "문서 태그 바꾸기",
+        "description": "문서의 태그를 받은 목록으로 바꾼다. 빈 배열이면 모두 뗀다. 구성원 이상 권한이 필요하다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "tags"
+                ],
+                "properties": {
+                  "tags": {
+                    "type": "array",
+                    "maxItems": 10,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 30
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "실패. 상태 코드와 고정 오류 코드로 원인을 알린다.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/tags": {
+      "get": {
+        "summary": "태그 목록",
+        "description": "프로젝트 문서에 붙은 태그를 이름 순으로 최대 500개 돌려준다.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentTags"
                 }
               }
             }
@@ -753,6 +875,16 @@
             "maximum": 8.0,
             "minimum": 1.0,
             "default": 5
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -1090,6 +1222,13 @@
                 "type": "null"
               }
             ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "사용자가 붙인 태그"
           }
         },
         "additionalProperties": false,
@@ -1107,7 +1246,8 @@
           "deleted_at",
           "search_data_removed",
           "parse_pages_done",
-          "parse_pages_total"
+          "parse_pages_total",
+          "tags"
         ],
         "description": "객체 키나 DB 오류 없이 문서와 단일 파싱 작업의 상태만 반환한다."
       },
@@ -1313,6 +1453,16 @@
             "maximum": 20.0,
             "minimum": 1.0,
             "default": 10
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -1644,6 +1794,13 @@
               "format": "uuid"
             },
             "type": "array"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "사용자가 붙인 태그"
           }
         },
         "additionalProperties": false,
@@ -1662,7 +1819,8 @@
           "search_data_removed",
           "parse_pages_done",
           "parse_pages_total",
-          "same_file_document_ids"
+          "same_file_document_ids",
+          "tags"
         ],
         "description": "업로드 결과 상태에 같은 프로젝트의 같은 내용(SHA256) 문서 목록을 더한다.\n\n같은 파일이 있어도 업로드는 받는다. 화면이나 호출자가 사용자에게 알리는 데 쓴다."
       },
@@ -1829,6 +1987,96 @@
           "approximate": {
             "type": "boolean",
             "description": "PDF·이미지가 있어 잘못 찾은 곳이 섞일 수 있으면 true"
+          }
+        }
+      },
+      "SearchScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "검색할 문서를 좁힌다. 값이 있는 조건을 모두 만족하는 문서에서만 찾는다. 없거나 null이면 프로젝트 전체다.",
+        "properties": {
+          "document_ids": {
+            "anyOf": [
+              {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 30
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "하나라도 붙어 있으면 맞는 것으로 본다."
+          },
+          "uploaded_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 시각부터(포함) 올린 문서"
+          },
+          "uploaded_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "이 시각 전(미포함)에 올린 문서"
+          }
+        }
+      },
+      "DocumentTags": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "tag",
+                "documents"
+              ],
+              "properties": {
+                "tag": {
+                  "type": "string"
+                },
+                "documents": {
+                  "type": "integer",
+                  "description": "삭제하지 않은 문서 수"
+                }
+              }
+            }
           }
         }
       }

@@ -14,8 +14,10 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from domain.models.base import Base
@@ -46,6 +48,7 @@ class Document(Base):
             name="documents_parse_progress_check",
         ),
         CheckConstraint("result_view_version >= 0", name="documents_result_view_version_check"),
+        CheckConstraint("cardinality(tags) <= 10", name="documents_tags_check"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -74,3 +77,5 @@ class Document(Base):
     parse_pages_total: Mapped[int | None] = mapped_column(Integer)
     # 결과 파일에 저장한 화면용 항목의 버전. NULL이면 아직 없고, 0이면 결과가 잘못되어 만들 수 없다.
     result_view_version: Mapped[int | None] = mapped_column(Integer)
+    # 사용자가 붙인 태그. 검색 범위를 좁힐 때 쓴다.
+    tags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")

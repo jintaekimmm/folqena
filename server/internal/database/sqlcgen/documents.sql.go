@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -36,6 +37,7 @@ WHERE project_id = $1
   AND ($3::text IS NULL
        OR filename ILIKE $3::text ESCAPE '\')
   AND ($4::text[] IS NULL OR status = ANY($4::text[]))
+  AND ($5::text IS NULL OR $5::text = ANY(tags))
 `
 
 type CountDocumentsParams struct {
@@ -43,16 +45,18 @@ type CountDocumentsParams struct {
 	Deleted         bool
 	FilenamePattern *string
 	Statuses        []string
+	Tag             *string
 }
 
 // 조건에 맞는 문서 수를 센다. deleted가 참이면 삭제한 문서만, 거짓이면 삭제하지 않은 문서만 본다.
-// filename_pattern·statuses가 NULL이면 그 조건으로 거르지 않는다.
+// filename_pattern·statuses·tag가 NULL이면 그 조건으로 거르지 않는다.
 func (q *Queries) CountDocuments(ctx context.Context, arg CountDocumentsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countDocuments,
 		arg.ProjectID,
 		arg.Deleted,
 		arg.FilenamePattern,
 		arg.Statuses,
+		arg.Tag,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -97,7 +101,7 @@ func (q *Queries) CountDocumentsByStatus(ctx context.Context, arg CountDocuments
 }
 
 const findDocument = `-- name: FindDocument :one
-SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version FROM documents WHERE id = $1 AND project_id = $2
+SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags FROM documents WHERE id = $1 AND project_id = $2
 `
 
 type FindDocumentParams struct {
@@ -132,12 +136,13 @@ func (q *Queries) FindDocument(ctx context.Context, arg FindDocumentParams) (Doc
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
 
 const findDocumentByIdempotencyKey = `-- name: FindDocumentByIdempotencyKey :one
-SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version FROM documents WHERE project_id = $1 AND idempotency_key = $2
+SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags FROM documents WHERE project_id = $1 AND idempotency_key = $2
 `
 
 type FindDocumentByIdempotencyKeyParams struct {
@@ -171,12 +176,13 @@ func (q *Queries) FindDocumentByIdempotencyKey(ctx context.Context, arg FindDocu
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
 
 const findDocumentByJob = `-- name: FindDocumentByJob :one
-SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version FROM documents WHERE job_id = $1 AND project_id = $2
+SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags FROM documents WHERE job_id = $1 AND project_id = $2
 `
 
 type FindDocumentByJobParams struct {
@@ -210,8 +216,65 @@ func (q *Queries) FindDocumentByJob(ctx context.Context, arg FindDocumentByJobPa
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
+}
+
+const findDocumentsInScope = `-- name: FindDocumentsInScope :many
+SELECT id, filename
+FROM documents
+WHERE project_id = $1
+  AND status IN ('succeeded', 'needs_review')
+  AND deleted_at IS NULL
+  AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
+  AND ($3::text[] IS NULL OR tags && $3::text[])
+  AND ($4::timestamptz IS NULL OR created_at >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR created_at < $5::timestamptz)
+ORDER BY created_at DESC, id
+LIMIT $6
+`
+
+type FindDocumentsInScopeParams struct {
+	ProjectID      uuid.UUID
+	Ids            []uuid.UUID
+	Tags           []string
+	UploadedFrom   *time.Time
+	UploadedBefore *time.Time
+	RowLimit       int32
+}
+
+type FindDocumentsInScopeRow struct {
+	ID       uuid.UUID
+	Filename string
+}
+
+// 검색 범위에 드는 문서를 읽는다. NULL인 조건으로는 거르지 않고, 태그는 하나라도 있으면 맞는 것으로 본다.
+func (q *Queries) FindDocumentsInScope(ctx context.Context, arg FindDocumentsInScopeParams) ([]FindDocumentsInScopeRow, error) {
+	rows, err := q.db.Query(ctx, findDocumentsInScope,
+		arg.ProjectID,
+		arg.Ids,
+		arg.Tags,
+		arg.UploadedFrom,
+		arg.UploadedBefore,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindDocumentsInScopeRow
+	for rows.Next() {
+		var i FindDocumentsInScopeRow
+		if err := rows.Scan(&i.ID, &i.Filename); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findSameFileDocuments = `-- name: FindSameFileDocuments :many
@@ -337,16 +400,57 @@ func (q *Queries) InsertUploadingDocument(ctx context.Context, arg InsertUploadi
 	return result.RowsAffected(), nil
 }
 
+const listDocumentTags = `-- name: ListDocumentTags :many
+SELECT tag::text AS tag, count(*) AS total
+FROM documents, unnest(tags) AS tag
+WHERE project_id = $1 AND deleted_at IS NULL
+GROUP BY tag
+ORDER BY tag COLLATE "C"
+LIMIT $2
+`
+
+type ListDocumentTagsParams struct {
+	ProjectID uuid.UUID
+	RowLimit  int32
+}
+
+type ListDocumentTagsRow struct {
+	Tag   string
+	Total int64
+}
+
+// 삭제하지 않은 문서에 붙은 태그와 문서 수를 글자 코드 순(한글은 가나다순)으로 센다.
+func (q *Queries) ListDocumentTags(ctx context.Context, arg ListDocumentTagsParams) ([]ListDocumentTagsRow, error) {
+	rows, err := q.db.Query(ctx, listDocumentTags, arg.ProjectID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDocumentTagsRow
+	for rows.Next() {
+		var i ListDocumentTagsRow
+		if err := rows.Scan(&i.Tag, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDocuments = `-- name: ListDocuments :many
-SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version
+SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags
 FROM documents
 WHERE project_id = $1
   AND (deleted_at IS NOT NULL) = $2::boolean
   AND ($3::text IS NULL
        OR filename ILIKE $3::text ESCAPE '\')
   AND ($4::text[] IS NULL OR status = ANY($4::text[]))
+  AND ($5::text IS NULL OR $5::text = ANY(tags))
 ORDER BY created_at DESC, id
-LIMIT $6 OFFSET $5
+LIMIT $7 OFFSET $6
 `
 
 type ListDocumentsParams struct {
@@ -354,6 +458,7 @@ type ListDocumentsParams struct {
 	Deleted         bool
 	FilenamePattern *string
 	Statuses        []string
+	Tag             *string
 	RowOffset       int32
 	RowLimit        int32
 }
@@ -365,6 +470,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 		arg.Deleted,
 		arg.FilenamePattern,
 		arg.Statuses,
+		arg.Tag,
 		arg.RowOffset,
 		arg.RowLimit,
 	)
@@ -398,6 +504,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 			&i.ParsePagesDone,
 			&i.ParsePagesTotal,
 			&i.ResultViewVersion,
+			&i.Tags,
 		); err != nil {
 			return nil, err
 		}
@@ -410,7 +517,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 }
 
 const lockDocument = `-- name: LockDocument :one
-SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version FROM documents WHERE id = $1 AND project_id = $2 FOR NO KEY UPDATE
+SELECT id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags FROM documents WHERE id = $1 AND project_id = $2 FOR NO KEY UPDATE
 `
 
 type LockDocumentParams struct {
@@ -445,6 +552,7 @@ func (q *Queries) LockDocument(ctx context.Context, arg LockDocumentParams) (Doc
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -458,7 +566,7 @@ SET deleted_at = clock_timestamp(),
     lease_until = NULL,
     updated_at = clock_timestamp()
 WHERE id = $2
-RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version
+RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags
 `
 
 type MarkDocumentDeletedParams struct {
@@ -493,6 +601,7 @@ func (q *Queries) MarkDocumentDeleted(ctx context.Context, arg MarkDocumentDelet
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -501,7 +610,7 @@ const markDocumentRestored = `-- name: MarkDocumentRestored :one
 UPDATE documents
 SET deleted_at = NULL, search_data_removed = NULL, updated_at = clock_timestamp()
 WHERE id = $1
-RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version
+RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags
 `
 
 func (q *Queries) MarkDocumentRestored(ctx context.Context, id uuid.UUID) (Document, error) {
@@ -530,6 +639,7 @@ func (q *Queries) MarkDocumentRestored(ctx context.Context, id uuid.UUID) (Docum
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -549,7 +659,7 @@ UPDATE documents
 SET status = 'queued', attempts = 0, error_code = NULL, claim_token = NULL, lease_until = NULL,
     next_attempt_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE id = $1 AND status IN ('succeeded', 'needs_review', 'failed', 'cancelled')
-RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version
+RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags
 `
 
 // 처리가 끝난 문서를 다시 대기시킨다. 이미 대기·처리 중이면 행을 돌려주지 않는다.
@@ -579,6 +689,7 @@ func (q *Queries) RequeueDocument(ctx context.Context, id uuid.UUID) (Document, 
 		&i.ParsePagesDone,
 		&i.ParsePagesTotal,
 		&i.ResultViewVersion,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -594,4 +705,46 @@ WHERE document_id = $1
 func (q *Queries) RequeueSearchIndexJobs(ctx context.Context, documentID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, requeueSearchIndexJobs, documentID)
 	return err
+}
+
+const setDocumentTags = `-- name: SetDocumentTags :one
+UPDATE documents SET tags = $1::text[], updated_at = clock_timestamp()
+WHERE id = $2
+RETURNING id, job_id, project_id, idempotency_key, filename, checksum, size_bytes, object_key, status, attempts, claim_token, lease_until, next_attempt_at, result_key, error_code, created_at, updated_at, deleted_at, search_data_removed, parse_pages_done, parse_pages_total, result_view_version, tags
+`
+
+type SetDocumentTagsParams struct {
+	Tags []string
+	ID   uuid.UUID
+}
+
+func (q *Queries) SetDocumentTags(ctx context.Context, arg SetDocumentTagsParams) (Document, error) {
+	row := q.db.QueryRow(ctx, setDocumentTags, arg.Tags, arg.ID)
+	var i Document
+	err := row.Scan(
+		&i.ID,
+		&i.JobID,
+		&i.ProjectID,
+		&i.IdempotencyKey,
+		&i.Filename,
+		&i.Checksum,
+		&i.SizeBytes,
+		&i.ObjectKey,
+		&i.Status,
+		&i.Attempts,
+		&i.ClaimToken,
+		&i.LeaseUntil,
+		&i.NextAttemptAt,
+		&i.ResultKey,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.SearchDataRemoved,
+		&i.ParsePagesDone,
+		&i.ParsePagesTotal,
+		&i.ResultViewVersion,
+		&i.Tags,
+	)
+	return i, err
 }

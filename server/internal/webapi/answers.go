@@ -103,14 +103,14 @@ func (h *Handler) answerQuestion(c *gin.Context, access projects.Access) {
 	if !h.answersReady(c) {
 		return
 	}
-	body := httpapi.ReadBody(c, "question", "sources")
+	body := httpapi.ReadBody(c, "question", "sources", "scope")
 	question := answers.Question{
-		ProjectID: access.ProjectID,
-		Text:      body.TrimmedText("question", maxQuestionLength),
+		Text: body.TrimmedText("question", maxQuestionLength),
 		SourceCount: int(httpapi.WithDefault(body, "sources", defaultSourceCount, func() int32 {
 			return body.Integer("sources", 1, maxSourceCount)
 		})),
 	}
+	scope := readScope(body)
 	if !body.Accepted(c) {
 		return
 	}
@@ -121,6 +121,9 @@ func (h *Handler) answerQuestion(c *gin.Context, access projects.Access) {
 	var tokens tokenUsageView[int64]
 	run := usage.Execution{ID: httpapi.RequestID(c), ProjectID: access.ProjectID, UserID: access.UserID, Kind: "answer"}
 	err := usage.Track(ctx, h.options.Store, h.options.Logger, run, func(run *usage.Tracker) (err error) {
+		if question.Area, err = h.options.Search.Resolve(ctx, access.ProjectID, scope); err != nil {
+			return err
+		}
 		if question.Choice, err = h.options.Models.ProjectChoice(ctx, access.ProjectID); err != nil {
 			return err
 		}

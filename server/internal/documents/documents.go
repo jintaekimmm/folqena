@@ -38,6 +38,9 @@ var (
 	errOriginalChanged     = refusal.New(http.StatusServiceUnavailable, "ORIGINAL_CHECKSUM_MISMATCH")
 )
 
+// maxListedTags는 프로젝트 태그 목록에 담는 최대 수다.
+const maxListedTags = 500
+
 // StateGroups는 화면의 상태 묶음과 그 묶음에 드는 문서 상태다.
 var StateGroups = map[string][]string{
 	"done":       {"succeeded", "needs_review"},
@@ -50,8 +53,10 @@ type Filter struct {
 	Filename   string
 	StateGroup string
 	Deleted    bool
-	Offset     int32
-	Limit      int32
+	// Tag가 있으면 그 태그가 붙은 문서만 읽는다.
+	Tag    string
+	Offset int32
+	Limit  int32
 }
 
 // Service는 문서 업무를 처리한다. 여러 요청에서 동시에 써도 된다.
@@ -81,17 +86,21 @@ func (s *Service) List(ctx context.Context, projectID uuid.UUID, filter Filter) 
 		pattern = &escaped
 	}
 	statuses := StateGroups[filter.StateGroup]
+	var tag *string
+	if filter.Tag != "" {
+		tag = &filter.Tag
+	}
 
 	err = s.store.Read(ctx, func(ctx context.Context, queries *sqlcgen.Queries) (err error) {
 		total, err = queries.CountDocuments(ctx, sqlcgen.CountDocumentsParams{
-			ProjectID: projectID, Deleted: filter.Deleted, FilenamePattern: pattern, Statuses: statuses,
+			ProjectID: projectID, Deleted: filter.Deleted, FilenamePattern: pattern, Statuses: statuses, Tag: tag,
 		})
 		if err != nil {
 			return err
 		}
 
 		rows, err = queries.ListDocuments(ctx, sqlcgen.ListDocumentsParams{
-			ProjectID: projectID, Deleted: filter.Deleted, FilenamePattern: pattern, Statuses: statuses,
+			ProjectID: projectID, Deleted: filter.Deleted, FilenamePattern: pattern, Statuses: statuses, Tag: tag,
 			RowLimit: filter.Limit, RowOffset: filter.Offset,
 		})
 		return err
@@ -192,6 +201,32 @@ func (s *Service) Reprocess(ctx context.Context, requestID, projectID, documentI
 	}
 
 	return document, err
+}
+
+// SetTags는 문서의 태그를 바꾼다. 검색 범위는 DB에서 바로 정하므로 색인은 다시 만들지 않는다.
+func (s *Service) SetTags(ctx context.Context, requestID, projectID, documentID uuid.UUID, tags []string) (document sqlcgen.Document, err error) {
+	err = s.changeLocked(ctx, projectID, documentID, func(ctx context.Context, queries *sqlcgen.Queries, current sqlcgen.Document) (err error) {
+		if current.DeletedAt != nil {
+			return ErrNotFound
+		}
+		document, err = queries.SetDocumentTags(ctx, sqlcgen.SetDocumentTagsParams{ID: documentID, Tags: tags})
+		return err
+	})
+	if err == nil {
+		s.record("DOCUMENT_TAGS_CHANGED", requestID, document, "total", len(tags))
+	}
+
+	return document, err
+}
+
+// Tags는 프로젝트 문서에 붙은 태그와 문서 수를 이름 순으로 읽는다.
+func (s *Service) Tags(ctx context.Context, projectID uuid.UUID) (rows []sqlcgen.ListDocumentTagsRow, err error) {
+	err = s.store.Read(ctx, func(ctx context.Context, queries *sqlcgen.Queries) (err error) {
+		rows, err = queries.ListDocumentTags(ctx, sqlcgen.ListDocumentTagsParams{ProjectID: projectID, RowLimit: maxListedTags})
+		return err
+	})
+
+	return rows, err
 }
 
 // Delete는 문서를 삭제로 표시해 목록·조회·검색에서 바로 뺀다. 원본과 분석 결과는 보존한다.

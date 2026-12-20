@@ -17,8 +17,8 @@ Model Context Protocol(MCP)을 지원하는 AI 도구(Claude Desktop, Claude Cod
 
 | 도구 | 입력 | 결과 |
 | --- | --- | --- |
-| `search_documents` | `query`, `size`(1~20, 기본 8), `mode`(`hybrid` 기본·`keyword`·`vector`) | 파일 이름, 쪽, 제목 경로, 문단, 문서 ID |
-| `list_documents` | `filename`(이 글자가 든 파일만), `limit`, `offset` | 최근 올린 순 문서 목록과 처리 상태 |
+| `search_documents` | `query`, `size`(1~20, 기본 8), `mode`(`hybrid` 기본·`keyword`·`vector`), `document_ids`(이 문서들만), `tags`(이 태그가 하나라도 붙은 문서만) | 파일 이름, 쪽, 제목 경로, 문단, 문서 ID |
+| `list_documents` | `filename`(이 글자가 든 파일만), `limit`, `offset` | 최근 올린 순 문서 목록과 처리 상태, 태그 |
 | `read_document` | `document_id`, `start`, `max_blocks`, `page`(이 쪽만) | 문서의 문단·표를 순서대로, 다음에 읽을 위치 `next_start` |
 
 서버는 Streamable HTTP의 JSON 응답 방식(`POST /mcp`)으로 동작한다.

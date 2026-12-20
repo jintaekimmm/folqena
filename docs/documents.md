@@ -70,6 +70,10 @@
 
 API는 `/api/projects/{project}/documents` 아래에 있으며 전체 형식은 [API 키](auth.md#프로젝트-api-키)의 OpenAPI 명세를 본다.
 
+## 태그
+
+문서마다 태그를 10개까지 붙인다(한 개에 30자까지). 파일 화면에서 파일을 골라 **태그**를 누르거나 `PUT /api/projects/{project}/documents/{document}/tags`를 부른다. 구성원 이상이 바꿀 수 있다. 태그는 파일 목록을 거르고 [검색 범위](search.md#검색-범위)를 좁히는 데 쓴다. 프로젝트에서 쓰는 태그는 `GET /api/projects/{project}/tags`로 읽는다.
+
 ## 문서 비교
 
 같은 프로젝트의 두 문서에서 바뀐 곳을 찾는다. 파일 화면에서 두 파일을 골라 **비교**를 누르거나 `GET /api/projects/{project}/comparison?before=<문서>&after=<문서>`를 부른다. 조회자도 쓸 수 있다.
