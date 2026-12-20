@@ -44,3 +44,29 @@ RETURNING *;
 -- name: TouchConversation :exec
 -- 대화 갱신 시각을 바꾼다. title을 주면 제목도 바꾼다.
 UPDATE conversations SET updated_at = @updated_at, title = coalesce(sqlc.narg('title'), title) WHERE id = @id;
+
+-- name: SetMessageRating :one
+-- 답변의 평가를 바꾼다. rating이 NULL이면 평가를 지운다. 대화의 소유는 호출자가 먼저 확인한다.
+UPDATE conversation_messages
+SET rating = sqlc.narg('rating')::text, rating_reason = sqlc.narg('reason'), rating_comment = sqlc.narg('comment'),
+    rated_at = CASE WHEN sqlc.narg('rating')::text IS NULL THEN NULL ELSE clock_timestamp() END
+WHERE id = @id AND conversation_id = @conversation_id
+RETURNING *;
+
+-- name: CountRatedMessages :many
+-- 프로젝트에서 평가받은 답변을 평가별로 센다.
+SELECT message.rating::text AS rating, count(*) AS total
+FROM conversation_messages AS message
+JOIN conversations AS conversation ON conversation.id = message.conversation_id
+WHERE conversation.project_id = @project_id AND message.rating IS NOT NULL
+GROUP BY message.rating;
+
+-- name: ListRatedMessages :many
+-- 프로젝트에서 평가받은 답변을 최근 평가 순으로 한 쪽 읽는다. rating이 NULL이면 거르지 않는다.
+SELECT sqlc.embed(message)
+FROM conversation_messages AS message
+JOIN conversations AS conversation ON conversation.id = message.conversation_id
+WHERE conversation.project_id = @project_id AND message.rating IS NOT NULL
+  AND (sqlc.narg('rating')::text IS NULL OR message.rating = sqlc.narg('rating')::text)
+ORDER BY message.rated_at DESC, message.id
+OFFSET @page_offset LIMIT @page_limit;

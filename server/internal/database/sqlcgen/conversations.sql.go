@@ -39,6 +39,40 @@ func (q *Queries) CountConversations(ctx context.Context, arg CountConversations
 	return count, err
 }
 
+const countRatedMessages = `-- name: CountRatedMessages :many
+SELECT message.rating::text AS rating, count(*) AS total
+FROM conversation_messages AS message
+JOIN conversations AS conversation ON conversation.id = message.conversation_id
+WHERE conversation.project_id = $1 AND message.rating IS NOT NULL
+GROUP BY message.rating
+`
+
+type CountRatedMessagesRow struct {
+	Rating string
+	Total  int64
+}
+
+// 프로젝트에서 평가받은 답변을 평가별로 센다.
+func (q *Queries) CountRatedMessages(ctx context.Context, projectID uuid.UUID) ([]CountRatedMessagesRow, error) {
+	rows, err := q.db.Query(ctx, countRatedMessages, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountRatedMessagesRow
+	for rows.Next() {
+		var i CountRatedMessagesRow
+		if err := rows.Scan(&i.Rating, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteConversation = `-- name: DeleteConversation :exec
 DELETE FROM conversations WHERE id = $1
 `
@@ -113,7 +147,7 @@ INSERT INTO conversation_messages (id, conversation_id, position, question, sear
                                    citations, source_count, searches, expanded_terms, usage_run_id, created_at, scope)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
         $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope
+RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at
 `
 
 type InsertConversationMessageParams struct {
@@ -169,12 +203,16 @@ func (q *Queries) InsertConversationMessage(ctx context.Context, arg InsertConve
 		&i.CreatedAt,
 		&i.ExpandedTerms,
 		&i.Scope,
+		&i.Rating,
+		&i.RatingReason,
+		&i.RatingComment,
+		&i.RatedAt,
 	)
 	return i, err
 }
 
 const listConversationMessages = `-- name: ListConversationMessages :many
-SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
+SELECT id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at FROM conversation_messages WHERE conversation_id = $1 ORDER BY position
 `
 
 func (q *Queries) ListConversationMessages(ctx context.Context, conversationID uuid.UUID) ([]ConversationMessage, error) {
@@ -202,6 +240,10 @@ func (q *Queries) ListConversationMessages(ctx context.Context, conversationID u
 			&i.CreatedAt,
 			&i.ExpandedTerms,
 			&i.Scope,
+			&i.Rating,
+			&i.RatingReason,
+			&i.RatingComment,
+			&i.RatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -260,6 +302,73 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 	return items, nil
 }
 
+const listRatedMessages = `-- name: ListRatedMessages :many
+SELECT message.id, message.conversation_id, message.position, message.question, message.search_question, message.answer, message.status, message.mode, message.citations, message.source_count, message.searches, message.usage_run_id, message.created_at, message.expanded_terms, message.scope, message.rating, message.rating_reason, message.rating_comment, message.rated_at
+FROM conversation_messages AS message
+JOIN conversations AS conversation ON conversation.id = message.conversation_id
+WHERE conversation.project_id = $1 AND message.rating IS NOT NULL
+  AND ($2::text IS NULL OR message.rating = $2::text)
+ORDER BY message.rated_at DESC, message.id
+OFFSET $3 LIMIT $4
+`
+
+type ListRatedMessagesParams struct {
+	ProjectID  uuid.UUID
+	Rating     *string
+	PageOffset int32
+	PageLimit  int32
+}
+
+type ListRatedMessagesRow struct {
+	ConversationMessage ConversationMessage
+}
+
+// 프로젝트에서 평가받은 답변을 최근 평가 순으로 한 쪽 읽는다. rating이 NULL이면 거르지 않는다.
+func (q *Queries) ListRatedMessages(ctx context.Context, arg ListRatedMessagesParams) ([]ListRatedMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listRatedMessages,
+		arg.ProjectID,
+		arg.Rating,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRatedMessagesRow
+	for rows.Next() {
+		var i ListRatedMessagesRow
+		if err := rows.Scan(
+			&i.ConversationMessage.ID,
+			&i.ConversationMessage.ConversationID,
+			&i.ConversationMessage.Position,
+			&i.ConversationMessage.Question,
+			&i.ConversationMessage.SearchQuestion,
+			&i.ConversationMessage.Answer,
+			&i.ConversationMessage.Status,
+			&i.ConversationMessage.Mode,
+			&i.ConversationMessage.Citations,
+			&i.ConversationMessage.SourceCount,
+			&i.ConversationMessage.Searches,
+			&i.ConversationMessage.UsageRunID,
+			&i.ConversationMessage.CreatedAt,
+			&i.ConversationMessage.ExpandedTerms,
+			&i.ConversationMessage.Scope,
+			&i.ConversationMessage.Rating,
+			&i.ConversationMessage.RatingReason,
+			&i.ConversationMessage.RatingComment,
+			&i.ConversationMessage.RatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentMessages = `-- name: ListRecentMessages :many
 SELECT question, answer FROM conversation_messages
 WHERE conversation_id = $1
@@ -296,6 +405,56 @@ func (q *Queries) ListRecentMessages(ctx context.Context, arg ListRecentMessages
 		return nil, err
 	}
 	return items, nil
+}
+
+const setMessageRating = `-- name: SetMessageRating :one
+UPDATE conversation_messages
+SET rating = $1::text, rating_reason = $2, rating_comment = $3,
+    rated_at = CASE WHEN $1::text IS NULL THEN NULL ELSE clock_timestamp() END
+WHERE id = $4 AND conversation_id = $5
+RETURNING id, conversation_id, position, question, search_question, answer, status, mode, citations, source_count, searches, usage_run_id, created_at, expanded_terms, scope, rating, rating_reason, rating_comment, rated_at
+`
+
+type SetMessageRatingParams struct {
+	Rating         *string
+	Reason         *string
+	Comment        *string
+	ID             uuid.UUID
+	ConversationID uuid.UUID
+}
+
+// 답변의 평가를 바꾼다. rating이 NULL이면 평가를 지운다. 대화의 소유는 호출자가 먼저 확인한다.
+func (q *Queries) SetMessageRating(ctx context.Context, arg SetMessageRatingParams) (ConversationMessage, error) {
+	row := q.db.QueryRow(ctx, setMessageRating,
+		arg.Rating,
+		arg.Reason,
+		arg.Comment,
+		arg.ID,
+		arg.ConversationID,
+	)
+	var i ConversationMessage
+	err := row.Scan(
+		&i.ID,
+		&i.ConversationID,
+		&i.Position,
+		&i.Question,
+		&i.SearchQuestion,
+		&i.Answer,
+		&i.Status,
+		&i.Mode,
+		&i.Citations,
+		&i.SourceCount,
+		&i.Searches,
+		&i.UsageRunID,
+		&i.CreatedAt,
+		&i.ExpandedTerms,
+		&i.Scope,
+		&i.Rating,
+		&i.RatingReason,
+		&i.RatingComment,
+		&i.RatedAt,
+	)
+	return i, err
 }
 
 const touchConversation = `-- name: TouchConversation :exec

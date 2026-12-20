@@ -1,17 +1,19 @@
 // 검색 확인 화면(프로젝트 관리자): 질문이 어떤 문단을 몇 위로 찾았는지 검색 방식별로 보고, 문서가 검색용
-// 문단으로 어떻게 나뉘었는지 순서대로 본다. 답이 이상할 때 문서 분석·나누기·검색 중 어디가 문제인지 찾는 데 쓴다.
+// 문단으로 어떻게 나뉘었는지 순서대로 본다. 사용자가 평가한 질문과 답도 여기서 보고 바로 검색을 확인한다. 답이 이상할 때 문서 분석·나누기·검색 중 어디가 문제인지 찾는 데 쓴다.
 import {type FormEvent, useCallback, useEffect, useState} from 'react';
 
 import {explain, explainCode, getJson, sendJson} from '../api';
+import {RATING_REASONS} from '../components/AnswerRating';
 import DocumentDrawer, {type DocumentTarget} from '../components/DocumentDrawer';
-import ScopePicker, {type ChosenScope, WHOLE_PROJECT, scopeRequest} from '../components/ScopePicker';
+import ScopePicker, {type ChosenScope, WHOLE_PROJECT, scopeLabel, scopeOfMessage, scopeRequest} from '../components/ScopePicker';
 import {FileIcon, SearchIcon} from '../components/icons';
-import {Button, Card, EmptyState, Loading, Notice, Pagination, Tag, Td, Th, inputClass, useDebounced} from '../components/ui';
+import {Button, Card, EmptyState, Loading, Notice, Pagination, Tag, Td, Th, compactSelectClass, formatTime, inputClass, useDebounced} from '../components/ui';
 import {pageNumbersLabel} from '../sourceLabels';
-import type {ChunkPage, ChunkPlacement, DocumentPage, InspectedChunk, SearchChunk, SearchInspection} from '../types';
+import type {ChunkPage, ChunkPlacement, DocumentPage, InspectedChunk, Message, RatedAnswerPage, SearchChunk, SearchInspection} from '../types';
 import {projectApi, useProject} from './ProjectLayout';
 
 const CHUNK_PAGE = 20;
+const RATED_PAGE = 20;
 // 접힌 본문의 줄 수를 넘을 만한 글자 수. 이보다 길면 펼치기 버튼을 둔다.
 const LONG_BODY = 240;
 const KIND_LABELS: Record<string, string> = {table: '표', text: '본문'};
@@ -100,10 +102,16 @@ function InspectionResult({inspection, onOpen}: {inspection: SearchInspection; o
     );
 }
 
-// 질문을 넣어 방식별 순위를 보는 부분.
-function QuestionCheck({base, onOpen}: {base: string; onOpen: (target: DocumentTarget) => void}) {
-    const [query, setQuery] = useState('');
-    const [scope, setScope] = useState<ChosenScope>(WHOLE_PROJECT);
+// 확인할 질문과 그 질문의 검색 범위.
+interface CheckedQuestion {
+    query: string;
+    scope: ChosenScope;
+}
+
+// 질문을 넣어 방식별 순위를 보는 부분. initial은 평가받은 답변에서 넘겨받은 질문이다.
+function QuestionCheck({base, initial, onOpen}: {base: string; initial: CheckedQuestion; onOpen: (target: DocumentTarget) => void}) {
+    const [query, setQuery] = useState(initial.query);
+    const [scope, setScope] = useState<ChosenScope>(initial.scope);
     const [inspection, setInspection] = useState<SearchInspection | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -228,25 +236,97 @@ function DocumentCheck({base, onOpen}: {base: string; onOpen: (target: DocumentT
     );
 }
 
-// 두 확인 방법을 탭으로 나눠 보인다.
+// 사용자가 평가한 질문과 답을 최근 순으로 보는 부분. 질문한 사람은 보이지 않는다.
+function RatedAnswers({base, onCheck}: {base: string; onCheck: (question: CheckedQuestion) => void}) {
+    const [value, setValue] = useState<'' | 'good' | 'bad'>('bad');
+    const [offset, setOffset] = useState(0);
+    const [page, setPage] = useState<RatedAnswerPage | null>(null);
+    const [error, setError] = useState('');
+
+    useEffect(() => {
+        let current = true;
+        const params = new URLSearchParams({offset: String(offset), limit: String(RATED_PAGE)});
+        if (value) {
+            params.set('value', value);
+        }
+        getJson<RatedAnswerPage>(`${base}/rated-answers?${params}`)
+            .then((loaded) => current && setPage(loaded))
+            .catch((failure) => current && setError(explain(failure)));
+        return () => {
+            current = false;
+        };
+    }, [base, value, offset]);
+
+    // 대화에서 다시 쓴 검색어가 있으면 실제로 검색한 그 글로 확인한다.
+    function check(message: Message) {
+        onCheck({query: message.search_question ?? message.question, scope: scopeOfMessage(message.scope)});
+    }
+
+    return (
+        <Card
+            padded={false}
+            title="평가받은 답변"
+            description={page ? `좋음 ${page.counts.good}개 · 나쁨 ${page.counts.bad}개` : undefined}
+            actions={
+                <select aria-label="평가 거르기" value={value} onChange={(event) => {setValue(event.target.value as typeof value); setOffset(0);}} className={compactSelectClass}>
+                    <option value="bad">나쁨</option>
+                    <option value="good">좋음</option>
+                    <option value="">모두</option>
+                </select>
+            }
+        >
+            <Notice kind="error">{error}</Notice>
+            {!page && !error && <div className="px-5"><Loading>평가를 불러오는 중입니다.</Loading></div>}
+            {page?.items.length === 0 && <EmptyState icon={<SearchIcon size={22} weight="duotone" />} title="평가받은 답변이 없습니다">채팅에서 답변 아래 엄지 버튼을 누르면 여기에 보입니다.</EmptyState>}
+            <ul aria-label="평가받은 답변" className="divide-y divide-slate-100">
+                {page?.items.map((message) => (
+                    <li key={message.id} className="space-y-2 px-5 py-4">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <Tag tone={message.rating?.value === 'good' ? 'green' : 'amber'}>{message.rating?.value === 'good' ? '좋음' : '나쁨'}</Tag>
+                            {message.rating?.reason && <span>{RATING_REASONS[message.rating.reason]}</span>}
+                            {message.rating && <span>{formatTime(message.rating.rated_at)}</span>}
+                            {message.scope && <span>범위: {scopeLabel(scopeOfMessage(message.scope))}</span>}
+                            <Button size="sm" className="ml-auto" icon={<SearchIcon size={14} />} onClick={() => check(message)}>검색 확인</Button>
+                        </div>
+                        <p className="font-medium break-words text-slate-900">{message.question}</p>
+                        <p className="line-clamp-4 text-[13.5px] break-words whitespace-pre-wrap text-slate-700">{message.answer}</p>
+                        {message.rating?.comment && <p className="rounded-md bg-slate-50 px-3 py-2 text-[13px] break-words text-slate-700">의견: {message.rating.comment}</p>}
+                    </li>
+                ))}
+            </ul>
+            {page && <Pagination total={page.total} offset={page.offset} limit={page.limit} onChange={setOffset} />}
+        </Card>
+    );
+}
+
+// 세 부분을 탭으로 나눠 보인다.
 export default function SearchCheckPage() {
     const project = useProject();
     const base = projectApi(project);
-    const [view, setView] = useState<'question' | 'document'>('question');
+    const [view, setView] = useState<'question' | 'document' | 'rated'>('question');
+    const [question, setQuestion] = useState<CheckedQuestion>({query: '', scope: WHOLE_PROJECT});
     const [opened, setOpened] = useState<DocumentTarget | null>(null);
     const closeDrawer = useCallback(() => setOpened(null), []);
+
+    // 평가받은 답변의 질문을 질문 확인 탭으로 넘긴다.
+    function checkQuestion(chosen: CheckedQuestion) {
+        setQuestion(chosen);
+        setView('question');
+    }
 
     return (
         <div className="space-y-5">
             <DocumentDrawer projectId={project.id} target={opened} onClose={closeDrawer} />
             <div role="tablist" aria-label="확인 방법" className="inline-flex gap-1 rounded-lg bg-slate-100 p-1 text-[13px]">
-                {([['question', '질문으로 확인'], ['document', '문서별 문단']] as const).map(([name, label]) => (
+                {([['question', '질문으로 확인'], ['document', '문서별 문단'], ['rated', '평가받은 답변']] as const).map(([name, label]) => (
                     <button key={name} type="button" role="tab" aria-selected={view === name} onClick={() => setView(name)} className={`cursor-pointer rounded-md px-3 py-1 font-medium ${view === name ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
                         {label}
                     </button>
                 ))}
             </div>
-            {view === 'question' ? <QuestionCheck base={base} onOpen={setOpened} /> : <DocumentCheck base={base} onOpen={setOpened} />}
+            {view === 'question' && <QuestionCheck base={base} initial={question} onOpen={setOpened} />}
+            {view === 'document' && <DocumentCheck base={base} onOpen={setOpened} />}
+            {view === 'rated' && <RatedAnswers base={base} onCheck={checkQuestion} />}
         </div>
     );
 }

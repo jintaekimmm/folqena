@@ -216,6 +216,7 @@ const MESSAGES: Record<string, string> = {
     CONVERSATION_FULL: '이 대화는 질문 100개에 닿았습니다. 새 대화를 시작하세요.',
     SEARCH_SCOPE_EMPTY: '고른 검색 범위에 검색할 수 있는 파일이 없습니다. 범위를 바꿔 주세요.',
     SEARCH_SCOPE_TOO_LARGE: '고른 검색 범위에 파일이 너무 많습니다. 조건을 더 좁혀 주세요.',
+    MESSAGE_NOT_FOUND: '답변을 찾을 수 없습니다.',
     CONVERSATION_BUSY: '같은 대화에 다른 질문을 처리하고 있습니다.',
     CONVERSATION_NOT_FOUND: '대화를 찾을 수 없습니다.',
     ADMIN_DISABLED: '이 서버에서는 답변 기능(Gateway)이 꺼져 있어 모델을 관리할 수 없습니다. 서버에서 docker/setup을 다시 실행하세요.',

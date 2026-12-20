@@ -35,6 +35,8 @@ import {
     Star,
     Stop,
     Tag,
+    ThumbsDown,
+    ThumbsUp,
     Trash,
     UploadSimple,
     User,
@@ -228,6 +230,15 @@ export function CopyIcon(props: IconProps) {
 // 채운 사각형(답변 받기 멈춤).
 export function StopIcon(props: IconProps) {
     return draw(Stop, props);
+}
+
+// 엄지 위·아래(답변 평가).
+export function ThumbUpIcon(props: IconProps) {
+    return draw(ThumbsUp, props);
+}
+
+export function ThumbDownIcon(props: IconProps) {
+    return draw(ThumbsDown, props);
 }
 
 // 좌우 화살표(두 문서 비교·앞뒤 바꾸기).

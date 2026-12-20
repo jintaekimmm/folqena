@@ -12,6 +12,7 @@
   전송되고 답에 표시되는지 본다.
 - 검색 확인: 방식별 순위·의미 검색 실패 안내·문서별 문단을 보이고, 문단을 누르면 원문이 열리는지
   본다(검색 엔진이 없는 환경이라 두 API는 고정 응답이다).
+- 답변 평가: 좋음·나쁨을 남기고 지우며, 관리자가 평가받은 질문을 검색 확인으로 넘기는지 본다.
 - 분석 진행: 목록 응답의 분석 중 문서 진행 쪽수를 "3/12쪽"·"마무리 중"으로 보인다(목록 응답만 바꿈).
 - API 키 카드: 화면에서 만든 키를 Bearer 헤더로 실제 API에 쓰고, 폐기 뒤 401이 되는지 본다.
 - 시스템 설정: 시스템 관리자가 사이드바의 시스템 설정 화면에서 문서 분석(제한 시간·자동 재시도)과
@@ -446,6 +447,74 @@ async def test_browser_search_check_shows_ranks_and_chunks() -> None:
 
 
 @pytest.mark.asyncio
+async def test_browser_answers_are_rated_and_reviewed() -> None:
+    """
+    답변을 좋음·나쁨으로 평가하고 지우는 화면과, 관리자가 평가받은 질문을 검색 확인으로 넘기는
+    화면을 확인한다. 대화와 평가 목록 API는 고정 응답이다.
+
+    :return: 없음.
+    """
+
+    async with async_playwright() as browser_tool:
+        browser = await browser_tool.chromium.launch()
+        context = await browser.new_context(ignore_https_errors=True)
+        page = await context.new_page()
+        project_id = await open_project(page)
+        await page.route(
+            f"**/api/projects/{project_id}/conversations**", conversation_stub(project_id)
+        )
+        await page.goto(f"{WEB}/projects/{project_id}/chat")
+        await ask(page, ANSWERED_QUESTION)
+
+        good = page.get_by_role("button", name="좋은 답변")
+        bad = page.get_by_role("button", name="나쁜 답변")
+        await good.click()
+        await expect(good).to_have_attribute("aria-pressed", "true")
+        await bad.click()
+        dialog = page.get_by_role("dialog")
+        await expect(dialog).to_contain_text("프로젝트 관리자가 볼 수 있습니다")
+        await dialog.get_by_label("이유").select_option("source")
+        await dialog.get_by_label("의견(선택)").fill("다른 규정이다")
+        await page.screenshot(path="/artifacts/chat-rating-dialog.png")
+        await dialog.get_by_role("button", name="저장").click()
+        await expect(bad).to_have_attribute("aria-pressed", "true")
+        await expect(good).to_have_attribute("aria-pressed", "false")
+        await page.reload()
+        await expect(bad).to_have_attribute("aria-pressed", "true")
+        await bad.click()
+        await expect(bad).to_have_attribute("aria-pressed", "false")
+
+        rating: dict[str, object] = {
+            "value": "bad",
+            "reason": "source",
+            "comment": INJECTED_HTML,
+            "rated_at": datetime.now(UTC).isoformat(),
+        }
+        message = stub_message(ANSWERED_QUESTION, 0)
+        assert message is not None
+        reviewed = message | {"rating": rating, "search_question": "분기 계획 제출 기한"}
+        rated = {
+            "items": [reviewed],
+            "total": 1,
+            "offset": 0,
+            "limit": 20,
+            "counts": {"good": 3, "bad": 1},
+        }
+        await page.route("**/rated-answers**", lambda route: route.fulfill(json=rated))
+        await page.goto(f"{WEB}/projects/{project_id}/search")
+        await page.get_by_role("tab", name="평가받은 답변").click()
+        await expect(page.get_by_text("좋음 3개 · 나쁨 1개")).to_be_visible()
+        listing = page.get_by_role("list", name="평가받은 답변")
+        await expect(listing).to_contain_text("출처가 맞지 않음")
+        await expect(listing).to_contain_text(INJECTED_HTML)
+        await page.screenshot(path="/artifacts/rated-answers.png")
+        await listing.get_by_role("button", name="검색 확인").click()
+        await expect(page.get_by_label("확인할 질문")).to_have_value("분기 계획 제출 기한")
+        assert not await page.page_errors()
+        await browser.close()
+
+
+@pytest.mark.asyncio
 async def test_browser_file_list_shows_page_progress() -> None:
     """
     실제 업로드한 문서의 목록 응답을 분석 중·진행 쪽수로 바꿔, 파일 목록에 "3/12쪽"이 보이고
@@ -615,6 +684,7 @@ def stub_message(question: str, position: int) -> dict[str, object] | None:
         "expanded_terms": [],
         "created_at": now,
         "scope": None,
+        "rating": None,
     }
 
     if question == MARKDOWN_QUESTION:
@@ -740,6 +810,17 @@ def conversation_stub(
                 await asyncio.sleep(STOP_CLEANUP_SECONDS)
 
             await route.fulfill(json={"running": first_request})
+        elif path.endswith("/rating"):
+            rated_message = next(
+                item
+                for listed in messages.values()
+                for item in listed
+                if item["id"] == path.split("/")[-2]
+            )
+            rating = json.loads(request.post_data) if request.post_data else None
+            empty: dict[str, object] = {"reason": None, "comment": None, "rated_at": now}
+            rated_message["rating"] = empty | rating if rating else None
+            await route.fulfill(json=rated_message)
         elif path.startswith(f"{base}/") and request.method == "GET":
             conversation_id = path.removeprefix(f"{base}/")
             detail = {

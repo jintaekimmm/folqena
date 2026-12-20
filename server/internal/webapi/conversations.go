@@ -49,6 +49,8 @@ type messageView struct {
 	CreatedAt      httpapi.Timestamp    `json:"created_at"`
 	// Scope가 null이면 프로젝트 전체에서 찾은 질문이다.
 	Scope *chat.ScopeView `json:"scope"`
+	// Rating이 null이면 평가하지 않은 답변이다.
+	Rating *ratingView `json:"rating"`
 }
 
 // viewConversation은 대화를 응답 모양으로 바꾼다.
@@ -80,6 +82,9 @@ func viewMessage(row sqlcgen.ConversationMessage) (messageView, error) {
 		if err := json.Unmarshal(row.Scope, &view.Scope); err != nil {
 			return view, err
 		}
+	}
+	if row.Rating != nil && row.RatedAt != nil {
+		view.Rating = &ratingView{Value: *row.Rating, Reason: row.RatingReason, Comment: row.RatingComment, RatedAt: httpapi.Timestamp(*row.RatedAt)}
 	}
 	answers.FillEmpty(view.Citations)
 	view.Citations, view.Searches, view.ExpandedTerms = orEmpty(view.Citations), orEmpty(view.Searches), orEmpty(view.ExpandedTerms)
